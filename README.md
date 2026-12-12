@@ -6,17 +6,52 @@ Converge is the architectural counterpart to **Diverge**: where Diverge branches
 
 1. **Five-Role Separation of Duties:**
    - **Builder / Codemod Sandbox** — runs inside an isolated zero-credential sandbox (`PushMode: none`) and emits only a unified `patch.diff` + metadata.
-   - **Out-of-Band Guard & Signer** — inspects diffs outside the untrusted container (`CheckProtectedPaths`, `CheckDiffContent`), binds exact commit SHAs, and opens a silent draft pull/merge request.
+   - **Out-of-Band Guard & Signer** — inspects diffs outside the untrusted container (`CheckProtectedPaths`, `CheckDiffContent`, `PatchInspector`), binds exact commit SHAs, and opens a silent draft pull/merge request.
    - **Authoritative Verifier** — runs clean-checkout CI pipelines (immutable-test check, strict suppression checks, SAST/dependency scans).
    - **Independent Judge** — evaluates diffs independently once CI passes against a calibrated confidence threshold, with truncation clamping on oversized diffs.
    - **Publisher & Automerger** — separates change-publishing identity from unattended merge identity, enforcing live VCS API atomic `sha`, `ci_source_sha`, and `main`-drift verification.
 2. **Formally Verified Control Plane (`specs/tla/FactoryControlPlane.tla`):**
    - Exhaustively model-checked with TLC across 7 safety invariants (atomic SHA fence, `LeaseExpires` zombie-merge prevention, `NoDuplicateBaseMerge`, merged-results `ciSourceSHA`, non-self-approval, protected-path & truncation clamps, DAG ordering) and weak-fairness liveness (`EventuallyTerminates`).
 3. **Zero-Credential Sandboxes:**
-   - Sandboxes hold zero VCS tokens, cloud IAM keys, or direct LLM credentials; egress routes strictly via signed URLs and an opaque-nonce egress forwarder.
+   - Sandboxes hold zero VCS tokens, cloud IAM keys, or direct LLM credentials; egress routes strictly via HMAC-signed URLs and an opaque-nonce egress proxy.
+
+## Package Layout
+
+- `pkg/converge` — Core types (`WorkOrder`, `ProofBundle`, `MergeState`), `EvaluateAutoMerge` safety fence, protected-path & diff-content guards, DAG topological planner, and TLA+ trace validator (`ValidateControlPlaneTrace`).
+- `pkg/workflows` — Deterministic Temporal workflows (`RepoWriteLeaseWorkflow`, `RepoTaskWorkflow`, `FleetRolloutWorkflow`, `FactoryRunWorkflow`, `JanitorWorkflow`) and signal/query contracts.
+- `pkg/activities` — Stateless Temporal activity wrappers and janitor sweep interfaces.
+- `pkg/vcs` — GitLab & GitHub REST `VCSProvider` adapters plus shared token-bucket rate limiter and transient retry backoff (`RateLimitedVCSProvider`).
+- `pkg/inspector` — Out-of-band patch fetcher, unified-diff path/suppression inspector (`PatchInspector`), and isolated `LocalGitBranchPusher`.
+- `pkg/egress` — Fail-closed `NonceBudgetStore` (`BudgetManager`) and HTTP nonce-swapping LLM reverse proxy (`Proxy`).
+- `pkg/storage` — Local filesystem artifact store (`SignedLocalStore`) enforcing method- and expiry-bound HMAC URLs.
+- `pkg/policy` — Fail-closed JSON `PolicyLoader` and `FileControlFlagsProvider`.
+- `pkg/webhook` — Signature-verified GitHub, GitLab, and internal webhook router dispatching Temporal signals plus `/healthz`.
+- `pkg/audit` — Hash-chained zero-snippet NDJSON provenance archiver (`NDJSONArchiver`) and offline `VerifyChain` verifier.
+- `pkg/driver` — Builder CLI drivers (`AgyDriver`, `OpenCodeDriver`, `ClaudeDriver`) and stream-json token/cache telemetry parser.
+- `pkg/worker` — Temporal `worker.Registry` wiring helper.
+
+## Commands
+
+```bash
+# CLI verification & offline tools
+go run ./cmd/converge-cli version
+go run ./cmd/converge-cli validate-trace <trace.ndjson>
+go run ./cmd/converge-cli check-guard <patch.diff> [--extra-protected=a,b]
+go run ./cmd/converge-cli check-dag <plan.json>
+go run ./cmd/converge-cli verify-audit <audit.ndjson>
+
+# Temporal worker & sidecar listeners
+go run ./cmd/converge-worker \
+  --temporal-address localhost:7233 \
+  --policy-file policy.json \
+  --control-flags-file flags.json \
+  --webhook-addr :8080 \
+  --storage-dir ./artifacts --storage-addr :8090 \
+  --audit-file ./audit.ndjson
+```
 
 ## Quick Verification
 
 ```bash
-make check   # go vet, go test -race, and TLC model checks across all configs
+make check   # go vet, go build, go test -race -v, and TLC model checks across all configs
 ```

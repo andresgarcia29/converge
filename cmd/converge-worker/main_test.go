@@ -34,6 +34,34 @@ func TestWorkerConfig_ParseFlagsAndValidate(t *testing.T) {
 	if err := (WorkerConfig{TemporalAddress: "localhost:7233", TemporalNamespace: "default"}).Validate(); err == nil {
 		t.Fatal("expected error for empty TaskQueue")
 	}
+	if err := (WorkerConfig{
+		TemporalAddress:   "localhost:7233",
+		TemporalNamespace: "default",
+		TaskQueue:         "q",
+		StorageAddr:       ":8090",
+	}).Validate(); err == nil {
+		t.Fatal("expected error when StorageAddr set without StorageDir")
+	}
+	if err := (WorkerConfig{
+		TemporalAddress:   "localhost:7233",
+		TemporalNamespace: "default",
+		TaskQueue:         "q",
+		EgressAddr:        ":8091",
+		EgressUpstream:    "not-a-url",
+	}).Validate(); err == nil {
+		t.Fatal("expected error when EgressAddr set with invalid EgressUpstream")
+	}
+	if err := (WorkerConfig{
+		TemporalAddress:   "localhost:7233",
+		TemporalNamespace: "default",
+		TaskQueue:         "q",
+		StorageAddr:       ":8090",
+		StorageDir:        "/tmp/converge-store",
+		EgressAddr:        ":8091",
+		EgressUpstream:    "https://api.example.com",
+	}).Validate(); err != nil {
+		t.Fatalf("expected valid full config, got %v", err)
+	}
 }
 
 func TestWorkerRun_ValidateOnly(t *testing.T) {

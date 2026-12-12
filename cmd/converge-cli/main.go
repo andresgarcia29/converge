@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/divergedev/converge/pkg/audit"
 	"github.com/divergedev/converge/pkg/converge"
 	"github.com/divergedev/converge/pkg/inspector"
 )
@@ -18,7 +19,7 @@ func main() {
 
 func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "usage: converge-cli <validate-trace|check-guard|check-dag|version> [args]")
+		fmt.Fprintln(stderr, "usage: converge-cli <validate-trace|check-guard|check-dag|verify-audit|version> [args]")
 		return 2
 	}
 
@@ -32,6 +33,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runCheckGuard(args[1:], stdout, stderr)
 	case "check-dag":
 		return runCheckDAG(args[1:], stdout, stderr)
+	case "verify-audit":
+		return runVerifyAudit(args[1:], stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "unknown subcommand %q\n", args[0])
 		return 2
@@ -158,5 +161,26 @@ func runCheckDAG(args []string, stdout, stderr io.Writer) int {
 	enc := json.NewEncoder(stdout)
 	enc.SetIndent("", "  ")
 	_ = enc.Encode(levels)
+	return 0
+}
+
+func runVerifyAudit(args []string, stdout, stderr io.Writer) int {
+	if len(args) != 1 || strings.TrimSpace(args[0]) == "" {
+		fmt.Fprintln(stderr, "usage: converge-cli verify-audit <ndjson-path>")
+		return 2
+	}
+	f, err := os.Open(args[0])
+	if err != nil {
+		fmt.Fprintf(stderr, "open audit log %q: %v\n", args[0], err)
+		return 1
+	}
+	defer f.Close()
+
+	n, err := audit.VerifyChain(f)
+	if err != nil {
+		fmt.Fprintf(stderr, "invalid audit chain: %v\n", err)
+		return 1
+	}
+	fmt.Fprintf(stdout, "valid audit chain (%d records)\n", n)
 	return 0
 }

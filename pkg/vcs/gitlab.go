@@ -1,0 +1,321 @@
+package vcs
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/divergedev/converge/pkg/activities"
+	"github.com/divergedev/converge/pkg/converge"
+)
+
+// GitLabConfig configures a REST v4 GitLab VCS adapter.
+type GitLabConfig struct {
+	BaseURL       string
+	Token         string
+	DefaultBranch string
+	DigestProject string
+	BotLabel      string
+	HTTPClient    *http.Client
+}
+
+// GitLabProvider implements converge.VCSProvider, activities.ChangeStatusPoller,
+// and activities.DigestReporter against GitLab's REST v4 API.
+type GitLabProvider struct {
+	baseURL       string
+	token         string
+	defaultBranch string
+	digestProject string
+	botLabel      string
+	client        *http.Client
+}
+
+// NewGitLabProvider constructs a validated GitLabProvider.
+func NewGitLabProvider(cfg GitLabConfig) (*GitLabProvider, error) {
+	base := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
+	if base == "" {
+		return nil, errors.New("gitlab BaseURL is required")
+	}
+	if strings.TrimSpace(cfg.Token) == "" {
+		return nil, errors.New("gitlab Token is required")
+	}
+	branch := strings.TrimSpace(cfg.DefaultBranch)
+	if branch == "" {
+		branch = "main"
+	}
+	label := strings.TrimSpace(cfg.BotLabel)
+	if label == "" {
+		label = "converge-review"
+	}
+	hc := cfg.HTTPClient
+	if hc == nil {
+		hc = &http.Client{Timeout: 30 * time.Second}
+	}
+	return &GitLabProvider{
+		baseURL:       base,
+		token:         cfg.Token,
+		defaultBranch: branch,
+		digestProject: strings.TrimSpace(cfg.DigestProject),
+		botLabel:      label,
+		client:        hc,
+	}, nil
+}
+
+func (g *GitLabProvider) headers() map[string]string {
+	return map[string]string{
+		"PRIVATE-TOKEN": g.token,
+	}
+}
+
+func (g *GitLabProvider) projectAPI(repoPath, suffix string) string {
+	return fmt.Sprintf("%s/api/v4/projects/%s%s", g.baseURL, url.PathEscape(repoPath), suffix)
+}
+
+type gitlabBranchResp struct {
+	Commit struct {
+		ID string `json:"id"`
+	} `json:"commit"`
+}
+
+// GetMainHeadSHA returns the current HEAD commit SHA of the repository's default branch.
+func (g *GitLabProvider) GetMainHeadSHA(ctx context.Context, repoPath string) (string, error) {
+	endpoint := g.projectAPI(repoPath, "/repository/branches/"+url.PathEscape(g.defaultBranch))
+	var out gitlabBranchResp
+	if err := doJSONRequest(ctx, g.client, "gitlab", http.MethodGet, endpoint, g.headers(), nil, &out); err != nil {
+		return "", err
+	}
+	return out.Commit.ID, nil
+}
+
+type gitlabMRResp struct {
+	IID          int64  `json:"iid"`
+	Title        string `json:"title"`
+	SHA          string `json:"sha"`
+	DetailedStatus string `json:"detailed_merge_status"`
+	Author       struct {
+		Username string `json:"username"`
+	} `json:"author"`
+	HeadPipeline *struct {
+		Status string `json:"status"`
+		SHA    string `json:"sha"`
+	} `json:"head_pipeline"`
+}
+
+// GetLiveMergeState reads current MR head SHA, head pipeline SHA, and default branch HEAD SHA.
+func (g *GitLabProvider) GetLiveMergeState(ctx context.Context, repoPath, changeID string) (converge.MergeState, error) {
+	endpoint := g.projectAPI(repoPath, "/merge_requests/"+url.PathEscape(changeID))
+	var mr gitlabMRResp
+	if err := doJSONRequest(ctx, g.client, "gitlab", http.MethodGet, endpoint, g.headers(), nil, &mr); err != nil {
+		return converge.MergeState{}, err
+	}
+	mainSHA, err := g.GetMainHeadSHA(ctx, repoPath)
+	if err != nil {
+		return converge.MergeState{}, err
+	}
+	var ciSHA string
+	if mr.HeadPipeline != nil {
+		ciSHA = mr.HeadPipeline.SHA
+	}
+	return converge.MergeState{
+		ChangeHeadSHA:   mr.SHA,
+		CISourceSHA:     ciSHA,
+		LiveMainHeadSHA: mainSHA,
+	}, nil
+}
+
+// OpenDraftChange opens a silent draft merge request with a Draft: title prefix.
+func (g *GitLabProvider) OpenDraftChange(ctx context.Context, repoPath, branch, title, body string) (string, error) {
+	draftTitle := strings.TrimSpace(title)
+	if !strings.HasPrefix(draftTitle, "Draft:") {
+		draftTitle = "Draft: " + draftTitle
+	}
+	payload := map[string]interface{}{
+		"source_branch": branch,
+		"target_branch": g.defaultBranch,
+		"title":         draftTitle,
+		"description":   body,
+	}
+	endpoint := g.projectAPI(repoPath, "/merge_requests")
+	var out gitlabMRResp
+	if err := doJSONRequest(ctx, g.client, "gitlab", http.MethodPost, endpoint, g.headers(), payload, &out); err != nil {
+		return "", err
+	}
+	return strconv.FormatInt(out.IID, 10), nil
+}
+
+// MarkChangeReady strips Draft:/WIP: prefixes and assigns numeric reviewer IDs.
+func (g *GitLabProvider) MarkChangeReady(ctx context.Context, repoPath, changeID string, reviewerIDs []string) error {
+	endpoint := g.projectAPI(repoPath, "/merge_requests/"+url.PathEscape(changeID))
+	var mr gitlabMRResp
+	if err := doJSONRequest(ctx, g.client, "gitlab", http.MethodGet, endpoint, g.headers(), nil, &mr); err != nil {
+		return err
+	}
+
+	readyTitle := strings.TrimSpace(mr.Title)
+	for _, prefix := range []string{"Draft:", "WIP:"} {
+		if strings.HasPrefix(readyTitle, prefix) {
+			readyTitle = strings.TrimSpace(strings.TrimPrefix(readyTitle, prefix))
+		}
+	}
+
+	payload := map[string]interface{}{
+		"title": readyTitle,
+	}
+	var numericReviewers []int64
+	for _, raw := range reviewerIDs {
+		if id, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64); err == nil {
+			numericReviewers = append(numericReviewers, id)
+		}
+	}
+	if len(numericReviewers) > 0 {
+		payload["reviewer_ids"] = numericReviewers
+	}
+	return doJSONRequest(ctx, g.client, "gitlab", http.MethodPut, endpoint, g.headers(), payload, nil)
+}
+
+// AtomicMerge merges an MR iff remote HEAD matches expectedHeadSHA, deleting its source branch.
+func (g *GitLabProvider) AtomicMerge(ctx context.Context, repoPath, changeID, expectedHeadSHA string) error {
+	endpoint := g.projectAPI(repoPath, "/merge_requests/"+url.PathEscape(changeID)+"/merge")
+	payload := map[string]interface{}{
+		"sha":                        expectedHeadSHA,
+		"should_remove_source_branch": true,
+	}
+	err := doJSONRequest(ctx, g.client, "gitlab", http.MethodPut, endpoint, g.headers(), payload, nil)
+	if err == nil {
+		return nil
+	}
+	var apiErr *APIError
+	if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusConflict {
+		return fmt.Errorf("%w: %s", ErrSHAMismatch, apiErr.Message)
+	}
+	return err
+}
+
+// PollChangeStatus queries live MR pipeline and approval status for fallback polling.
+func (g *GitLabProvider) PollChangeStatus(ctx context.Context, repoPath, changeID string) (activities.ChangeStatusResult, error) {
+	mrEndpoint := g.projectAPI(repoPath, "/merge_requests/"+url.PathEscape(changeID))
+	var mr gitlabMRResp
+	if err := doJSONRequest(ctx, g.client, "gitlab", http.MethodGet, mrEndpoint, g.headers(), nil, &mr); err != nil {
+		return activities.ChangeStatusResult{}, err
+	}
+	mainSHA, err := g.GetMainHeadSHA(ctx, repoPath)
+	if err != nil {
+		return activities.ChangeStatusResult{}, err
+	}
+
+	res := activities.ChangeStatusResult{
+		LiveMergeState: converge.MergeState{
+			ChangeHeadSHA:   mr.SHA,
+			LiveMainHeadSHA: mainSHA,
+		},
+	}
+	if mr.HeadPipeline != nil {
+		res.LiveMergeState.CISourceSHA = mr.HeadPipeline.SHA
+		switch strings.ToLower(mr.HeadPipeline.Status) {
+		case "success":
+			res.CIFinished = true
+			res.CIGreen = true
+			res.CIDiagnostic = "success"
+		case "failed", "canceled":
+			res.CIFinished = true
+			res.CIGreen = false
+			res.CIDiagnostic = mr.HeadPipeline.Status
+		}
+	}
+
+	appEndpoint := g.projectAPI(repoPath, "/merge_requests/"+url.PathEscape(changeID)+"/approvals")
+	var approvals struct {
+		Approved   bool `json:"approved"`
+		ApprovedBy []struct {
+			User struct {
+				Username string `json:"username"`
+			} `json:"user"`
+		} `json:"approved_by"`
+	}
+	if err := doJSONRequest(ctx, g.client, "gitlab", http.MethodGet, appEndpoint, g.headers(), nil, &approvals); err == nil && approvals.Approved {
+		approver := ""
+		if len(approvals.ApprovedBy) > 0 {
+			approver = approvals.ApprovedBy[0].User.Username
+		}
+		res.HasReviewDecision = true
+		res.Review = converge.ReviewDecision{
+			Verdict:         converge.VerdictApproved,
+			ApprovedSHA:     mr.SHA,
+			AuthorActor:     mr.Author.Username,
+			ApproverActor:   approver,
+			MergeConfidence: 4,
+		}
+	}
+	return res, nil
+}
+
+// CloseChange closes an abandoned MR and attempts to clean up its temporary branch.
+func (g *GitLabProvider) CloseChange(ctx context.Context, repoPath, changeID, branch, reason string) error {
+	if strings.TrimSpace(changeID) != "" {
+		mrEndpoint := g.projectAPI(repoPath, "/merge_requests/"+url.PathEscape(changeID))
+		if err := doJSONRequest(ctx, g.client, "gitlab", http.MethodPut, mrEndpoint, g.headers(), map[string]interface{}{
+			"state_event": "close",
+		}, nil); err != nil {
+			return err
+		}
+	}
+	if strings.TrimSpace(branch) != "" {
+		branchEndpoint := g.projectAPI(repoPath, "/repository/branches/"+url.PathEscape(branch))
+		if err := doJSONRequest(ctx, g.client, "gitlab", http.MethodDelete, branchEndpoint, g.headers(), nil, nil); err != nil {
+			var apiErr *APIError
+			if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusNotFound {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// CountOpenHumanReviews counts open merge requests tagged for human review within the team group.
+func (g *GitLabProvider) CountOpenHumanReviews(ctx context.Context, team string) (int, error) {
+	endpoint := fmt.Sprintf(
+		"%s/api/v4/groups/%s/merge_requests?state=opened&labels=%s&per_page=100",
+		g.baseURL,
+		url.PathEscape(team),
+		url.QueryEscape(g.botLabel),
+	)
+	var mrs []gitlabMRResp
+	if err := doJSONRequest(ctx, g.client, "gitlab", http.MethodGet, endpoint, g.headers(), nil, &mrs); err != nil {
+		return 0, err
+	}
+	return len(mrs), nil
+}
+
+// PublishWaveDigest opens a single tracking issue consolidating failed repos from a rollout wave.
+func (g *GitLabProvider) PublishWaveDigest(ctx context.Context, req activities.DigestRequest) (string, error) {
+	targetProject := g.digestProject
+	if targetProject == "" && len(req.Failures) > 0 {
+		targetProject = req.Failures[0].RepoPath
+	}
+	if targetProject == "" {
+		return "", errors.New("gitlab digest project not configured and no failure repos supplied")
+	}
+
+	var desc strings.Builder
+	fmt.Fprintf(&desc, "Consolidated wave failure digest for `%s` (source: `%s`, team: `%s`):\n\n", req.WaveID, req.SourceRef, req.Team)
+	for _, f := range req.Failures {
+		fmt.Fprintf(&desc, "- `%s` (run `%s`): %s\n", f.RepoPath, f.RunID, f.Reason)
+	}
+
+	endpoint := g.projectAPI(targetProject, "/issues")
+	var issueResp struct {
+		WebURL string `json:"web_url"`
+	}
+	if err := doJSONRequest(ctx, g.client, "gitlab", http.MethodPost, endpoint, g.headers(), map[string]interface{}{
+		"title":       fmt.Sprintf("Converge wave digest: %s (%d failures)", req.WaveID, len(req.Failures)),
+		"description": desc.String(),
+	}, &issueResp); err != nil {
+		return "", err
+	}
+	return issueResp.WebURL, nil
+}

@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/divergedev/converge/pkg/activities"
+	"github.com/divergedev/converge/pkg/audit"
 	"github.com/divergedev/converge/pkg/converge"
 )
 
@@ -112,5 +114,36 @@ func TestCLI_CheckDAG(t *testing.T) {
 	errBuf.Reset()
 	if code := run([]string{"check-dag", badPlan}, &out, &errBuf); code != 1 {
 		t.Fatalf("expected exit 1 on cyclic DAG, got %d", code)
+	}
+}
+
+func TestCLI_VerifyAudit(t *testing.T) {
+	auditPath := filepath.Join(t.TempDir(), "audit.ndjson")
+	arch, closer, err := audit.NewFileArchiver(auditPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := arch.Archive(t.Context(), activities.AuditRecord{Outcome: "MERGED"}); err != nil {
+		t.Fatal(err)
+	}
+	_ = closer.Close()
+
+	var out, errBuf bytes.Buffer
+	if code := run([]string{"verify-audit", auditPath}, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "valid audit chain (1 records)") {
+		t.Fatalf("expected exit 0 on valid audit log, got code=%d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+
+	raw, err := os.ReadFile(auditPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tampered := strings.Replace(string(raw), `"MERGED"`, `"ESCALATED"`, 1)
+	if err := os.WriteFile(auditPath, []byte(tampered), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"verify-audit", auditPath}, &out, &errBuf); code != 1 {
+		t.Fatalf("expected exit 1 on tampered audit log, got %d", code)
 	}
 }
