@@ -21,7 +21,9 @@ Converge is the architectural counterpart to **Diverge**: where Diverge branches
 - `pkg/workflows` — Deterministic Temporal workflows (`RepoWriteLeaseWorkflow`, `RepoTaskWorkflow`, `FleetRolloutWorkflow`, `FactoryRunWorkflow`, `JanitorWorkflow`) and signal/query contracts.
 - `pkg/activities` — Stateless Temporal activity wrappers and janitor sweep interfaces.
 - `pkg/vcs` — GitLab & GitHub REST `VCSProvider` adapters plus shared token-bucket rate limiter and transient retry backoff (`RateLimitedVCSProvider`).
+- `pkg/sandbox` — Zero-credential local (`CommandSandboxExecutor`) and remote (`RemoteSandboxExecutor`) sandbox runners with secret-scrubbed environments and traversal-safe `.tar.gz` unpacking.
 - `pkg/inspector` — Out-of-band patch fetcher, unified-diff path/suppression inspector (`PatchInspector`), and isolated `LocalGitBranchPusher`.
+- `pkg/janitor` — Periodic cleanup implementation (`CompositeSweeper`) backing `JanitorWorkflow`.
 - `pkg/egress` — Fail-closed `NonceBudgetStore` (`BudgetManager`) and HTTP nonce-swapping LLM reverse proxy (`Proxy`).
 - `pkg/storage` — Local filesystem artifact store (`SignedLocalStore`) enforcing method- and expiry-bound HMAC URLs.
 - `pkg/policy` — Fail-closed JSON `PolicyLoader` and `FileControlFlagsProvider`.
@@ -29,6 +31,7 @@ Converge is the architectural counterpart to **Diverge**: where Diverge branches
 - `pkg/audit` — Hash-chained zero-snippet NDJSON provenance archiver (`NDJSONArchiver`) and offline `VerifyChain` verifier.
 - `pkg/driver` — Builder CLI drivers (`AgyDriver`, `OpenCodeDriver`, `ClaudeDriver`) and stream-json token/cache telemetry parser.
 - `pkg/worker` — Temporal `worker.Registry` wiring helper.
+- `pkg/integration` — End-to-end five-role verification suite wiring `RepoTaskWorkflow`, real bare Git repos, signed artifact store, sandbox execution, patch inspection, VCS provider, trace validation, and audit hashing.
 
 ## Commands
 

@@ -15,10 +15,14 @@ import (
 
 	"github.com/divergedev/converge/pkg/activities"
 	"github.com/divergedev/converge/pkg/audit"
+	"github.com/divergedev/converge/pkg/converge"
 	"github.com/divergedev/converge/pkg/egress"
 	"github.com/divergedev/converge/pkg/inspector"
+	"github.com/divergedev/converge/pkg/janitor"
 	"github.com/divergedev/converge/pkg/policy"
+	"github.com/divergedev/converge/pkg/sandbox"
 	"github.com/divergedev/converge/pkg/storage"
+	"github.com/divergedev/converge/pkg/vcs"
 	"github.com/divergedev/converge/pkg/webhook"
 	"github.com/divergedev/converge/pkg/worker"
 	"go.temporal.io/sdk/client"
@@ -38,6 +42,9 @@ type WorkerConfig struct {
 	StorageAddr       string
 	EgressAddr        string
 	EgressUpstream    string
+	VCSProvider       string
+	VCSBaseURL        string
+	SandboxEndpoint   string
 	ValidateOnly      bool
 }
 
@@ -60,6 +67,9 @@ func ParseFlags(args []string) (WorkerConfig, error) {
 	fs.StringVar(&cfg.StorageAddr, "storage-addr", "", "Optional HTTP listen address for signed artifact storage")
 	fs.StringVar(&cfg.EgressAddr, "egress-addr", "", "Optional HTTP listen address for opaque-nonce LLM egress proxy")
 	fs.StringVar(&cfg.EgressUpstream, "egress-upstream", "", "Upstream HTTP(S) base URL for LLM egress proxy")
+	fs.StringVar(&cfg.VCSProvider, "vcs-provider", "", "Optional VCS adapter (gitlab|github)")
+	fs.StringVar(&cfg.VCSBaseURL, "vcs-base-url", "", "VCS API base URL (required for gitlab)")
+	fs.StringVar(&cfg.SandboxEndpoint, "sandbox-endpoint", "", "Optional remote zero-credential sandbox executor HTTP(S) URL")
 	fs.BoolVar(&cfg.ValidateOnly, "validate-only", false, "Validate configuration and exit without connecting to Temporal")
 	if err := fs.Parse(args); err != nil {
 		return WorkerConfig{}, err
@@ -82,12 +92,32 @@ func (c WorkerConfig) Validate() error {
 		return errors.New("storage-dir is required when storage-addr is set")
 	}
 	if strings.TrimSpace(c.EgressAddr) != "" {
-		u, err := url.Parse(strings.TrimSpace(c.EgressUpstream))
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		if !isValidHTTPURL(c.EgressUpstream) {
 			return errors.New("valid HTTP(S) egress-upstream is required when egress-addr is set")
 		}
 	}
+	switch strings.ToLower(strings.TrimSpace(c.VCSProvider)) {
+	case "":
+	case "gitlab":
+		if !isValidHTTPURL(c.VCSBaseURL) {
+			return errors.New("valid HTTP(S) vcs-base-url is required when vcs-provider is gitlab")
+		}
+	case "github":
+		if strings.TrimSpace(c.VCSBaseURL) != "" && !isValidHTTPURL(c.VCSBaseURL) {
+			return errors.New("vcs-base-url must be a valid HTTP(S) URL")
+		}
+	default:
+		return fmt.Errorf("unsupported vcs-provider %q (expected gitlab or github)", c.VCSProvider)
+	}
+	if strings.TrimSpace(c.SandboxEndpoint) != "" && !isValidHTTPURL(c.SandboxEndpoint) {
+		return errors.New("sandbox-endpoint must be a valid HTTP(S) URL")
+	}
 	return nil
+}
+
+func isValidHTTPURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
 }
 
 func run(ctx context.Context, args []string) error {
@@ -127,9 +157,59 @@ func run(ctx context.Context, args []string) error {
 			Path:                cfg.ControlFlagsFile,
 			FailClosedOnMissing: cfg.ControlFlagsFile != "",
 		},
+		Janitor: &janitor.CompositeSweeper{
+			StorageRootDir: cfg.StorageDir,
+		},
 	}
 	if policyStore != nil {
 		acts.Policy = policyStore
+	}
+
+	switch strings.ToLower(strings.TrimSpace(cfg.VCSProvider)) {
+	case "gitlab":
+		gl, err := vcs.NewGitLabProvider(vcs.GitLabConfig{
+			BaseURL: cfg.VCSBaseURL,
+			Token:   os.Getenv("CONVERGE_GITLAB_TOKEN"),
+		})
+		if err != nil {
+			return fmt.Errorf("init gitlab provider: %w", err)
+		}
+		acts.VCS = vcs.NewRateLimitedVCSProvider(gl, vcs.RateLimitConfig{
+			RequestsPerSecond: 10,
+			Burst:             20,
+			MaxRetries:        3,
+		})
+		acts.Poller = gl
+		acts.Digest = gl
+	case "github":
+		gh, err := vcs.NewGitHubProvider(vcs.GitHubConfig{
+			BaseURL: cfg.VCSBaseURL,
+			Token:   os.Getenv("CONVERGE_GITHUB_TOKEN"),
+		})
+		if err != nil {
+			return fmt.Errorf("init github provider: %w", err)
+		}
+		acts.VCS = vcs.NewRateLimitedVCSProvider(gh, vcs.RateLimitConfig{
+			RequestsPerSecond: 10,
+			Burst:             20,
+			MaxRetries:        3,
+		})
+	}
+
+	if strings.TrimSpace(cfg.SandboxEndpoint) != "" {
+		rem, err := sandbox.NewRemoteSandboxExecutor(sandbox.RemoteSandboxConfig{
+			Endpoint:    cfg.SandboxEndpoint,
+			BearerToken: os.Getenv("CONVERGE_SANDBOX_TOKEN"),
+		})
+		if err != nil {
+			return fmt.Errorf("init remote sandbox executor: %w", err)
+		}
+		acts.Sandbox = rem
+	} else {
+		var sb converge.SandboxExecutor = sandbox.NewCommandSandboxExecutor(sandbox.CommandSandboxConfig{
+			NonceLookup: budgetStore.NonceForRun,
+		})
+		acts.Sandbox = sb
 	}
 
 	if strings.TrimSpace(cfg.AuditFile) != "" {

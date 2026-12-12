@@ -59,8 +59,35 @@ func TestWorkerConfig_ParseFlagsAndValidate(t *testing.T) {
 		StorageDir:        "/tmp/converge-store",
 		EgressAddr:        ":8091",
 		EgressUpstream:    "https://api.example.com",
+		VCSProvider:       "gitlab",
+		VCSBaseURL:        "https://gitlab.example.com",
+		SandboxEndpoint:   "https://sandbox.example.com",
 	}).Validate(); err != nil {
 		t.Fatalf("expected valid full config, got %v", err)
+	}
+	if err := (WorkerConfig{
+		TemporalAddress:   "localhost:7233",
+		TemporalNamespace: "default",
+		TaskQueue:         "q",
+		VCSProvider:       "bitbucket",
+	}).Validate(); err == nil {
+		t.Fatal("expected error for unsupported vcs-provider")
+	}
+	if err := (WorkerConfig{
+		TemporalAddress:   "localhost:7233",
+		TemporalNamespace: "default",
+		TaskQueue:         "q",
+		VCSProvider:       "gitlab",
+	}).Validate(); err == nil {
+		t.Fatal("expected error when gitlab vcs-provider lacks vcs-base-url")
+	}
+	if err := (WorkerConfig{
+		TemporalAddress:   "localhost:7233",
+		TemporalNamespace: "default",
+		TaskQueue:         "q",
+		SandboxEndpoint:   "not-a-url",
+	}).Validate(); err == nil {
+		t.Fatal("expected error for invalid sandbox-endpoint")
 	}
 }
 
