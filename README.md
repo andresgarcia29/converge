@@ -28,7 +28,7 @@ Converge is the architectural counterpart to **Diverge**: where Diverge branches
 - `pkg/egress` — Fail-closed `NonceBudgetStore` (`BudgetManager`) and HTTP nonce-swapping LLM reverse proxy (`Proxy`).
 - `pkg/storage` — Local filesystem (`SignedLocalStore`) and S3/GCS-interop SigV4 presigned (`S3Store`) artifact stores enforcing method- and expiry-bound URLs.
 - `pkg/policy` — Fail-closed JSON `PolicyLoader` and `FileControlFlagsProvider`.
-- `pkg/webhook` — Signature-verified GitHub, GitLab, and internal webhook router dispatching Temporal signals plus `/healthz`.
+- `pkg/webhook` — Signature-verified GitHub, GitLab, and internal webhook router dispatching Temporal signals with multi-replica `TemporalWorkflowResolver` lookup plus `/healthz`.
 - `pkg/audit` — Hash-chained zero-snippet NDJSON provenance archiver (`NDJSONArchiver`) and offline `VerifyChain` verifier.
 - `pkg/driver` — Builder CLI drivers (`AgyDriver`, `OpenCodeDriver`, `ClaudeDriver`) and stream-json token/cache telemetry parser.
 - `pkg/worker` — Temporal `worker.Registry` wiring helper.

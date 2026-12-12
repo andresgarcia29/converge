@@ -6,11 +6,17 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
+
+	commonpb "go.temporal.io/api/common/v1"
+	workflowpb "go.temporal.io/api/workflow/v1"
+	"go.temporal.io/api/workflowservice/v1"
+	"go.temporal.io/sdk/converter"
 
 	"github.com/divergedev/converge/pkg/converge"
 	"github.com/divergedev/converge/pkg/workflows"
@@ -181,4 +187,66 @@ func TestMemoryWorkflowResolver_BindResolveUnbindAndRace(t *testing.T) {
 		}(i)
 	}
 	wg.Wait()
+}
+
+type fakeEncodedValue struct {
+	raw []byte
+}
+
+func (f fakeEncodedValue) HasValue() bool { return len(f.raw) > 0 }
+func (f fakeEncodedValue) Get(valuePtr interface{}) error {
+	return json.Unmarshal(f.raw, valuePtr)
+}
+
+type stubWorkflowLister struct {
+	listCalls  int
+	executions []*workflowpb.WorkflowExecutionInfo
+	snapshots  map[string]workflows.TaskStateSnapshot
+}
+
+func (s *stubWorkflowLister) ListWorkflow(_ context.Context, _ *workflowservice.ListWorkflowExecutionsRequest) (*workflowservice.ListWorkflowExecutionsResponse, error) {
+	s.listCalls++
+	return &workflowservice.ListWorkflowExecutionsResponse{Executions: s.executions}, nil
+}
+
+func (s *stubWorkflowLister) QueryWorkflow(_ context.Context, workflowID, _, _ string, _ ...interface{}) (converter.EncodedValue, error) {
+	snap := s.snapshots[workflowID]
+	raw, err := json.Marshal(snap)
+	if err != nil {
+		return nil, err
+	}
+	return fakeEncodedValue{raw: raw}, nil
+}
+
+func TestTemporalWorkflowResolver_CacheMissFallbackAndWarm(t *testing.T) {
+	lister := &stubWorkflowLister{
+		executions: []*workflowpb.WorkflowExecutionInfo{
+			{Execution: &commonpb.WorkflowExecution{WorkflowId: "converge-task-other"}},
+			{Execution: &commonpb.WorkflowExecution{WorkflowId: "converge-task-42"}},
+		},
+		snapshots: map[string]workflows.TaskStateSnapshot{
+			"converge-task-other": {RepoPath: "org/other", ChangeID: "7"},
+			"converge-task-42":    {RepoPath: "org/svc", ChangeID: "42"},
+		},
+	}
+	res := NewTemporalWorkflowResolver(lister, "default")
+	ctx := t.Context()
+
+	wfID, err := res.ResolveWorkflowID(ctx, "org/svc", "42")
+	if err != nil || wfID != "converge-task-42" {
+		t.Fatalf("expected converge-task-42, got %q err=%v", wfID, err)
+	}
+	if lister.listCalls != 1 {
+		t.Fatalf("expected 1 ListWorkflow call on cold cache, got %d", lister.listCalls)
+	}
+
+	// Second call hits the warm local cache with zero ListWorkflow RPCs.
+	wfID, err = res.ResolveWorkflowID(ctx, "org/svc", "42")
+	if err != nil || wfID != "converge-task-42" || lister.listCalls != 1 {
+		t.Fatalf("expected cache hit without listing, got wfID=%q calls=%d err=%v", wfID, lister.listCalls, err)
+	}
+
+	if _, err := res.ResolveWorkflowID(ctx, "org/missing", "999"); err == nil {
+		t.Fatal("expected error for unmatched repo/change")
+	}
 }

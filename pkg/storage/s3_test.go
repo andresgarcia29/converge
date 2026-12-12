@@ -3,15 +3,18 @@ package storage
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/divergedev/converge/pkg/activities"
 	"github.com/divergedev/converge/pkg/inspector"
 )
 
@@ -245,5 +248,82 @@ func TestS3Store_AutoStageTarballAndFetchPatch(t *testing.T) {
 	// Verify ErrPatchTooLarge enforcement.
 	if _, err := store.FetchPatch(context.Background(), "runs/run-1/patch.diff", 4); !errors.Is(err, inspector.ErrPatchTooLarge) {
 		t.Fatalf("expected ErrPatchTooLarge, got %v", err)
+	}
+}
+
+func TestS3Store_SweepExpiredObjects_DryRunAndDelete(t *testing.T) {
+	now := time.Date(2026, 12, 11, 20, 0, 0, 0, time.UTC)
+	var (
+		mu      sync.Mutex
+		deleted []string
+	)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("X-Amz-Signature") == "" {
+			http.Error(w, "missing signature", http.StatusForbidden)
+			return
+		}
+		switch r.Method {
+		case http.MethodGet:
+			if r.URL.Query().Get("list-type") != "2" || r.URL.Path != "/factory-artifacts" {
+				http.Error(w, "unexpected list request", http.StatusBadRequest)
+				return
+			}
+			w.Header().Set("Content-Type", "application/xml")
+			if r.URL.Query().Get("continuation-token") == "" {
+				_, _ = fmt.Fprintf(w, `<ListBucketResult><IsTruncated>true</IsTruncated><NextContinuationToken>page2</NextContinuationToken><Contents><Key>ci/runs/old-1/patch.diff</Key><LastModified>%s</LastModified></Contents></ListBucketResult>`,
+					now.Add(-48*time.Hour).Format(time.RFC3339))
+				return
+			}
+			_, _ = fmt.Fprintf(w, `<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>ci/tarballs/old-2/sha.tar.gz</Key><LastModified>%s</LastModified></Contents><Contents><Key>ci/runs/fresh-1/patch.diff</Key><LastModified>%s</LastModified></Contents></ListBucketResult>`,
+				now.Add(-30*time.Hour).Format(time.RFC3339),
+				now.Add(-1*time.Hour).Format(time.RFC3339))
+		case http.MethodDelete:
+			mu.Lock()
+			deleted = append(deleted, r.URL.Path)
+			mu.Unlock()
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	}))
+	defer srv.Close()
+
+	store, err := NewS3Store(S3Config{
+		Endpoint:        srv.URL,
+		Bucket:          "factory-artifacts",
+		Region:          "us-east-1",
+		Prefix:          "ci",
+		AccessKeyID:     "test-access-key",
+		SecretAccessKey: "test-secret-key",
+		Now:             func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dryRes, err := store.SweepExpiredObjects(context.Background(), activities.JanitorSweepRequest{
+		MaxAge: 24 * time.Hour,
+		DryRun: true,
+	})
+	if err != nil {
+		t.Fatalf("dry sweep failed: %v", err)
+	}
+	if dryRes.Scanned != 3 || dryRes.Cleaned != 2 || dryRes.Skipped != 1 || len(deleted) != 0 {
+		t.Fatalf("unexpected dry sweep result: %+v deleted=%v", dryRes, deleted)
+	}
+
+	realRes, err := store.SweepExpiredObjects(context.Background(), activities.JanitorSweepRequest{
+		MaxAge: 24 * time.Hour,
+	})
+	if err != nil {
+		t.Fatalf("real sweep failed: %v", err)
+	}
+	wantDeleted := []string{
+		"/factory-artifacts/ci/runs/old-1/patch.diff",
+		"/factory-artifacts/ci/tarballs/old-2/sha.tar.gz",
+	}
+	if realRes.Cleaned != 2 || !slices.Equal(deleted, wantDeleted) {
+		t.Fatalf("unexpected real sweep result: %+v deleted=%v", realRes, deleted)
 	}
 }

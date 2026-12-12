@@ -20,13 +20,18 @@ type SweepFunc func(ctx context.Context, req activities.JanitorSweepRequest) (ac
 type CompositeSweeper struct {
 	StorageRootDir     string
 	Now                func() time.Time
+	DraftsFn           SweepFunc
 	SandboxesFn        SweepFunc
 	AbandonedChangesFn SweepFunc
 	ResolvedDigestsFn  SweepFunc
 }
 
-// SweepOrphanDrafts removes local tarball and artifact run directories older than req.MaxAge.
+// SweepOrphanDrafts delegates to DraftsFn when configured (e.g. S3/GCS storage),
+// or otherwise removes local tarball and artifact run directories older than req.MaxAge.
 func (s *CompositeSweeper) SweepOrphanDrafts(ctx context.Context, req activities.JanitorSweepRequest) (activities.JanitorSweepResult, error) {
+	if s.DraftsFn != nil {
+		return s.DraftsFn(ctx, req)
+	}
 	if strings.TrimSpace(s.StorageRootDir) == "" || req.MaxAge <= 0 {
 		return activities.JanitorSweepResult{}, nil
 	}

@@ -170,6 +170,36 @@ func TestWorkerConfig_ParseFlagsAndValidate(t *testing.T) {
 	if pubCfg.StoragePublicURL != "http://converge-worker.converge.svc.cluster.local:8090" || pubCfg.EgressPublicURL != "http://converge-worker.converge.svc.cluster.local:8091" {
 		t.Fatalf("unexpected public URL config parsed: %+v", pubCfg)
 	}
+	if err := (WorkerConfig{
+		TemporalAddress:   "localhost:7233",
+		TemporalNamespace: "default",
+		TaskQueue:         "q",
+		JanitorInterval:   -1,
+	}).Validate(); err == nil {
+		t.Fatal("expected error for negative janitor-interval")
+	}
+	if err := (WorkerConfig{
+		TemporalAddress:   "localhost:7233",
+		TemporalNamespace: "default",
+		TaskQueue:         "q",
+		JanitorInterval:   6 * 1e9 * 3600,
+	}).Validate(); err == nil {
+		t.Fatal("expected error when janitor-max-age is non-positive with janitor-interval set")
+	}
+	janCfg, janErr := ParseFlags([]string{
+		"--janitor-interval", "6h",
+		"--janitor-max-age", "48h",
+		"--janitor-schedule-id", "custom-janitor",
+	})
+	if janErr != nil {
+		t.Fatalf("ParseFlags janitor: %v", janErr)
+	}
+	if err := janCfg.Validate(); err != nil {
+		t.Fatalf("Validate janitor: %v", err)
+	}
+	if janCfg.JanitorScheduleID != "custom-janitor" || janCfg.JanitorMaxAge.Hours() != 48 || janCfg.JanitorInterval.Hours() != 6 {
+		t.Fatalf("unexpected janitor config parsed: %+v", janCfg)
+	}
 }
 
 func TestResolveGitHTTPAuthHeader(t *testing.T) {

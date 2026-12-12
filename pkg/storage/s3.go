@@ -6,6 +6,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
@@ -17,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/divergedev/converge/pkg/activities"
 	"github.com/divergedev/converge/pkg/converge"
 	"github.com/divergedev/converge/pkg/inspector"
 )
@@ -136,6 +138,14 @@ func NewS3Store(cfg S3Config) (*S3Store, error) {
 
 // PresignURL mints a SigV4 presigned path-style URL for method and objectKey.
 func (s *S3Store) PresignURL(method, objectKey string) (string, error) {
+	key := strings.TrimLeft(strings.TrimSpace(objectKey), "/")
+	if key == "" {
+		return "", errors.New("object key must not be empty")
+	}
+	return s.presign(method, key, nil)
+}
+
+func (s *S3Store) presign(method, objectKey string, extraParams []sigV4Param) (string, error) {
 	method = strings.ToUpper(strings.TrimSpace(method))
 	switch method {
 	case http.MethodGet, http.MethodPut, http.MethodHead, http.MethodDelete:
@@ -144,10 +154,6 @@ func (s *S3Store) PresignURL(method, objectKey string) (string, error) {
 	}
 
 	key := strings.TrimLeft(strings.TrimSpace(objectKey), "/")
-	if key == "" {
-		return "", errors.New("object key must not be empty")
-	}
-
 	now := s.now().UTC()
 	amzDate := now.Format("20060102T150405Z")
 	dateStamp := now.Format("20060102")
@@ -155,13 +161,15 @@ func (s *S3Store) PresignURL(method, objectKey string) (string, error) {
 
 	canonicalURI := s.canonicalURI(key)
 
-	params := []sigV4Param{
-		{key: "X-Amz-Algorithm", value: sigV4Algorithm},
-		{key: "X-Amz-Credential", value: s.accessKeyID + "/" + scope},
-		{key: "X-Amz-Date", value: amzDate},
-		{key: "X-Amz-Expires", value: strconv.FormatInt(int64(s.urlTTL.Seconds()), 10)},
-		{key: "X-Amz-SignedHeaders", value: "host"},
-	}
+	params := make([]sigV4Param, 0, 5+len(extraParams))
+	params = append(params,
+		sigV4Param{key: "X-Amz-Algorithm", value: sigV4Algorithm},
+		sigV4Param{key: "X-Amz-Credential", value: s.accessKeyID + "/" + scope},
+		sigV4Param{key: "X-Amz-Date", value: amzDate},
+		sigV4Param{key: "X-Amz-Expires", value: strconv.FormatInt(int64(s.urlTTL.Seconds()), 10)},
+		sigV4Param{key: "X-Amz-SignedHeaders", value: "host"},
+	)
+	params = append(params, extraParams...)
 	sort.Slice(params, func(i, j int) bool {
 		if params[i].key == params[j].key {
 			return params[i].value < params[j].value
@@ -331,6 +339,123 @@ func (s *S3Store) FetchPatch(ctx context.Context, uri string, maxBytes int64) ([
 	return readBoundedPatch(io.LimitReader(resp.Body, maxBytes+1), maxBytes)
 }
 
+type listBucketResultXML struct {
+	IsTruncated           bool   `xml:"IsTruncated"`
+	NextContinuationToken string `xml:"NextContinuationToken"`
+	Contents              []struct {
+		Key          string `xml:"Key"`
+		LastModified string `xml:"LastModified"`
+	} `xml:"Contents"`
+}
+
+// SweepExpiredObjects implements janitor.SweepFunc by listing bucket objects via SigV4
+// ListObjectsV2 and deleting objects modified before now - req.MaxAge (unless DryRun is set).
+func (s *S3Store) SweepExpiredObjects(ctx context.Context, req activities.JanitorSweepRequest) (activities.JanitorSweepResult, error) {
+	if req.MaxAge <= 0 {
+		return activities.JanitorSweepResult{}, nil
+	}
+	cutoff := s.now().UTC().Add(-req.MaxAge)
+	var (
+		out   activities.JanitorSweepResult
+		token string
+	)
+
+	for {
+		if err := ctx.Err(); err != nil {
+			return out, err
+		}
+		page, err := s.listObjectsPage(ctx, token)
+		if err != nil {
+			return out, err
+		}
+		for _, obj := range page.Contents {
+			if err := ctx.Err(); err != nil {
+				return out, err
+			}
+			out.Scanned++
+			modTime, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(obj.LastModified))
+			if err != nil {
+				return out, fmt.Errorf("parse LastModified %q for %s: %w", obj.LastModified, obj.Key, err)
+			}
+			if !modTime.Before(cutoff) {
+				out.Skipped++
+				continue
+			}
+			out.Cleaned++
+			out.Targets = append(out.Targets, obj.Key)
+			if !req.DryRun {
+				if err := s.deleteObject(ctx, obj.Key); err != nil {
+					return out, err
+				}
+			}
+		}
+		if !page.IsTruncated || strings.TrimSpace(page.NextContinuationToken) == "" {
+			break
+		}
+		token = page.NextContinuationToken
+	}
+
+	return out, nil
+}
+
+func (s *S3Store) listObjectsPage(ctx context.Context, continuationToken string) (listBucketResultXML, error) {
+	extra := []sigV4Param{
+		{key: "list-type", value: "2"},
+	}
+	if s.prefix != "" {
+		extra = append(extra, sigV4Param{key: "prefix", value: s.prefix})
+	}
+	if continuationToken != "" {
+		extra = append(extra, sigV4Param{key: "continuation-token", value: continuationToken})
+	}
+	listURL, err := s.presign(http.MethodGet, "", extra)
+	if err != nil {
+		return listBucketResultXML{}, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, listURL, nil)
+	if err != nil {
+		return listBucketResultXML{}, fmt.Errorf("create list objects request: %w", err)
+	}
+	resp, err := s.client.Do(req)
+	if err != nil {
+		return listBucketResultXML{}, fmt.Errorf("list objects: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return listBucketResultXML{}, fmt.Errorf("list objects: unexpected HTTP status %d", resp.StatusCode)
+	}
+	var parsed listBucketResultXML
+	if err := xml.NewDecoder(resp.Body).Decode(&parsed); err != nil {
+		return listBucketResultXML{}, fmt.Errorf("decode list objects XML: %w", err)
+	}
+	return parsed, nil
+}
+
+func (s *S3Store) deleteObject(ctx context.Context, key string) error {
+	delURL, err := s.PresignURL(http.MethodDelete, key)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, delURL, nil)
+	if err != nil {
+		return fmt.Errorf("create delete object request: %w", err)
+	}
+	resp, err := s.client.Do(req)
+	if err != nil {
+		return fmt.Errorf("delete object %s: %w", key, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode == http.StatusNotFound {
+		return nil
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("delete object %s: unexpected HTTP status %d", key, resp.StatusCode)
+	}
+	return nil
+}
+
 func (s *S3Store) objectKey(parts ...string) string {
 	joined := path.Join(parts...)
 	return s.prefix + strings.TrimLeft(joined, "/")
@@ -347,8 +472,10 @@ func (s *S3Store) canonicalURI(objectKey string) string {
 		}
 	}
 	segments = append(segments, encodeSigV4(s.bucket))
-	for _, seg := range strings.Split(strings.TrimLeft(objectKey, "/"), "/") {
-		segments = append(segments, encodeSigV4(seg))
+	if trimmedKey := strings.TrimLeft(objectKey, "/"); trimmedKey != "" {
+		for _, seg := range strings.Split(trimmedKey, "/") {
+			segments = append(segments, encodeSigV4(seg))
+		}
 	}
 	return "/" + strings.Join(segments, "/")
 }

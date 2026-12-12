@@ -97,6 +97,9 @@ func TestCompositeSweeper_CallbacksAndNilDefaults(t *testing.T) {
 	}
 
 	sw := &CompositeSweeper{
+		DraftsFn: func(ctx context.Context, req activities.JanitorSweepRequest) (activities.JanitorSweepResult, error) {
+			return activities.JanitorSweepResult{Scanned: 5, Cleaned: 3}, nil
+		},
 		SandboxesFn: func(ctx context.Context, req activities.JanitorSweepRequest) (activities.JanitorSweepResult, error) {
 			return activities.JanitorSweepResult{Scanned: 3, Cleaned: 2}, nil
 		},
@@ -106,6 +109,9 @@ func TestCompositeSweeper_CallbacksAndNilDefaults(t *testing.T) {
 		ResolvedDigestsFn: func(ctx context.Context, req activities.JanitorSweepRequest) (activities.JanitorSweepResult, error) {
 			return activities.JanitorSweepResult{Scanned: 2, Cleaned: 2}, nil
 		},
+	}
+	if r, err := sw.SweepOrphanDrafts(ctx, activities.JanitorSweepRequest{MaxAge: time.Hour}); err != nil || r.Cleaned != 3 {
+		t.Fatalf("unexpected drafts callback sweep: %+v err=%v", r, err)
 	}
 	if r, err := sw.SweepOrphanSandboxes(ctx, activities.JanitorSweepRequest{}); err != nil || r.Cleaned != 2 {
 		t.Fatalf("unexpected sandboxes sweep: %+v err=%v", r, err)

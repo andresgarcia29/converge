@@ -16,6 +16,7 @@ import (
 
 	"github.com/divergedev/converge/pkg/activities"
 	"github.com/divergedev/converge/pkg/audit"
+	convergeclient "github.com/divergedev/converge/pkg/client"
 	"github.com/divergedev/converge/pkg/converge"
 	"github.com/divergedev/converge/pkg/egress"
 	"github.com/divergedev/converge/pkg/inspector"
@@ -27,6 +28,7 @@ import (
 	"github.com/divergedev/converge/pkg/vcs"
 	"github.com/divergedev/converge/pkg/webhook"
 	"github.com/divergedev/converge/pkg/worker"
+	"github.com/divergedev/converge/pkg/workflows"
 	"go.temporal.io/sdk/client"
 	sdkworker "go.temporal.io/sdk/worker"
 )
@@ -60,6 +62,9 @@ type WorkerConfig struct {
 	S3Bucket          string
 	S3Region          string
 	S3Prefix          string
+	JanitorInterval   time.Duration
+	JanitorMaxAge     time.Duration
+	JanitorScheduleID string
 	ValidateOnly      bool
 }
 
@@ -98,6 +103,9 @@ func ParseFlags(args []string) (WorkerConfig, error) {
 	fs.StringVar(&cfg.S3Bucket, "s3-bucket", "", "Optional bucket name for S3-compatible artifact storage")
 	fs.StringVar(&cfg.S3Region, "s3-region", "us-east-1", "Region for S3 SigV4 presigned URLs")
 	fs.StringVar(&cfg.S3Prefix, "s3-prefix", "", "Optional object key prefix for S3-compatible artifact storage")
+	fs.DurationVar(&cfg.JanitorInterval, "janitor-interval", 0, "Optional recurring interval to auto-bootstrap JanitorWorkflow Temporal schedule (e.g. 6h)")
+	fs.DurationVar(&cfg.JanitorMaxAge, "janitor-max-age", 24*time.Hour, "Maximum artifact/CR age used by auto-bootstrapped JanitorWorkflow schedule")
+	fs.StringVar(&cfg.JanitorScheduleID, "janitor-schedule-id", "converge-janitor", "Temporal schedule ID for auto-bootstrapped JanitorWorkflow")
 	fs.BoolVar(&cfg.ValidateOnly, "validate-only", false, "Validate configuration and exit without connecting to Temporal")
 	if err := fs.Parse(args); err != nil {
 		return WorkerConfig{}, err
@@ -160,6 +168,12 @@ func (c WorkerConfig) Validate() error {
 			return errors.New("s3-bucket must not be empty when s3-endpoint is set")
 		}
 	}
+	if c.JanitorInterval < 0 {
+		return errors.New("janitor-interval must not be negative")
+	}
+	if c.JanitorInterval > 0 && c.JanitorMaxAge <= 0 {
+		return errors.New("janitor-max-age must be positive when janitor-interval is set")
+	}
 	return nil
 }
 
@@ -200,7 +214,7 @@ func run(ctx context.Context, args []string) error {
 
 	metricsReg := metrics.NewRegistry()
 	budgetStore := egress.NewNonceBudgetStore()
-	webhookResolver := webhook.NewMemoryWorkflowResolver()
+	webhookResolver := webhook.NewTemporalWorkflowResolver(c, cfg.TemporalNamespace)
 	janitorSweeper := &janitor.CompositeSweeper{
 		StorageRootDir: cfg.StorageDir,
 	}
@@ -367,6 +381,7 @@ func run(ctx context.Context, args []string) error {
 			return fmt.Errorf("init s3 artifact storage: %w", err)
 		}
 		acts.Store = s3Store
+		janitorSweeper.DraftsFn = s3Store.SweepExpiredObjects
 		acts.Inspector = &inspector.PatchInspector{
 			Fetcher:             s3Store,
 			Pusher:              branchPusher,
@@ -434,6 +449,26 @@ func run(ctx context.Context, args []string) error {
 			_, _ = w.Write([]byte(`{"status":"ok"}`))
 		})
 		startHTTP("metrics", cfg.MetricsAddr, metricsMux)
+	}
+
+	if cfg.JanitorInterval > 0 {
+		schedCtx, cancelSched := context.WithTimeout(ctx, 15*time.Second)
+		err := convergeclient.EnsureJanitorSchedule(schedCtx, c.ScheduleClient(), convergeclient.JanitorScheduleConfig{
+			ScheduleID: cfg.JanitorScheduleID,
+			Interval:   cfg.JanitorInterval,
+			TaskQueue:  cfg.TaskQueue,
+			Input: workflows.JanitorInput{
+				MaxAge:                 cfg.JanitorMaxAge,
+				EnableOrphanDrafts:     true,
+				EnableOrphanSandboxes:  true,
+				EnableAbandonedChanges: true,
+				EnableResolvedDigests:  true,
+			},
+		})
+		cancelSched()
+		if err != nil {
+			return fmt.Errorf("ensure janitor schedule: %w", err)
+		}
 	}
 
 	w := sdkworker.New(c, cfg.TaskQueue, sdkworker.Options{})

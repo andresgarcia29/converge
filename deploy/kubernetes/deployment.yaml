@@ -44,6 +44,7 @@ spec:
             - --egress-upstream=https://api.example.invalid
             - --diverge-api-server=https://kubernetes.default.svc
             - --diverge-namespace=factory-sandboxes
+            - --janitor-interval=6h
             - --metrics-addr=:9090
             - --audit-file=/var/lib/converge/audit/audit.ndjson
           ports:

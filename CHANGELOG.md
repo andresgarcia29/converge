@@ -12,6 +12,7 @@ All notable changes to **Converge** are documented in this file.
 - **End-to-End Verification (`pkg/integration`)** — Added `TestIntegration_DivergeAgentTaskAndS3StoreE2E` covering `DivergeAgentTaskExecutor` + `S3Store` + `RepoTaskWorkflow` through trace & audit verification.
 - **Independent Judge (`pkg/judge`, `cmd/converge-cli`)** — Added `RuleBasedEvaluator`, fail-closed `HTTPModelEvaluator`, HMAC-signed `/webhooks/converge` verdict delivery (`PostVerdict`), `converge-cli judge`, and CI `golangci-lint` enforcement.
 - **Production Runtime & Release Hardening** — Added env-only Git HTTPS auth (`http.extraheader`), `git` + `ca-certificates` in the non-root runtime image, `/tmp` `emptyDir` mount for read-only-rootfs Kubernetes pods, Docker Compose public URL defaults, and multi-arch `.github/workflows/release.yml`.
+- **Multi-Replica Webhook Routing & S3 Janitor** — Added `TemporalWorkflowResolver` (warm local cache with Temporal Visibility + `QueryTaskState` fallback), `S3Store.SweepExpiredObjects` via SigV4 ListObjectsV2, and `--janitor-interval` auto-bootstrap in `converge-worker`.
 
 ## v0.1.0 (2026-12-11)
 
