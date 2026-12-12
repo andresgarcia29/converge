@@ -261,6 +261,32 @@ func TestCLI_SubmitStatusAbort(t *testing.T) {
 	}
 }
 
+type fakeCLIScheduleClient struct {
+	created []string
+}
+
+func (f *fakeCLIScheduleClient) Create(ctx context.Context, opts sdkclient.ScheduleOptions) (sdkclient.ScheduleHandle, error) {
+	f.created = append(f.created, opts.ID)
+	return nil, nil
+}
+
+func TestCLI_ScheduleJanitor(t *testing.T) {
+	fsc := &fakeCLIScheduleClient{}
+	origDial := dialScheduleClient
+	dialScheduleClient = func(address, namespace string) (convergeclient.ScheduleClient, func(), error) {
+		return fsc, func() {}, nil
+	}
+	defer func() { dialScheduleClient = origDial }()
+
+	var out, errBuf bytes.Buffer
+	if code := run([]string{"schedule-janitor", "--schedule-id", "janitor-test", "--interval", "2h"}, &out, &errBuf); code != 0 {
+		t.Fatalf("expected exit 0, got %d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+	if !strings.Contains(out.String(), "scheduled janitor-test every 2h0m0s") || len(fsc.created) != 1 {
+		t.Fatalf("unexpected schedule output=%q created=%v", out.String(), fsc.created)
+	}
+}
+
 func TestExamples_PlanDAGAndWorkOrderParseCleanly(t *testing.T) {
 	var out, errBuf bytes.Buffer
 	planFile := filepath.Join("..", "..", "examples", "plan-dag.json")

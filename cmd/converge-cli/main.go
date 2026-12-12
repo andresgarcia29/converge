@@ -19,9 +19,21 @@ import (
 )
 
 var (
-	version    = "dev"
-	dialClient = defaultDialClient
+	version            = "dev"
+	dialClient         = defaultDialClient
+	dialScheduleClient = defaultDialScheduleClient
 )
+
+func defaultDialScheduleClient(address, namespace string) (convergeclient.ScheduleClient, func(), error) {
+	tc, err := sdkclient.Dial(sdkclient.Options{
+		HostPort:  address,
+		Namespace: namespace,
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return tc.ScheduleClient(), tc.Close, nil
+}
 
 func defaultDialClient(address, namespace, taskQueue string) (*convergeclient.Client, func(), error) {
 	tc, err := sdkclient.Dial(sdkclient.Options{
@@ -53,7 +65,7 @@ func println(w io.Writer, args ...interface{}) {
 
 func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		println(stderr, "usage: converge-cli <validate-trace|check-guard|check-dag|verify-audit|submit|status|abort|version> [args]")
+		println(stderr, "usage: converge-cli <validate-trace|check-guard|check-dag|verify-audit|submit|status|abort|schedule-janitor|version> [args]")
 		return 2
 	}
 
@@ -75,6 +87,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runStatus(args[1:], stdout, stderr)
 	case "abort":
 		return runAbort(args[1:], stdout, stderr)
+	case "schedule-janitor":
+		return runScheduleJanitor(args[1:], stdout, stderr)
 	default:
 		printf(stderr, "unknown subcommand %q\n", args[0])
 		return 2
@@ -390,5 +404,51 @@ func runAbort(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	printf(stdout, "aborted %s\n", *wfID)
+	return 0
+}
+
+func runScheduleJanitor(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("schedule-janitor", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	scheduleID := fs.String("schedule-id", "converge-janitor", "Temporal schedule ID")
+	interval := fs.Duration("interval", 6*time.Hour, "Sweep cadence interval")
+	maxAge := fs.Duration("max-age", 24*time.Hour, "Maximum artifact/CR age before cleanup")
+	dryRun := fs.Bool("dry-run", false, "Report sweep targets without deleting")
+	addr := fs.String("temporal-address", sdkclient.DefaultHostPort, "Temporal frontend host:port")
+	ns := fs.String("temporal-namespace", sdkclient.DefaultNamespace, "Temporal namespace")
+	tq := fs.String("task-queue", "converge-control-plane", "Temporal task queue")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+
+	sc, cleanup, err := dialScheduleClient(*addr, *ns)
+	if err != nil {
+		printf(stderr, "connect temporal schedule client: %v\n", err)
+		return 1
+	}
+	if cleanup != nil {
+		defer cleanup()
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	err = convergeclient.EnsureJanitorSchedule(ctx, sc, convergeclient.JanitorScheduleConfig{
+		ScheduleID: *scheduleID,
+		Interval:   *interval,
+		TaskQueue:  *tq,
+		Input: workflows.JanitorInput{
+			MaxAge:                 *maxAge,
+			DryRun:                 *dryRun,
+			EnableOrphanDrafts:     true,
+			EnableOrphanSandboxes:  true,
+			EnableAbandonedChanges: true,
+			EnableResolvedDigests:  true,
+		},
+	})
+	if err != nil {
+		printf(stderr, "ensure janitor schedule: %v\n", err)
+		return 1
+	}
+	printf(stdout, "scheduled %s every %s\n", *scheduleID, interval.String())
 	return 0
 }

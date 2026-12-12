@@ -1,0 +1,208 @@
+package sandbox
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/divergedev/converge/pkg/activities"
+	"github.com/divergedev/converge/pkg/converge"
+)
+
+func TestDivergeAgentTaskExecutor_LifecycleAndSecurityContract(t *testing.T) {
+	if _, err := NewDivergeAgentTaskExecutor(DivergeAgentTaskConfig{APIServerURL: "bad-url"}); err == nil {
+		t.Fatal("expected error on invalid APIServerURL")
+	}
+
+	var (
+		mu          sync.Mutex
+		createdBody map[string]interface{}
+		pollCount   atomic.Int32
+		conflictOnce = true
+	)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer k8s-sa-tok" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/apis/divergedev.com/v1alpha1/namespaces/factory-sandboxes/agenttasks":
+			mu.Lock()
+			_ = json.NewDecoder(r.Body).Decode(&createdBody)
+			if conflictOnce {
+				conflictOnce = false
+				mu.Unlock()
+				w.WriteHeader(http.StatusConflict)
+				_, _ = w.Write([]byte(`{"reason":"AlreadyExists"}`))
+				return
+			}
+			mu.Unlock()
+			w.WriteHeader(http.StatusCreated)
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/apis/divergedev.com/v1alpha1/namespaces/factory-sandboxes/agenttasks/converge-"):
+			n := pollCount.Add(1)
+			phase := "Pending"
+			if n == 2 {
+				phase = "Active"
+			} else if n >= 3 {
+				phase = "Completed"
+			}
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"status": map[string]string{"phase": phase},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	var heartbeats []string
+	exec, err := NewDivergeAgentTaskExecutor(DivergeAgentTaskConfig{
+		APIServerURL:     srv.URL,
+		BearerToken:      "k8s-sa-tok",
+		PoolRef:          "warm-go-pool",
+		RuntimeClassName: "gvisor",
+		PollInterval:     time.Millisecond,
+		EgressBaseURL:    "http://converge-worker:8091",
+		NonceLookup: func(runID string) (string, bool) {
+			return "nonce-" + runID, true
+		},
+		OnHeartbeat: func(phase string) {
+			heartbeats = append(heartbeats, phase)
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewDivergeAgentTaskExecutor failed: %v", err)
+	}
+
+	res, err := exec.Execute(t.Context(), converge.SandboxRequest{
+		RunID:          "Run_ABC/123",
+		RepoPath:       "team/svc",
+		BaseSHA:        "base1",
+		TarballURL:     "http://store/tarballs/run/base1.tar.gz?exp=1&sig=x",
+		UploadPatchURL: "http://store/artifacts/run/patch.diff?exp=1&sig=y",
+		UploadMetaURL:  "http://store/artifacts/run/meta.json?exp=1&sig=z",
+		Driver:         "agy",
+		Model:          "gemini-2.5-flash",
+		Command:        "fix unit test",
+	})
+	if err != nil {
+		t.Fatalf("Execute failed even with 409 attach: %v", err)
+	}
+	if res.ExitCode != 0 || res.PatchURI != "artifacts/run/patch.diff" || res.MetaURI != "artifacts/run/meta.json" {
+		t.Fatalf("unexpected SandboxResult: %+v", res)
+	}
+	if !slices.Equal(heartbeats, []string{"Pending", "Active", "Completed"}) {
+		t.Fatalf("unexpected heartbeat phases: %v", heartbeats)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if createdBody["apiVersion"] != "divergedev.com/v1alpha1" || createdBody["kind"] != "AgentTask" {
+		t.Fatalf("unexpected GVK: %+v", createdBody)
+	}
+	spec := createdBody["spec"].(map[string]interface{})
+	if spec["orchestrationMode"] != "external" {
+		t.Fatalf("expected external orchestrationMode, got %+v", spec)
+	}
+	repo := spec["repository"].(map[string]interface{})
+	if repo["pushMode"] != "none" || repo["baseSHA"] != "base1" {
+		t.Fatalf("expected pushMode=none repository contract, got %+v", repo)
+	}
+	sb := spec["sandbox"].(map[string]interface{})
+	if sb["ephemeralWorkspace"] != true || sb["poolRef"] != "warm-go-pool" || sb["runtimeClassName"] != "gvisor" {
+		t.Fatalf("unexpected sandbox fields: %+v", sb)
+	}
+}
+
+func TestDivergeAgentTaskExecutor_FailedCancelAndJanitorSweep(t *testing.T) {
+	now := time.Date(2026, 12, 11, 22, 0, 0, 0, time.UTC)
+	var deleted []string
+	var mode string
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/agenttasks"):
+			w.WriteHeader(http.StatusCreated)
+		case r.Method == http.MethodGet && strings.Contains(r.URL.RawQuery, "labelSelector"):
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"items": []map[string]interface{}{
+					{
+						"metadata": map[string]string{
+							"name":              "converge-old",
+							"creationTimestamp": now.Add(-5 * time.Hour).Format(time.RFC3339),
+						},
+					},
+					{
+						"metadata": map[string]string{
+							"name":              "converge-fresh",
+							"creationTimestamp": now.Add(-10 * time.Minute).Format(time.RFC3339),
+						},
+					},
+				},
+			})
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/agenttasks/"):
+			phase := "Failed"
+			if mode == "cancel" {
+				phase = "Active"
+			}
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"status": map[string]string{"phase": phase, "message": "oom killed"},
+			})
+		case r.Method == http.MethodDelete && strings.Contains(r.URL.Path, "/agenttasks/"):
+			parts := strings.Split(r.URL.Path, "/")
+			deleted = append(deleted, parts[len(parts)-1])
+			w.WriteHeader(http.StatusOK)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	exec, err := NewDivergeAgentTaskExecutor(DivergeAgentTaskConfig{
+		APIServerURL: srv.URL,
+		PollInterval: 5 * time.Millisecond,
+		Now:          func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Failed phase returns exit code 1 + error message.
+	mode = "fail"
+	res, err := exec.Execute(t.Context(), converge.SandboxRequest{RunID: "fail-1", Command: "test"})
+	if err == nil || !strings.Contains(err.Error(), "oom killed") || res.ExitCode != 1 {
+		t.Fatalf("expected Failed error with oom killed, got res=%+v err=%v", res, err)
+	}
+
+	// Context cancellation deletes the CR.
+	mode = "cancel"
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Millisecond)
+	defer cancel()
+	_, err = exec.Execute(ctx, converge.SandboxRequest{RunID: "cancel-1", Command: "wait"})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected context deadline exceeded, got %v", err)
+	}
+	if !slices.Contains(deleted, "converge-cancel-1") {
+		t.Fatalf("expected cleanup DELETE for converge-cancel-1, deleted=%v", deleted)
+	}
+
+	// Janitor sweep DryRun vs actual Delete.
+	deleted = nil
+	dry, err := exec.SweepOrphanAgentTasks(t.Context(), activities.JanitorSweepRequest{MaxAge: 2 * time.Hour, DryRun: true})
+	if err != nil || dry.Scanned != 2 || dry.Cleaned != 1 || dry.Skipped != 1 || len(deleted) != 0 {
+		t.Fatalf("unexpected dry janitor sweep: %+v deleted=%v err=%v", dry, deleted, err)
+	}
+	wet, err := exec.SweepOrphanAgentTasks(t.Context(), activities.JanitorSweepRequest{MaxAge: 2 * time.Hour})
+	if err != nil || wet.Cleaned != 1 || !slices.Equal(deleted, []string{"converge-old"}) {
+		t.Fatalf("unexpected wet janitor sweep: %+v deleted=%v err=%v", wet, deleted, err)
+	}
+}

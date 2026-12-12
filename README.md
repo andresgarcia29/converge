@@ -21,7 +21,7 @@ Converge is the architectural counterpart to **Diverge**: where Diverge branches
 - `pkg/workflows` — Deterministic Temporal workflows (`RepoWriteLeaseWorkflow`, `RepoTaskWorkflow`, `FleetRolloutWorkflow`, `FactoryRunWorkflow`, `JanitorWorkflow`) and signal/query contracts.
 - `pkg/activities` — Stateless Temporal activity wrappers and janitor sweep interfaces.
 - `pkg/vcs` — GitLab & GitHub REST `VCSProvider` adapters plus shared token-bucket rate limiter and transient retry backoff (`RateLimitedVCSProvider`).
-- `pkg/sandbox` — Zero-credential local (`CommandSandboxExecutor`) and remote (`RemoteSandboxExecutor`) sandbox runners with secret-scrubbed environments and traversal-safe `.tar.gz` unpacking.
+- `pkg/sandbox` — Zero-credential local (`CommandSandboxExecutor`), remote (`RemoteSandboxExecutor`), and Kubernetes `divergedev.com/v1alpha1` (`DivergeAgentTaskExecutor`) sandbox runners with secret-scrubbed environments and traversal-safe `.tar.gz` unpacking.
 - `pkg/inspector` — Out-of-band patch fetcher, unified-diff path/suppression inspector (`PatchInspector`), and isolated `LocalGitBranchPusher`.
 - `pkg/janitor` — Periodic cleanup implementation (`CompositeSweeper`) backing `JanitorWorkflow`.
 - `pkg/egress` — Fail-closed `NonceBudgetStore` (`BudgetManager`) and HTTP nonce-swapping LLM reverse proxy (`Proxy`).
@@ -48,6 +48,7 @@ go run ./cmd/converge-cli verify-audit <audit.ndjson>
 go run ./cmd/converge-cli submit --input <workorder.json> [--kind task|fleet|factory|janitor]
 go run ./cmd/converge-cli status --workflow-id <id> [--kind task|rollout]
 go run ./cmd/converge-cli abort --workflow-id <id> [--reason ...] [--actor ...]
+go run ./cmd/converge-cli schedule-janitor [--schedule-id converge-janitor] [--interval 6h]
 
 # Temporal worker & sidecar listeners
 go run ./cmd/converge-worker \

@@ -48,6 +48,11 @@ type WorkerConfig struct {
 	GitBaseURL        string
 	SandboxEndpoint   string
 	MetricsAddr       string
+	DivergeAPIServer  string
+	DivergeNamespace  string
+	DivergePoolRef    string
+	DivergeRuntime    string
+	DivergeImage      string
 	ValidateOnly      bool
 }
 
@@ -75,6 +80,11 @@ func ParseFlags(args []string) (WorkerConfig, error) {
 	fs.StringVar(&cfg.GitBaseURL, "git-base-url", "", "Optional Git clone/push HTTP(S) base URL (defaults to vcs-base-url)")
 	fs.StringVar(&cfg.SandboxEndpoint, "sandbox-endpoint", "", "Optional remote zero-credential sandbox executor HTTP(S) URL")
 	fs.StringVar(&cfg.MetricsAddr, "metrics-addr", "", "Optional HTTP listen address for Prometheus /metrics and /healthz")
+	fs.StringVar(&cfg.DivergeAPIServer, "diverge-api-server", "", "Optional Kubernetes API base URL for Diverge AgentTask sandboxes")
+	fs.StringVar(&cfg.DivergeNamespace, "diverge-namespace", "factory-sandboxes", "Kubernetes namespace for Diverge AgentTask sandboxes")
+	fs.StringVar(&cfg.DivergePoolRef, "diverge-pool-ref", "", "Optional SandboxWarmPool name for Diverge AgentTask")
+	fs.StringVar(&cfg.DivergeRuntime, "diverge-runtime-class", "", "Optional Kubernetes RuntimeClassName for Diverge AgentTask (e.g. gvisor)")
+	fs.StringVar(&cfg.DivergeImage, "diverge-image", "", "Optional sandbox container image override for Diverge AgentTask")
 	fs.BoolVar(&cfg.ValidateOnly, "validate-only", false, "Validate configuration and exit without connecting to Temporal")
 	if err := fs.Parse(args); err != nil {
 		return WorkerConfig{}, err
@@ -120,6 +130,9 @@ func (c WorkerConfig) Validate() error {
 	if strings.TrimSpace(c.GitBaseURL) != "" && !isValidHTTPURL(c.GitBaseURL) {
 		return errors.New("git-base-url must be a valid HTTP(S) URL")
 	}
+	if strings.TrimSpace(c.DivergeAPIServer) != "" && !isValidHTTPURL(c.DivergeAPIServer) {
+		return errors.New("diverge-api-server must be a valid HTTP(S) URL")
+	}
 	return nil
 }
 
@@ -161,15 +174,16 @@ func run(ctx context.Context, args []string) error {
 	metricsReg := metrics.NewRegistry()
 	budgetStore := egress.NewNonceBudgetStore()
 	webhookResolver := webhook.NewMemoryWorkflowResolver()
+	janitorSweeper := &janitor.CompositeSweeper{
+		StorageRootDir: cfg.StorageDir,
+	}
 	acts := &activities.Activities{
 		Budget: budgetStore,
 		Control: policy.FileControlFlagsProvider{
 			Path:                cfg.ControlFlagsFile,
 			FailClosedOnMissing: cfg.ControlFlagsFile != "",
 		},
-		Janitor: &janitor.CompositeSweeper{
-			StorageRootDir: cfg.StorageDir,
-		},
+		Janitor: janitorSweeper,
 		OnAudit: func(rec activities.AuditRecord) {
 			metricsReg.IncRunOutcome(rec.Outcome)
 		},
@@ -214,7 +228,30 @@ func run(ctx context.Context, args []string) error {
 		})
 	}
 
-	if strings.TrimSpace(cfg.SandboxEndpoint) != "" {
+	switch {
+	case strings.TrimSpace(cfg.DivergeAPIServer) != "":
+		egressBase := ""
+		if strings.TrimSpace(cfg.EgressAddr) != "" {
+			egressBase = "http://" + cfg.EgressAddr
+		}
+		exec, err := sandbox.NewDivergeAgentTaskExecutor(sandbox.DivergeAgentTaskConfig{
+			APIServerURL:     cfg.DivergeAPIServer,
+			Namespace:        cfg.DivergeNamespace,
+			BearerToken:      os.Getenv("CONVERGE_K8S_TOKEN"),
+			TokenFile:        "/var/run/secrets/kubernetes.io/serviceaccount/token",
+			CACertFile:       "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt",
+			PoolRef:          cfg.DivergePoolRef,
+			RuntimeClassName: cfg.DivergeRuntime,
+			Image:            cfg.DivergeImage,
+			EgressBaseURL:    egressBase,
+			NonceLookup:      budgetStore.NonceForRun,
+		})
+		if err != nil {
+			return fmt.Errorf("init diverge AgentTask executor: %w", err)
+		}
+		acts.Sandbox = exec
+		janitorSweeper.SandboxesFn = exec.SweepOrphanAgentTasks
+	case strings.TrimSpace(cfg.SandboxEndpoint) != "":
 		rem, err := sandbox.NewRemoteSandboxExecutor(sandbox.RemoteSandboxConfig{
 			Endpoint:    cfg.SandboxEndpoint,
 			BearerToken: os.Getenv("CONVERGE_SANDBOX_TOKEN"),
@@ -223,7 +260,7 @@ func run(ctx context.Context, args []string) error {
 			return fmt.Errorf("init remote sandbox executor: %w", err)
 		}
 		acts.Sandbox = rem
-	} else {
+	default:
 		var sb converge.SandboxExecutor = sandbox.NewCommandSandboxExecutor(sandbox.CommandSandboxConfig{
 			NonceLookup: budgetStore.NonceForRun,
 		})

@@ -14,6 +14,9 @@ func TestWorkerConfig_ParseFlagsAndValidate(t *testing.T) {
 		"--task-queue", "converge-prod",
 		"--webhook-addr", ":8080",
 		"--metrics-addr", ":9090",
+		"--diverge-api-server", "https://k8s.internal:6443",
+		"--diverge-pool-ref", "go-warm-pool",
+		"--diverge-runtime-class", "gvisor",
 		"--validate-only",
 	})
 	if err != nil {
@@ -22,7 +25,7 @@ func TestWorkerConfig_ParseFlagsAndValidate(t *testing.T) {
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("Validate failed: %v", err)
 	}
-	if cfg.TemporalAddress != "temporal.internal:7233" || cfg.TemporalNamespace != "factory" || cfg.TaskQueue != "converge-prod" || cfg.MetricsAddr != ":9090" || !cfg.ValidateOnly {
+	if cfg.TemporalAddress != "temporal.internal:7233" || cfg.TemporalNamespace != "factory" || cfg.TaskQueue != "converge-prod" || cfg.MetricsAddr != ":9090" || cfg.DivergePoolRef != "go-warm-pool" || cfg.DivergeRuntime != "gvisor" || !cfg.ValidateOnly {
 		t.Fatalf("unexpected parsed config: %+v", cfg)
 	}
 
@@ -97,6 +100,14 @@ func TestWorkerConfig_ParseFlagsAndValidate(t *testing.T) {
 		GitBaseURL:        "not-a-url",
 	}).Validate(); err == nil {
 		t.Fatal("expected error for invalid git-base-url")
+	}
+	if err := (WorkerConfig{
+		TemporalAddress:   "localhost:7233",
+		TemporalNamespace: "default",
+		TaskQueue:         "q",
+		DivergeAPIServer:  "not-a-url",
+	}).Validate(); err == nil {
+		t.Fatal("expected error for invalid diverge-api-server")
 	}
 }
 
