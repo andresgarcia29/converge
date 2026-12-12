@@ -2,6 +2,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: converge-worker
+  namespace: converge
   labels:
     app.kubernetes.io/name: converge-worker
     converge.divergedev.io/role: control-plane
@@ -37,8 +38,12 @@ spec:
             - --webhook-addr=:8080
             - --storage-dir=/var/lib/converge/artifacts
             - --storage-addr=:8090
+            - --storage-public-url=http://converge-worker.converge.svc.cluster.local:8090
             - --egress-addr=:8091
+            - --egress-public-url=http://converge-worker.converge.svc.cluster.local:8091
             - --egress-upstream=https://api.example.invalid
+            - --diverge-api-server=https://kubernetes.default.svc
+            - --diverge-namespace=factory-sandboxes
             - --metrics-addr=:9090
             - --audit-file=/var/lib/converge/audit/audit.ndjson
           ports:

@@ -20,7 +20,7 @@ Converge is the architectural counterpart to **Diverge**: where Diverge branches
 - `pkg/converge` — Core types (`WorkOrder`, `ProofBundle`, `MergeState`), `EvaluateAutoMerge` safety fence, protected-path & diff-content guards, DAG topological planner, and TLA+ trace validator (`ValidateControlPlaneTrace`).
 - `pkg/workflows` — Deterministic Temporal workflows (`RepoWriteLeaseWorkflow`, `RepoTaskWorkflow`, `FleetRolloutWorkflow`, `FactoryRunWorkflow`, `JanitorWorkflow`) and signal/query contracts.
 - `pkg/activities` — Stateless Temporal activity wrappers and janitor sweep interfaces.
-- `pkg/vcs` — GitLab & GitHub REST `VCSProvider` adapters plus shared token-bucket rate limiter and transient retry backoff (`RateLimitedVCSProvider`).
+- `pkg/vcs` — GitLab & GitHub REST `VCSProvider`, `ChangeStatusPoller`, and `DigestReporter` adapters behind `RateLimitedVCSProvider`.
 - `pkg/sandbox` — Zero-credential local (`CommandSandboxExecutor`), remote (`RemoteSandboxExecutor`), and Kubernetes `divergedev.com/v1alpha1` (`DivergeAgentTaskExecutor`) sandbox runners with secret-scrubbed environments and traversal-safe `.tar.gz` unpacking.
 - `pkg/inspector` — Out-of-band patch fetcher, unified-diff path/suppression inspector (`PatchInspector`), and isolated `LocalGitBranchPusher`.
 - `pkg/janitor` — Periodic cleanup implementation (`CompositeSweeper`) backing `JanitorWorkflow`.
@@ -64,7 +64,7 @@ go run ./cmd/converge-worker \
 ## Deployment Packaging & Security
 
 - `Dockerfile` — Static `CGO_ENABLED=0` distroless non-root image containing `converge-worker` and `converge-cli`.
-- `deploy/kubernetes/` — Hardened non-root `Deployment`, `ClusterIP` `Service`, fail-closed policy/flags `ConfigMap`, least-privilege `rbac.yaml` (`ServiceAccount` + `AgentTask` `Role`/`RoleBinding`), and zero-credential sandbox egress `NetworkPolicy` (`storage` + `egress` ports only).
+- `deploy/kubernetes/` — Kustomize bundle (`namespace.yaml`, `kustomization.yaml`) with hardened non-root `Deployment`, `ClusterIP` `Service`, fail-closed policy/flags `ConfigMap`, least-privilege `rbac.yaml` (`ServiceAccount` + `AgentTask` `Role`/`RoleBinding`), and zero-credential sandbox egress `NetworkPolicy` (`storage` + `egress` ports only).
 - `deploy/local/docker-compose.yml` — Local Temporal + UI + `converge-worker` stack using `examples/`.
 - `SECURITY.md` — Five-role threat model, sandbox isolation boundaries, and vulnerability disclosure guidelines.
 

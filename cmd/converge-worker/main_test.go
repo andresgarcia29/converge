@@ -141,6 +141,35 @@ func TestWorkerConfig_ParseFlagsAndValidate(t *testing.T) {
 	if s3Cfg.S3Bucket != "factory-artifacts" || s3Cfg.S3Region != "us-central1" || s3Cfg.S3Prefix != "ci" {
 		t.Fatalf("unexpected s3 config parsed: %+v", s3Cfg)
 	}
+	if err := (WorkerConfig{
+		TemporalAddress:   "localhost:7233",
+		TemporalNamespace: "default",
+		TaskQueue:         "q",
+		StoragePublicURL:  "not-a-url",
+	}).Validate(); err == nil {
+		t.Fatal("expected error for invalid storage-public-url")
+	}
+	if err := (WorkerConfig{
+		TemporalAddress:   "localhost:7233",
+		TemporalNamespace: "default",
+		TaskQueue:         "q",
+		EgressPublicURL:   "not-a-url",
+	}).Validate(); err == nil {
+		t.Fatal("expected error for invalid egress-public-url")
+	}
+	pubCfg, pubErr := ParseFlags([]string{
+		"--storage-public-url", "http://converge-worker.converge.svc.cluster.local:8090",
+		"--egress-public-url", "http://converge-worker.converge.svc.cluster.local:8091",
+	})
+	if pubErr != nil {
+		t.Fatalf("ParseFlags public urls: %v", pubErr)
+	}
+	if err := pubCfg.Validate(); err != nil {
+		t.Fatalf("Validate public urls: %v", err)
+	}
+	if pubCfg.StoragePublicURL != "http://converge-worker.converge.svc.cluster.local:8090" || pubCfg.EgressPublicURL != "http://converge-worker.converge.svc.cluster.local:8091" {
+		t.Fatalf("unexpected public URL config parsed: %+v", pubCfg)
+	}
 }
 
 func TestWorkerRun_ValidateOnly(t *testing.T) {

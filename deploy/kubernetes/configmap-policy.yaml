@@ -2,6 +2,7 @@ apiVersion: v1
 kind: ConfigMap
 metadata:
   name: converge-policy
+  namespace: converge
   labels:
     app.kubernetes.io/name: converge-worker
 data:

@@ -41,7 +41,9 @@ type WorkerConfig struct {
 	AuditFile         string
 	StorageDir        string
 	StorageAddr       string
+	StoragePublicURL  string
 	EgressAddr        string
+	EgressPublicURL   string
 	EgressUpstream    string
 	VCSProvider       string
 	VCSBaseURL        string
@@ -77,7 +79,9 @@ func ParseFlags(args []string) (WorkerConfig, error) {
 	fs.StringVar(&cfg.AuditFile, "audit-file", "", "Optional NDJSON path for hash-chained audit archive")
 	fs.StringVar(&cfg.StorageDir, "storage-dir", "", "Root directory for HMAC-signed artifact storage")
 	fs.StringVar(&cfg.StorageAddr, "storage-addr", "", "Optional HTTP listen address for signed artifact storage")
+	fs.StringVar(&cfg.StoragePublicURL, "storage-public-url", "", "Optional externally reachable base URL for local storage listener (defaults to http://<storage-addr>)")
 	fs.StringVar(&cfg.EgressAddr, "egress-addr", "", "Optional HTTP listen address for opaque-nonce LLM egress proxy")
+	fs.StringVar(&cfg.EgressPublicURL, "egress-public-url", "", "Optional externally reachable base URL for LLM egress proxy (defaults to http://<egress-addr>)")
 	fs.StringVar(&cfg.EgressUpstream, "egress-upstream", "", "Upstream HTTP(S) base URL for LLM egress proxy")
 	fs.StringVar(&cfg.VCSProvider, "vcs-provider", "", "Optional VCS adapter (gitlab|github)")
 	fs.StringVar(&cfg.VCSBaseURL, "vcs-base-url", "", "VCS API base URL (required for gitlab)")
@@ -140,6 +144,12 @@ func (c WorkerConfig) Validate() error {
 	}
 	if strings.TrimSpace(c.DivergeAPIServer) != "" && !isValidHTTPURL(c.DivergeAPIServer) {
 		return errors.New("diverge-api-server must be a valid HTTP(S) URL")
+	}
+	if strings.TrimSpace(c.StoragePublicURL) != "" && !isValidHTTPURL(c.StoragePublicURL) {
+		return errors.New("storage-public-url must be a valid HTTP(S) URL")
+	}
+	if strings.TrimSpace(c.EgressPublicURL) != "" && !isValidHTTPURL(c.EgressPublicURL) {
+		return errors.New("egress-public-url must be a valid HTTP(S) URL")
 	}
 	if strings.TrimSpace(c.S3Endpoint) != "" || strings.TrimSpace(c.S3Bucket) != "" {
 		if !isValidHTTPURL(c.S3Endpoint) {
@@ -242,20 +252,29 @@ func run(ctx context.Context, args []string) error {
 			MaxRetries:        3,
 			OnRequest:         metricsReg.IncVCSRequest,
 		})
+		acts.Poller = gh
+		acts.Digest = gh
 	}
 
 	switch {
 	case strings.TrimSpace(cfg.DivergeAPIServer) != "":
-		egressBase := ""
-		if strings.TrimSpace(cfg.EgressAddr) != "" {
+		egressBase := strings.TrimRight(strings.TrimSpace(cfg.EgressPublicURL), "/")
+		if egressBase == "" && strings.TrimSpace(cfg.EgressAddr) != "" {
 			egressBase = "http://" + cfg.EgressAddr
+		}
+		var tokenFile, caCertFile string
+		if _, statErr := os.Stat("/var/run/secrets/kubernetes.io/serviceaccount/token"); statErr == nil {
+			tokenFile = "/var/run/secrets/kubernetes.io/serviceaccount/token"
+		}
+		if _, statErr := os.Stat("/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"); statErr == nil {
+			caCertFile = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
 		}
 		exec, err := sandbox.NewDivergeAgentTaskExecutor(sandbox.DivergeAgentTaskConfig{
 			APIServerURL:     cfg.DivergeAPIServer,
 			Namespace:        cfg.DivergeNamespace,
 			BearerToken:      os.Getenv("CONVERGE_K8S_TOKEN"),
-			TokenFile:        "/var/run/secrets/kubernetes.io/serviceaccount/token",
-			CACertFile:       "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt",
+			TokenFile:        tokenFile,
+			CACertFile:       caCertFile,
 			PoolRef:          cfg.DivergePoolRef,
 			RuntimeClassName: cfg.DivergeRuntime,
 			Image:            cfg.DivergeImage,
@@ -345,8 +364,8 @@ func run(ctx context.Context, args []string) error {
 			BlockOnDiffRuleHits: true,
 		}
 	} else if strings.TrimSpace(cfg.StorageDir) != "" {
-		baseURL := ""
-		if strings.TrimSpace(cfg.StorageAddr) != "" {
+		baseURL := strings.TrimRight(strings.TrimSpace(cfg.StoragePublicURL), "/")
+		if baseURL == "" && strings.TrimSpace(cfg.StorageAddr) != "" {
 			baseURL = "http://" + cfg.StorageAddr
 		}
 		store, err := storage.NewSignedLocalStore(storage.Config{

@@ -2,6 +2,7 @@ apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: converge-sandbox-egress-fence
+  namespace: factory-sandboxes
 spec:
   podSelector:
     matchLabels:
@@ -22,7 +23,10 @@ spec:
         - protocol: TCP
           port: 53
     - to:
-        - podSelector:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: converge
+          podSelector:
             matchLabels:
               app.kubernetes.io/name: converge-worker
       ports:
