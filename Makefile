@@ -1,10 +1,13 @@
-.PHONY: vet test tla check
+.PHONY: vet build test tla check
 
 TLA_DIR := specs/tla
 TLA_SPEC := $(TLA_DIR)/FactoryControlPlane.tla
 
 vet:
 	go vet ./...
+
+build:
+	go build ./...
 
 test:
 	go test -race -v ./...
@@ -20,4 +23,4 @@ tla:
 		tlc -workers auto -metadir "$$tmpdir" -config "$$cfg" $(TLA_SPEC); \
 	done
 
-check: vet test tla
+check: vet build test tla

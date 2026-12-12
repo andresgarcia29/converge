@@ -1,0 +1,54 @@
+package main
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestWorkerConfig_ParseFlagsAndValidate(t *testing.T) {
+	cfg, err := ParseFlags([]string{
+		"--temporal-address", "temporal.internal:7233",
+		"--temporal-namespace", "factory",
+		"--task-queue", "converge-prod",
+		"--webhook-addr", ":8080",
+		"--validate-only",
+	})
+	if err != nil {
+		t.Fatalf("ParseFlags failed: %v", err)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("Validate failed: %v", err)
+	}
+	if cfg.TemporalAddress != "temporal.internal:7233" || cfg.TemporalNamespace != "factory" || cfg.TaskQueue != "converge-prod" || !cfg.ValidateOnly {
+		t.Fatalf("unexpected parsed config: %+v", cfg)
+	}
+
+	if err := (WorkerConfig{TemporalNamespace: "default", TaskQueue: "q"}).Validate(); err == nil {
+		t.Fatal("expected error for empty TemporalAddress")
+	}
+	if err := (WorkerConfig{TemporalAddress: "localhost:7233", TaskQueue: "q"}).Validate(); err == nil {
+		t.Fatal("expected error for empty TemporalNamespace")
+	}
+	if err := (WorkerConfig{TemporalAddress: "localhost:7233", TemporalNamespace: "default"}).Validate(); err == nil {
+		t.Fatal("expected error for empty TaskQueue")
+	}
+}
+
+func TestWorkerRun_ValidateOnly(t *testing.T) {
+	tmp := t.TempDir()
+	polPath := filepath.Join(tmp, "policy.json")
+	if err := os.WriteFile(polPath, []byte(`{"highAssurancePatterns":["sec/"],"teams":{},"repos":{}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := run(context.Background(), []string{"--policy-file", polPath, "--validate-only"}); err != nil {
+		t.Fatalf("expected validate-only with valid policy file to succeed, got %v", err)
+	}
+
+	missingPath := filepath.Join(tmp, "missing.json")
+	if err := run(context.Background(), []string{"--policy-file", missingPath, "--validate-only"}); err == nil {
+		t.Fatal("expected error when policy file does not exist")
+	}
+}
