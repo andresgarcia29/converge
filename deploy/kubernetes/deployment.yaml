@@ -55,6 +55,11 @@ spec:
               containerPort: 8091
             - name: metrics
               containerPort: 9090
+          env:
+            - name: HOME
+              value: /tmp
+            - name: TMPDIR
+              value: /tmp
           envFrom:
             - secretRef:
                 name: converge-control-plane-secrets
@@ -83,9 +88,14 @@ spec:
               readOnly: true
             - name: worker-data
               mountPath: /var/lib/converge
+            - name: tmp
+              mountPath: /tmp
       volumes:
         - name: policy-config
           configMap:
             name: converge-policy
         - name: worker-data
           emptyDir: {}
+        - name: tmp
+          emptyDir:
+            sizeLimit: 2Gi

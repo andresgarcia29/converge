@@ -17,6 +17,13 @@ type TarballStager func(ctx context.Context, runID, repoPath, baseSHA string) ([
 // GitArchiveTarballStager clones repoURLFor(repoPath) into an isolated temp directory and
 // exports a credential-free .tar.gz via git archive for baseSHA.
 func GitArchiveTarballStager(repoURLFor func(repoPath string) string) TarballStager {
+	return GitArchiveTarballStagerWithAuth(repoURLFor, "")
+}
+
+// GitArchiveTarballStagerWithAuth clones repoURLFor(repoPath) using env-only HTTP
+// authorization headers (zero credentials in URLs or argv) and exports a credential-free
+// .tar.gz via git archive for baseSHA.
+func GitArchiveTarballStagerWithAuth(repoURLFor func(repoPath string) string, httpAuthHeader string) TarballStager {
 	return func(ctx context.Context, runID, repoPath, baseSHA string) ([]byte, error) {
 		if repoURLFor == nil {
 			return nil, errors.New("repoURLFor resolver is required")
@@ -36,7 +43,7 @@ func GitArchiveTarballStager(repoURLFor func(repoPath string) string) TarballSta
 		defer func() { _ = os.RemoveAll(tmpDir) }()
 
 		cloneCmd := exec.CommandContext(ctx, "git", "clone", "--no-tags", repoURL, tmpDir)
-		cloneCmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+		cloneCmd.Env = gitAuthEnv(os.Environ(), httpAuthHeader)
 		if out, err := cloneCmd.CombinedOutput(); err != nil {
 			return nil, fmt.Errorf("git clone %q: %w (%s)", repoPath, err, strings.TrimSpace(string(out)))
 		}
@@ -52,4 +59,16 @@ func GitArchiveTarballStager(repoURLFor func(repoPath string) string) TarballSta
 		}
 		return stdout.Bytes(), nil
 	}
+}
+
+func gitAuthEnv(baseEnv []string, httpAuthHeader string) []string {
+	env := append(append([]string(nil), baseEnv...), "GIT_TERMINAL_PROMPT=0")
+	if auth := strings.TrimSpace(httpAuthHeader); auth != "" {
+		env = append(env,
+			"GIT_CONFIG_COUNT=1",
+			"GIT_CONFIG_KEY_0=http.extraheader",
+			"GIT_CONFIG_VALUE_0=Authorization: "+auth,
+		)
+	}
+	return env
 }

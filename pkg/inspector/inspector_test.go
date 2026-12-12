@@ -236,3 +236,21 @@ func TestLocalGitBranchPusher_EndToEnd(t *testing.T) {
 		t.Fatalf("unexpected file content: %q", string(data))
 	}
 }
+
+func TestGitEnv_HTTPAuthHeader(t *testing.T) {
+	emptyEnv := gitEnv("bot", "bot@example.invalid", "")
+	if slices.ContainsFunc(emptyEnv, func(s string) bool { return strings.HasPrefix(s, "GIT_CONFIG_") }) {
+		t.Fatalf("expected no GIT_CONFIG_* entries when httpAuthHeader is empty: %v", emptyEnv)
+	}
+
+	authEnv := gitEnv("bot", "bot@example.invalid", "Basic dGVzdA==")
+	for _, want := range []string{
+		"GIT_CONFIG_COUNT=1",
+		"GIT_CONFIG_KEY_0=http.extraheader",
+		"GIT_CONFIG_VALUE_0=Authorization: Basic dGVzdA==",
+	} {
+		if !slices.Contains(authEnv, want) {
+			t.Fatalf("expected %q in gitEnv: %v", want, authEnv)
+		}
+	}
+}

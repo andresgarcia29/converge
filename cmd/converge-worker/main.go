@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"flag"
 	"fmt"
@@ -339,8 +340,17 @@ func run(ctx context.Context, args []string) error {
 		repoURLFor = func(repoPath string) string {
 			return gitBase + "/" + strings.TrimPrefix(strings.TrimSuffix(repoPath, ".git"), "/") + ".git"
 		}
-		stageTarball = storage.GitArchiveTarballStager(repoURLFor)
-		branchPusher = &inspector.LocalGitBranchPusher{RepoURLFor: repoURLFor}
+		gitAuth := resolveGitHTTPAuthHeader(
+			cfg.VCSProvider,
+			os.Getenv("CONVERGE_GIT_AUTH_HEADER"),
+			os.Getenv("CONVERGE_GITLAB_TOKEN"),
+			os.Getenv("CONVERGE_GITHUB_TOKEN"),
+		)
+		stageTarball = storage.GitArchiveTarballStagerWithAuth(repoURLFor, gitAuth)
+		branchPusher = &inspector.LocalGitBranchPusher{
+			RepoURLFor:     repoURLFor,
+			HTTPAuthHeader: gitAuth,
+		}
 	}
 
 	if strings.TrimSpace(cfg.S3Endpoint) != "" {
@@ -440,6 +450,23 @@ func run(ctx context.Context, args []string) error {
 		_ = srv.Shutdown(shutdownCtx)
 	}
 	return nil
+}
+
+func resolveGitHTTPAuthHeader(vcsProvider, explicitHeader, gitlabToken, githubToken string) string {
+	if trimmed := strings.TrimSpace(explicitHeader); trimmed != "" {
+		return trimmed
+	}
+	switch strings.ToLower(strings.TrimSpace(vcsProvider)) {
+	case "gitlab":
+		if tok := strings.TrimSpace(gitlabToken); tok != "" {
+			return "Basic " + base64.StdEncoding.EncodeToString([]byte("oauth2:"+tok))
+		}
+	case "github":
+		if tok := strings.TrimSpace(githubToken); tok != "" {
+			return "Basic " + base64.StdEncoding.EncodeToString([]byte("x-access-token:"+tok))
+		}
+	}
+	return ""
 }
 
 func main() {

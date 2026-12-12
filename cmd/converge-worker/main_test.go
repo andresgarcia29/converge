@@ -172,6 +172,21 @@ func TestWorkerConfig_ParseFlagsAndValidate(t *testing.T) {
 	}
 }
 
+func TestResolveGitHTTPAuthHeader(t *testing.T) {
+	if got := resolveGitHTTPAuthHeader("gitlab", "Bearer custom", "gl-tok", "gh-tok"); got != "Bearer custom" {
+		t.Fatalf("expected explicit override, got %q", got)
+	}
+	if got := resolveGitHTTPAuthHeader("gitlab", "", "test-gl-tok", ""); got == "" || got[:6] != "Basic " {
+		t.Fatalf("expected Basic auth header for gitlab, got %q", got)
+	}
+	if got := resolveGitHTTPAuthHeader("github", "", "", "test-gh-tok"); got == "" || got[:6] != "Basic " {
+		t.Fatalf("expected Basic auth header for github, got %q", got)
+	}
+	if got := resolveGitHTTPAuthHeader("github", "", "test-gl-tok", ""); got != "" {
+		t.Fatalf("expected empty header when provider token missing, got %q", got)
+	}
+}
+
 func TestWorkerRun_ValidateOnly(t *testing.T) {
 	tmp := t.TempDir()
 	polPath := filepath.Join(tmp, "policy.json")

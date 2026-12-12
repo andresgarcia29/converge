@@ -35,7 +35,9 @@ services:
       - --webhook-addr=:8080
       - --storage-dir=/var/lib/converge/artifacts
       - --storage-addr=:8090
+      - --storage-public-url=http://converge-worker:8090
       - --egress-addr=:8091
+      - --egress-public-url=http://converge-worker:8091
       - --egress-upstream=https://api.example.invalid
       - --metrics-addr=:9090
       - --audit-file=/var/lib/converge/audit/audit.ndjson

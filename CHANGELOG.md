@@ -11,6 +11,7 @@ All notable changes to **Converge** are documented in this file.
 - **Worker Public URL Flags & Production Kustomize (`cmd/converge-worker`, `deploy/kubernetes/`)** — Added `--storage-public-url` / `--egress-public-url`, safe in-cluster Kubernetes SA token/CA detection, `namespace.yaml`, `rbac.yaml`, and `kustomization.yaml`.
 - **End-to-End Verification (`pkg/integration`)** — Added `TestIntegration_DivergeAgentTaskAndS3StoreE2E` covering `DivergeAgentTaskExecutor` + `S3Store` + `RepoTaskWorkflow` through trace & audit verification.
 - **Independent Judge (`pkg/judge`, `cmd/converge-cli`)** — Added `RuleBasedEvaluator`, fail-closed `HTTPModelEvaluator`, HMAC-signed `/webhooks/converge` verdict delivery (`PostVerdict`), `converge-cli judge`, and CI `golangci-lint` enforcement.
+- **Production Runtime & Release Hardening** — Added env-only Git HTTPS auth (`http.extraheader`), `git` + `ca-certificates` in the non-root runtime image, `/tmp` `emptyDir` mount for read-only-rootfs Kubernetes pods, Docker Compose public URL defaults, and multi-arch `.github/workflows/release.yml`.
 
 ## v0.1.0 (2026-12-11)
 
