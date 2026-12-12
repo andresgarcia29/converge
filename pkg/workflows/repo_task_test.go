@@ -133,10 +133,21 @@ func TestRepoTaskWorkflow_CleanTier0AutoMergeAndTrace(t *testing.T) {
 	if res.Outcome != "MERGED" || res.MergedBy != "bot" {
 		t.Fatalf("unexpected result: %+v", res)
 	}
-	trace := traceBuf.String()
+	events, err := converge.ParseNDJSONTrace(&traceBuf)
+	if err != nil {
+		t.Fatalf("parse tla_trace: %v", err)
+	}
+	if err := converge.ValidateControlPlaneTrace(events); err != nil {
+		t.Fatalf("invalid tla_trace: %v", err)
+	}
+	trace := strings.Builder{}
+	for _, ev := range events {
+		trace.WriteString(ev.Action)
+		trace.WriteByte('\n')
+	}
 	for _, wantAction := range []string{"StartBuild", "FinishBuildAndTriggerCI", "BeginPublishMR", "CommitPublishMR", "RecordReview", "BeginAutoMerge", "CommitAutoMerge"} {
-		if !strings.Contains(trace, wantAction) {
-			t.Fatalf("missing action %q in tla_trace:\n%s", wantAction, trace)
+		if !strings.Contains(trace.String(), wantAction) {
+			t.Fatalf("missing action %q in tla_trace:\n%s", wantAction, trace.String())
 		}
 	}
 }
@@ -144,7 +155,8 @@ func TestRepoTaskWorkflow_CleanTier0AutoMergeAndTrace(t *testing.T) {
 func TestRepoTaskWorkflow_MainDriftAbortsAutoMergeAndEscalates(t *testing.T) {
 	var ts testsuite.WorkflowTestSuite
 	env := ts.NewTestWorkflowEnvironment()
-	acts := &activities.Activities{}
+	var traceBuf bytes.Buffer
+	acts := &activities.Activities{TraceSink: converge.NewNDJSONTraceSink(&traceBuf)}
 	registerBaseActivities(env, acts, "main99-drifted")
 	wireLeaseGrantCallbacks(env)
 
@@ -171,6 +183,16 @@ func TestRepoTaskWorkflow_MainDriftAbortsAutoMergeAndEscalates(t *testing.T) {
 	}
 	if res.Outcome != "ESCALATED" || res.Reason != "main_branch_drifted" {
 		t.Fatalf("got %+v, want ESCALATED main_branch_drifted", res)
+	}
+	events, err := converge.ParseNDJSONTrace(&traceBuf)
+	if err != nil {
+		t.Fatalf("parse tla_trace: %v", err)
+	}
+	if err := converge.ValidateControlPlaneTrace(events); err != nil {
+		t.Fatalf("invalid tla_trace: %v", err)
+	}
+	if last := events[len(events)-1]; last.Action != "AbortStaleMerge" || last.State != "ESCALATED" {
+		t.Fatalf("expected final AbortStaleMerge/ESCALATED event, got %+v", last)
 	}
 }
 

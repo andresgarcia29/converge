@@ -1,0 +1,110 @@
+package converge_test
+
+import (
+	"bytes"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/divergedev/converge/pkg/converge"
+)
+
+func TestValidateControlPlaneTrace_ValidAutoMerge(t *testing.T) {
+	now := time.Now().UTC()
+	var buf bytes.Buffer
+	sink := converge.NewNDJSONTraceSink(&buf)
+	seq := []converge.TraceEvent{
+		{Timestamp: now, RunID: "r1", Action: "StartBuild", State: "BUILDING", Attempt: 1},
+		{Timestamp: now, RunID: "r1", Action: "FinishBuildAndTriggerCI", State: "VERIFYING", Attempt: 1},
+		{Timestamp: now, RunID: "r1", Action: "BeginPublishMR", State: "PUBLISHING", Epoch: 1},
+		{Timestamp: now, RunID: "r1", Action: "CommitPublishMR", State: "PUBLISHED", Epoch: 1},
+		{Timestamp: now, RunID: "r1", Action: "RecordReview", State: "PUBLISHED"},
+		{Timestamp: now, RunID: "r1", Action: "BeginAutoMerge", State: "MERGING", Epoch: 2},
+		{Timestamp: now, RunID: "r1", Action: "CommitAutoMerge", State: "MERGED", Epoch: 2},
+	}
+	for _, ev := range seq {
+		if err := sink.Record(t.Context(), ev); err != nil {
+			t.Fatalf("record: %v", err)
+		}
+	}
+
+	parsed, err := converge.ParseNDJSONTrace(&buf)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if err := converge.ValidateControlPlaneTrace(parsed); err != nil {
+		t.Fatalf("expected valid trace, got error: %v", err)
+	}
+}
+
+func TestValidateControlPlaneTrace_Errors(t *testing.T) {
+	tests := []struct {
+		name    string
+		events  []converge.TraceEvent
+		wantErr string
+	}{
+		{
+			name:    "empty trace",
+			events:  nil,
+			wantErr: "no events",
+		},
+		{
+			name: "illegal state jump",
+			events: []converge.TraceEvent{
+				{Action: "StartBuild", State: "BUILDING"},
+				{Action: "BeginAutoMerge", State: "MERGING", Epoch: 1},
+			},
+			wantErr: "illegal transition",
+		},
+		{
+			name: "missing review before merge",
+			events: []converge.TraceEvent{
+				{Action: "StartBuild", State: "BUILDING"},
+				{Action: "FinishBuildAndTriggerCI", State: "VERIFYING"},
+				{Action: "BeginPublishMR", State: "PUBLISHING", Epoch: 1},
+				{Action: "CommitPublishMR", State: "PUBLISHED", Epoch: 1},
+				{Action: "BeginAutoMerge", State: "MERGING", Epoch: 2},
+			},
+			wantErr: "RecordReview",
+		},
+		{
+			name: "mismatched epoch on commit merge",
+			events: []converge.TraceEvent{
+				{Action: "StartBuild", State: "BUILDING"},
+				{Action: "FinishBuildAndTriggerCI", State: "VERIFYING"},
+				{Action: "BeginPublishMR", State: "PUBLISHING", Epoch: 1},
+				{Action: "CommitPublishMR", State: "PUBLISHED", Epoch: 1},
+				{Action: "RecordReview", State: "PUBLISHED"},
+				{Action: "BeginAutoMerge", State: "MERGING", Epoch: 2},
+				{Action: "CommitAutoMerge", State: "MERGED", Epoch: 1},
+			},
+			wantErr: "epoch mismatch",
+		},
+		{
+			name: "transition after merged terminal state",
+			events: []converge.TraceEvent{
+				{Action: "StartBuild", State: "BUILDING"},
+				{Action: "FinishBuildAndTriggerCI", State: "VERIFYING"},
+				{Action: "BeginPublishMR", State: "PUBLISHING", Epoch: 1},
+				{Action: "CommitPublishMR", State: "PUBLISHED", Epoch: 1},
+				{Action: "RecordReview", State: "PUBLISHED"},
+				{Action: "BeginAutoMerge", State: "MERGING", Epoch: 2},
+				{Action: "CommitAutoMerge", State: "MERGED", Epoch: 2},
+				{Action: "CancelRun", State: "CANCELLED"},
+			},
+			wantErr: "terminal state",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := converge.ValidateControlPlaneTrace(tc.events)
+			if err == nil {
+				t.Fatalf("expected error containing %q, got nil", tc.wantErr)
+			}
+			if !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("expected error containing %q, got %v", tc.wantErr, err)
+			}
+		})
+	}
+}

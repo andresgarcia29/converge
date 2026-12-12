@@ -116,6 +116,7 @@ type Activities struct {
 	Digest     DigestReporter
 	Auditor    AuditArchiver
 	TraceSink  converge.TraceSink
+	Janitor    JanitorSweeper
 }
 
 // CheckControlFlags reads the global FACTORY_PAUSED / FACTORY_AUTOMERGE_PAUSED switches.
