@@ -2,7 +2,9 @@
 
 All notable changes to **Converge** are documented in this file.
 
-## Unreleased
+## v0.2.0 (2026-12-11)
+
+Production runtime, Diverge v0.33.0 AgentTask integration, SigV4 S3/GCS storage, Role 4 independent judge, and multi-replica HA support.
 
 - **Diverge `AgentTask` Executor & Orphan CR Sweeper (`pkg/sandbox`)** — Added `DivergeAgentTaskExecutor` submitting `divergedev.com/v1alpha1` `AgentTask` CRs in zero-credential `pushMode: "none"` / `ephemeralWorkspace: true` isolation with timeout/orphan reaping (`SweepOrphanAgentTasks`).
 - **Temporal `JanitorWorkflow` Schedules (`pkg/client`, `cmd/converge-cli`)** — Added `EnsureJanitorSchedule` and `converge-cli schedule-janitor` for recurring cleanup.
