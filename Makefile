@@ -1,4 +1,4 @@
-.PHONY: vet build test tla check
+.PHONY: vet build test proto-lint proto-gen tla check
 
 TLA_DIR := specs/tla
 TLA_SPEC := $(TLA_DIR)/FactoryControlPlane.tla
@@ -12,6 +12,12 @@ build:
 test:
 	go test -race -v ./...
 
+proto-lint:
+	buf lint
+
+proto-gen:
+	buf generate
+
 tla:
 	@tmpdir=$$(mktemp -d); \
 	trap 'rm -rf "$$tmpdir"' EXIT; \
@@ -23,4 +29,4 @@ tla:
 		tlc -workers auto -metadir "$$tmpdir" -config "$$cfg" $(TLA_SPEC); \
 	done
 
-check: vet build test tla
+check: vet build test proto-lint tla

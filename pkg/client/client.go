@@ -1,0 +1,153 @@
+package client
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/divergedev/converge/pkg/workflows"
+	"go.temporal.io/api/enums/v1"
+	sdkclient "go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/converter"
+)
+
+const defaultTaskQueue = "converge-control-plane"
+
+// TemporalClient defines the subset of Temporal SDK client.Client operations used by Converge.
+type TemporalClient interface {
+	ExecuteWorkflow(ctx context.Context, options sdkclient.StartWorkflowOptions, workflow interface{}, args ...interface{}) (sdkclient.WorkflowRun, error)
+	QueryWorkflow(ctx context.Context, workflowID string, runID string, queryType string, args ...interface{}) (converter.EncodedValue, error)
+	SignalWorkflow(ctx context.Context, workflowID string, runID string, signalName string, arg interface{}) error
+}
+
+// Client is a typed launcher and control handle for Converge Temporal workflows.
+type Client struct {
+	temporal  TemporalClient
+	taskQueue string
+}
+
+// New constructs a typed Converge control-plane Client.
+func New(c TemporalClient, taskQueue string) (*Client, error) {
+	if c == nil {
+		return nil, errors.New("TemporalClient is required")
+	}
+	tq := strings.TrimSpace(taskQueue)
+	if tq == "" {
+		tq = defaultTaskQueue
+	}
+	return &Client{
+		temporal:  c,
+		taskQueue: tq,
+	}, nil
+}
+
+// RepoTaskWorkflowID returns the deterministic workflow ID for a single-repo task.
+func RepoTaskWorkflowID(runID string) string {
+	return fmt.Sprintf("converge-task-%s", strings.TrimSpace(runID))
+}
+
+// FleetRolloutWorkflowID returns the deterministic workflow ID for a fleet rollout wave.
+func FleetRolloutWorkflowID(waveID string) string {
+	return fmt.Sprintf("converge-fleet-%s", strings.TrimSpace(waveID))
+}
+
+// FactoryRunWorkflowID returns the deterministic workflow ID for a cross-repo DAG run.
+func FactoryRunWorkflowID(runID string) string {
+	return fmt.Sprintf("converge-factory-%s", strings.TrimSpace(runID))
+}
+
+// JanitorWorkflowID returns the deterministic workflow ID for a cleanup sweep run.
+func JanitorWorkflowID(runID string) string {
+	return fmt.Sprintf("converge-janitor-%s", strings.TrimSpace(runID))
+}
+
+func (c *Client) startOptions(id string) sdkclient.StartWorkflowOptions {
+	return sdkclient.StartWorkflowOptions{
+		ID:                    id,
+		TaskQueue:             c.taskQueue,
+		WorkflowIDReusePolicy: enums.WORKFLOW_ID_REUSE_POLICY_REJECT_DUPLICATE,
+	}
+}
+
+// StartRepoTask starts workflows.RepoTaskWorkflow with duplicate-ID rejection.
+func (c *Client) StartRepoTask(ctx context.Context, in workflows.RepoTaskInput) (sdkclient.WorkflowRun, error) {
+	runID := strings.TrimSpace(in.Order.RunID)
+	if runID == "" {
+		return nil, errors.New("RepoTaskInput Order.RunID is required")
+	}
+	if strings.TrimSpace(in.RepoPath) == "" {
+		return nil, errors.New("RepoTaskInput RepoPath is required")
+	}
+	return c.temporal.ExecuteWorkflow(ctx, c.startOptions(RepoTaskWorkflowID(runID)), workflows.RepoTaskWorkflow, in)
+}
+
+// StartFleetRollout starts workflows.FleetRolloutWorkflow with duplicate-ID rejection.
+func (c *Client) StartFleetRollout(ctx context.Context, in workflows.FleetRolloutInput) (sdkclient.WorkflowRun, error) {
+	waveID := strings.TrimSpace(in.Order.RunID)
+	if waveID == "" {
+		return nil, errors.New("FleetRolloutInput Order.RunID is required")
+	}
+	return c.temporal.ExecuteWorkflow(ctx, c.startOptions(FleetRolloutWorkflowID(waveID)), workflows.FleetRolloutWorkflow, in)
+}
+
+// StartFactoryRun starts workflows.FactoryRunWorkflow with duplicate-ID rejection.
+func (c *Client) StartFactoryRun(ctx context.Context, in workflows.FactoryRunInput) (sdkclient.WorkflowRun, error) {
+	runID := strings.TrimSpace(in.Order.RunID)
+	if runID == "" {
+		return nil, errors.New("FactoryRunInput Order.RunID is required")
+	}
+	return c.temporal.ExecuteWorkflow(ctx, c.startOptions(FactoryRunWorkflowID(runID)), workflows.FactoryRunWorkflow, in)
+}
+
+// StartJanitor starts workflows.JanitorWorkflow with duplicate-ID rejection.
+func (c *Client) StartJanitor(ctx context.Context, runID string, in workflows.JanitorInput) (sdkclient.WorkflowRun, error) {
+	trimmed := strings.TrimSpace(runID)
+	if trimmed == "" {
+		return nil, errors.New("janitor runID is required")
+	}
+	return c.temporal.ExecuteWorkflow(ctx, c.startOptions(JanitorWorkflowID(trimmed)), workflows.JanitorWorkflow, in)
+}
+
+// QueryTaskState reads live state from a running RepoTaskWorkflow.
+func (c *Client) QueryTaskState(ctx context.Context, workflowID string) (workflows.TaskStateSnapshot, error) {
+	if strings.TrimSpace(workflowID) == "" {
+		return workflows.TaskStateSnapshot{}, errors.New("workflowID is required")
+	}
+	val, err := c.temporal.QueryWorkflow(ctx, workflowID, "", workflows.QueryTaskState)
+	if err != nil {
+		return workflows.TaskStateSnapshot{}, err
+	}
+	var snap workflows.TaskStateSnapshot
+	if err := val.Get(&snap); err != nil {
+		return workflows.TaskStateSnapshot{}, fmt.Errorf("decode task state snapshot: %w", err)
+	}
+	return snap, nil
+}
+
+// QueryRolloutState reads live progress counters from FleetRolloutWorkflow or FactoryRunWorkflow.
+func (c *Client) QueryRolloutState(ctx context.Context, workflowID string) (workflows.RolloutStateSnapshot, error) {
+	if strings.TrimSpace(workflowID) == "" {
+		return workflows.RolloutStateSnapshot{}, errors.New("workflowID is required")
+	}
+	val, err := c.temporal.QueryWorkflow(ctx, workflowID, "", workflows.QueryRolloutState)
+	if err != nil {
+		return workflows.RolloutStateSnapshot{}, err
+	}
+	var snap workflows.RolloutStateSnapshot
+	if err := val.Get(&snap); err != nil {
+		return workflows.RolloutStateSnapshot{}, fmt.Errorf("decode rollout state snapshot: %w", err)
+	}
+	return snap, nil
+}
+
+// AbortTask sends a graceful abort signal to a running RepoTaskWorkflow.
+func (c *Client) AbortTask(ctx context.Context, workflowID, reason, actor string) error {
+	if strings.TrimSpace(workflowID) == "" {
+		return errors.New("workflowID is required")
+	}
+	return c.temporal.SignalWorkflow(ctx, workflowID, "", workflows.SignalAbort, workflows.AbortSignal{
+		Reason: reason,
+		Actor:  actor,
+	})
+}

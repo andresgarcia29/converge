@@ -1,0 +1,7 @@
+pre-commit:
+  parallel: true
+  commands:
+    go-vet:
+      run: go vet ./...
+    gitleaks:
+      run: gitleaks protect --staged --no-banner

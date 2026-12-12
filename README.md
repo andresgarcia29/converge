@@ -31,6 +31,9 @@ Converge is the architectural counterpart to **Diverge**: where Diverge branches
 - `pkg/audit` — Hash-chained zero-snippet NDJSON provenance archiver (`NDJSONArchiver`) and offline `VerifyChain` verifier.
 - `pkg/driver` — Builder CLI drivers (`AgyDriver`, `OpenCodeDriver`, `ClaudeDriver`) and stream-json token/cache telemetry parser.
 - `pkg/worker` — Temporal `worker.Registry` wiring helper.
+- `pkg/client` — Typed Temporal workflow launcher, query, and abort client (`Client`).
+- `pkg/metrics` — Zero-dependency Prometheus metrics `Registry` and `/metrics` HTTP handler.
+- `gen/converge/v1` — Generated Protobuf Go bindings from `proto/converge/v1/converge.proto`.
 - `pkg/integration` — End-to-end five-role verification suite wiring `RepoTaskWorkflow`, real bare Git repos, signed artifact store, sandbox execution, patch inspection, VCS provider, trace validation, and audit hashing.
 
 ## Commands
