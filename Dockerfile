@@ -7,8 +7,9 @@ COPY go.mod go.sum ./
 RUN go mod download
 
 COPY . .
+ARG VERSION=dev
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/converge-worker ./cmd/converge-worker
-RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/converge-cli ./cmd/converge-cli
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /out/converge-cli ./cmd/converge-cli
 
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=builder /out/converge-worker /usr/local/bin/converge-worker

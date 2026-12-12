@@ -18,7 +18,10 @@ import (
 	sdkclient "go.temporal.io/sdk/client"
 )
 
-var dialClient = defaultDialClient
+var (
+	version    = "dev"
+	dialClient = defaultDialClient
+)
 
 func defaultDialClient(address, namespace, taskQueue string) (*convergeclient.Client, func(), error) {
 	tc, err := sdkclient.Dial(sdkclient.Options{
@@ -56,7 +59,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 
 	switch args[0] {
 	case "version":
-		println(stdout, "converge dev")
+		println(stdout, "converge "+version)
 		return 0
 	case "validate-trace":
 		return runValidateTrace(args[1:], stdout, stderr)
