@@ -1,0 +1,33 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: converge-policy
+  labels:
+    app.kubernetes.io/name: converge-worker
+data:
+  policy.json: |
+    {
+      "highAssurancePatterns": [
+        "security/",
+        "infra/iam/",
+        "*-ledger"
+      ],
+      "teams": {
+        "platform": [
+          "platform/service-a"
+        ]
+      },
+      "repos": {
+        "platform/service-a": {
+          "RepoPath": "platform/service-a",
+          "AllowAutoMerge": true,
+          "AllowLLMAutoMerge": false,
+          "MinConfidence": 4
+        }
+      }
+    }
+  flags.json: |
+    {
+      "paused": false,
+      "autoMergePaused": false
+    }

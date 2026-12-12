@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -10,7 +11,11 @@ import (
 
 	"github.com/divergedev/converge/pkg/activities"
 	"github.com/divergedev/converge/pkg/audit"
+	convergeclient "github.com/divergedev/converge/pkg/client"
 	"github.com/divergedev/converge/pkg/converge"
+	"github.com/divergedev/converge/pkg/workflows"
+	sdkclient "go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/converter"
 )
 
 func TestCLI_VersionAndErrors(t *testing.T) {
@@ -145,5 +150,113 @@ func TestCLI_VerifyAudit(t *testing.T) {
 	errBuf.Reset()
 	if code := run([]string{"verify-audit", auditPath}, &out, &errBuf); code != 1 {
 		t.Fatalf("expected exit 1 on tampered audit log, got %d", code)
+	}
+}
+
+type fakeWorkflowRun struct {
+	sdkclient.WorkflowRun
+	id    string
+	runID string
+}
+
+func (f fakeWorkflowRun) GetID() string    { return f.id }
+func (f fakeWorkflowRun) GetRunID() string { return f.runID }
+
+type fakeEncoded struct{ raw []byte }
+
+func (e fakeEncoded) HasValue() bool { return len(e.raw) > 0 }
+func (e fakeEncoded) Get(ptr interface{}) error {
+	return json.Unmarshal(e.raw, ptr)
+}
+
+type fakeCLITemporal struct {
+	started []string
+	aborted []string
+	snap    interface{}
+}
+
+func (f *fakeCLITemporal) ExecuteWorkflow(ctx context.Context, opts sdkclient.StartWorkflowOptions, wf interface{}, args ...interface{}) (sdkclient.WorkflowRun, error) {
+	f.started = append(f.started, opts.ID)
+	return fakeWorkflowRun{id: opts.ID, runID: "run-xyz"}, nil
+}
+
+func (f *fakeCLITemporal) QueryWorkflow(ctx context.Context, workflowID, runID, queryType string, args ...interface{}) (converter.EncodedValue, error) {
+	raw, err := json.Marshal(f.snap)
+	if err != nil {
+		return nil, err
+	}
+	return fakeEncoded{raw: raw}, nil
+}
+
+func (f *fakeCLITemporal) SignalWorkflow(ctx context.Context, workflowID, runID, signalName string, arg interface{}) error {
+	f.aborted = append(f.aborted, workflowID+":"+signalName)
+	return nil
+}
+
+func TestCLI_SubmitStatusAbort(t *testing.T) {
+	ft := &fakeCLITemporal{}
+	origDial := dialClient
+	dialClient = func(address, namespace, taskQueue string) (*convergeclient.Client, func(), error) {
+		cc, err := convergeclient.New(ft, taskQueue)
+		return cc, func() {}, err
+	}
+	defer func() { dialClient = origDial }()
+
+	tmp := t.TempDir()
+	taskFile := filepath.Join(tmp, "task.json")
+	taskBytes, _ := json.Marshal(workflows.RepoTaskInput{
+		Order:    converge.WorkOrder{RunID: "cli-1"},
+		RepoPath: "team/svc",
+	})
+	if err := os.WriteFile(taskFile, taskBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, errBuf bytes.Buffer
+	if code := run([]string{"submit"}, &out, &errBuf); code != 2 {
+		t.Fatalf("expected exit 2 on missing --input, got %d", code)
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"submit", "--input", taskFile, "--kind", "task"}, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "converge-task-cli-1") {
+		t.Fatalf("expected submit task success, code=%d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+
+	fleetFile := filepath.Join(tmp, "fleet.json")
+	fleetBytes, _ := json.Marshal(workflows.FleetRolloutInput{
+		Order: converge.WorkOrder{RunID: "wave-9"},
+	})
+	if err := os.WriteFile(fleetFile, fleetBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"submit", "--input", fleetFile, "--kind", "fleet"}, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "converge-fleet-wave-9") {
+		t.Fatalf("expected submit fleet success, code=%d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+
+	// Status task + rollout
+	ft.snap = workflows.TaskStateSnapshot{RunID: "cli-1", RepoPath: "team/svc", State: "BUILDING"}
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"status", "--workflow-id", "converge-task-cli-1"}, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "BUILDING") {
+		t.Fatalf("expected task status output, code=%d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+
+	ft.snap = workflows.RolloutStateSnapshot{RunID: "wave-9", TotalRepos: 4, Merged: 2}
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"status", "--workflow-id", "converge-fleet-wave-9", "--kind", "rollout"}, &out, &errBuf); code != 0 || !strings.Contains(out.String(), `"merged": 2`) {
+		t.Fatalf("expected rollout status output, code=%d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+
+	// Abort
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"abort", "--workflow-id", "converge-task-cli-1", "--reason", "halt"}, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "aborted converge-task-cli-1") {
+		t.Fatalf("expected abort success, code=%d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+	if len(ft.aborted) != 1 || !strings.HasSuffix(ft.aborted[0], workflows.SignalAbort) {
+		t.Fatalf("unexpected aborted signals: %+v", ft.aborted)
 	}
 }

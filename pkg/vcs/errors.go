@@ -76,7 +76,7 @@ func doJSONRequest(
 	if err != nil {
 		return fmt.Errorf("%s request failed: %w", provider, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	rawResp, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {

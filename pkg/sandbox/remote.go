@@ -76,7 +76,7 @@ func (r *RemoteSandboxExecutor) Execute(ctx context.Context, req converge.Sandbo
 	if err != nil {
 		return converge.SandboxResult{}, fmt.Errorf("remote sandbox request: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {

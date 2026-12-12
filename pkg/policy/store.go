@@ -51,7 +51,7 @@ func LoadFromFile(filePath string) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open policy file %q: %w", filePath, err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	return LoadFromReader(f)
 }
 

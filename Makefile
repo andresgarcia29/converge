@@ -1,10 +1,13 @@
-.PHONY: vet build test proto-lint proto-gen tla check
+.PHONY: vet lint build test proto-lint proto-gen tla check
 
 TLA_DIR := specs/tla
 TLA_SPEC := $(TLA_DIR)/FactoryControlPlane.tla
 
 vet:
 	go vet ./...
+
+lint:
+	golangci-lint run
 
 build:
 	go build ./...
@@ -29,4 +32,4 @@ tla:
 		tlc -workers auto -metadir "$$tmpdir" -config "$$cfg" $(TLA_SPEC); \
 	done
 
-check: vet build test proto-lint tla
+check: vet lint build test proto-lint tla

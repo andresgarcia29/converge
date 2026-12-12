@@ -13,6 +13,7 @@ func TestWorkerConfig_ParseFlagsAndValidate(t *testing.T) {
 		"--temporal-namespace", "factory",
 		"--task-queue", "converge-prod",
 		"--webhook-addr", ":8080",
+		"--metrics-addr", ":9090",
 		"--validate-only",
 	})
 	if err != nil {
@@ -21,7 +22,7 @@ func TestWorkerConfig_ParseFlagsAndValidate(t *testing.T) {
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("Validate failed: %v", err)
 	}
-	if cfg.TemporalAddress != "temporal.internal:7233" || cfg.TemporalNamespace != "factory" || cfg.TaskQueue != "converge-prod" || !cfg.ValidateOnly {
+	if cfg.TemporalAddress != "temporal.internal:7233" || cfg.TemporalNamespace != "factory" || cfg.TaskQueue != "converge-prod" || cfg.MetricsAddr != ":9090" || !cfg.ValidateOnly {
 		t.Fatalf("unexpected parsed config: %+v", cfg)
 	}
 

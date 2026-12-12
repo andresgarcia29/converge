@@ -19,6 +19,7 @@ import (
 	"github.com/divergedev/converge/pkg/egress"
 	"github.com/divergedev/converge/pkg/inspector"
 	"github.com/divergedev/converge/pkg/janitor"
+	"github.com/divergedev/converge/pkg/metrics"
 	"github.com/divergedev/converge/pkg/policy"
 	"github.com/divergedev/converge/pkg/sandbox"
 	"github.com/divergedev/converge/pkg/storage"
@@ -45,6 +46,7 @@ type WorkerConfig struct {
 	VCSProvider       string
 	VCSBaseURL        string
 	SandboxEndpoint   string
+	MetricsAddr       string
 	ValidateOnly      bool
 }
 
@@ -70,6 +72,7 @@ func ParseFlags(args []string) (WorkerConfig, error) {
 	fs.StringVar(&cfg.VCSProvider, "vcs-provider", "", "Optional VCS adapter (gitlab|github)")
 	fs.StringVar(&cfg.VCSBaseURL, "vcs-base-url", "", "VCS API base URL (required for gitlab)")
 	fs.StringVar(&cfg.SandboxEndpoint, "sandbox-endpoint", "", "Optional remote zero-credential sandbox executor HTTP(S) URL")
+	fs.StringVar(&cfg.MetricsAddr, "metrics-addr", "", "Optional HTTP listen address for Prometheus /metrics and /healthz")
 	fs.BoolVar(&cfg.ValidateOnly, "validate-only", false, "Validate configuration and exit without connecting to Temporal")
 	if err := fs.Parse(args); err != nil {
 		return WorkerConfig{}, err
@@ -217,7 +220,7 @@ func run(ctx context.Context, args []string) error {
 		if err != nil {
 			return fmt.Errorf("open audit archive: %w", err)
 		}
-		defer closer.Close()
+		defer func() { _ = closer.Close() }()
 		acts.Auditor = archiver
 	}
 
@@ -282,6 +285,18 @@ func run(ctx context.Context, args []string) error {
 			Signaler:       c,
 		})
 		startHTTP("webhook", cfg.WebhookAddr, router)
+	}
+
+	if strings.TrimSpace(cfg.MetricsAddr) != "" {
+		reg := metrics.NewRegistry()
+		metricsMux := http.NewServeMux()
+		metricsMux.Handle("/metrics", reg)
+		metricsMux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"status":"ok"}`))
+		})
+		startHTTP("metrics", cfg.MetricsAddr, metricsMux)
 	}
 
 	w := sdkworker.New(c, cfg.TaskQueue, sdkworker.Options{})

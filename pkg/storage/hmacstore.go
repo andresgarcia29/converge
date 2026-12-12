@@ -168,7 +168,7 @@ func (s *SignedLocalStore) FetchPatch(ctx context.Context, uri string, maxBytes 
 		if err != nil {
 			return nil, fmt.Errorf("download patch: %w", err)
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		if resp.StatusCode != http.StatusOK {
 			return nil, fmt.Errorf("download patch HTTP %d", resp.StatusCode)
 		}
@@ -192,7 +192,7 @@ func (s *SignedLocalStore) FetchPatch(ctx context.Context, uri string, maxBytes 
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	return readBoundedPatch(f, maxBytes)
 }
 

@@ -243,7 +243,7 @@ func (l *LocalGitBranchPusher) ApplyAndPush(ctx context.Context, req ApplyAndPus
 	if err != nil {
 		return "", fmt.Errorf("create temp clone dir: %w", err)
 	}
-	defer os.RemoveAll(tmpDir)
+	defer func() { _ = os.RemoveAll(tmpDir) }()
 
 	if err := runGit(ctx, "", nil, authorName, authorEmail, "clone", "--no-tags", repoURL, tmpDir); err != nil {
 		return "", fmt.Errorf("git clone: %w", err)

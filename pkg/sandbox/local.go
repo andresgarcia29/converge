@@ -118,7 +118,7 @@ func ExtractTarGzSafe(r io.Reader, dstDir string, maxTotalBytes int64) error {
 	if err != nil {
 		return fmt.Errorf("open gzip stream: %w", err)
 	}
-	defer gz.Close()
+	defer func() { _ = gz.Close() }()
 
 	tr := tar.NewReader(gz)
 	var totalBytes int64
@@ -157,7 +157,7 @@ func ExtractTarGzSafe(r io.Reader, dstDir string, maxTotalBytes int64) error {
 			if err := os.MkdirAll(target, 0o755); err != nil {
 				return err
 			}
-		case tar.TypeReg, tar.TypeRegA:
+		case tar.TypeReg:
 			if hdr.Size < 0 || totalBytes+hdr.Size > maxTotalBytes {
 				return ErrArchiveTooLarge
 			}
@@ -261,7 +261,7 @@ func (e *CommandSandboxExecutor) Execute(ctx context.Context, req converge.Sandb
 	if err != nil {
 		return converge.SandboxResult{}, fmt.Errorf("create sandbox temp dir: %w", err)
 	}
-	defer os.RemoveAll(tmpDir)
+	defer func() { _ = os.RemoveAll(tmpDir) }()
 
 	workDir := filepath.Join(tmpDir, "work")
 	if err := e.downloadAndExtractTarball(ctx, req.TarballURL, workDir); err != nil {
@@ -358,7 +358,7 @@ func (e *CommandSandboxExecutor) downloadAndExtractTarball(ctx context.Context, 
 	if err != nil {
 		return fmt.Errorf("download tarball: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("download tarball HTTP %d", resp.StatusCode)
 	}
@@ -395,7 +395,7 @@ func (e *CommandSandboxExecutor) putArtifact(ctx context.Context, uploadURL stri
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))

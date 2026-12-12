@@ -146,12 +146,6 @@ func FleetRolloutWorkflow(ctx workflow.Context, in FleetRolloutInput) (FleetRoll
 }
 
 func runWaveBatch(ctx workflow.Context, in FleetRolloutInput, waveRepos []string, concurrency int) ([]RepoTaskResult, []activities.WaveFailureItem) {
-	type indexedResult struct {
-		idx int
-		res RepoTaskResult
-		err error
-	}
-
 	results := make([]RepoTaskResult, 0, len(waveRepos))
 	var failures []activities.WaveFailureItem
 

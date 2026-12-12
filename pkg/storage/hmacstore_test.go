@@ -45,7 +45,7 @@ func TestSignedLocalStore_EndToEndAndSecurityGuards(t *testing.T) {
 		t.Fatalf("GET tarball failed: %v", err)
 	}
 	gotTar, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusOK || string(gotTar) != "tarball-bytes" {
 		t.Fatalf("unexpected tarball GET: code=%d body=%q", resp.StatusCode, string(gotTar))
 	}
@@ -60,7 +60,7 @@ func TestSignedLocalStore_EndToEndAndSecurityGuards(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PUT patch failed: %v", err)
 	}
-	putResp.Body.Close()
+	_ = putResp.Body.Close()
 	if putResp.StatusCode != http.StatusCreated {
 		t.Fatalf("expected 201 on patch upload, got %d", putResp.StatusCode)
 	}
@@ -84,7 +84,7 @@ func TestSignedLocalStore_EndToEndAndSecurityGuards(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	badMethodResp.Body.Close()
+	_ = badMethodResp.Body.Close()
 	if badMethodResp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("expected 401 when PUT signature replayed as GET, got %d", badMethodResp.StatusCode)
 	}
@@ -95,7 +95,7 @@ func TestSignedLocalStore_EndToEndAndSecurityGuards(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tamperedResp.Body.Close()
+	_ = tamperedResp.Body.Close()
 	if tamperedResp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("expected 401 for tampered sig, got %d", tamperedResp.StatusCode)
 	}
@@ -106,7 +106,7 @@ func TestSignedLocalStore_EndToEndAndSecurityGuards(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bigResp.Body.Close()
+	_ = bigResp.Body.Close()
 	if bigResp.StatusCode != http.StatusRequestEntityTooLarge {
 		t.Fatalf("expected 413 for oversized upload, got %d", bigResp.StatusCode)
 	}
@@ -116,7 +116,7 @@ func TestSignedLocalStore_EndToEndAndSecurityGuards(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	travResp.Body.Close()
+	_ = travResp.Body.Close()
 	if travResp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("expected 400 for path traversal, got %d", travResp.StatusCode)
 	}
@@ -127,7 +127,7 @@ func TestSignedLocalStore_EndToEndAndSecurityGuards(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	expResp.Body.Close()
+	_ = expResp.Body.Close()
 	if expResp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("expected 401 for expired URL, got %d", expResp.StatusCode)
 	}

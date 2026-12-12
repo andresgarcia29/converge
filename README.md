@@ -39,12 +39,15 @@ Converge is the architectural counterpart to **Diverge**: where Diverge branches
 ## Commands
 
 ```bash
-# CLI verification & offline tools
+# CLI verification, offline tools & Temporal control commands
 go run ./cmd/converge-cli version
 go run ./cmd/converge-cli validate-trace <trace.ndjson>
 go run ./cmd/converge-cli check-guard <patch.diff> [--extra-protected=a,b]
 go run ./cmd/converge-cli check-dag <plan.json>
 go run ./cmd/converge-cli verify-audit <audit.ndjson>
+go run ./cmd/converge-cli submit --input <workorder.json> [--kind task|fleet|factory|janitor]
+go run ./cmd/converge-cli status --workflow-id <id> [--kind task|rollout]
+go run ./cmd/converge-cli abort --workflow-id <id> [--reason ...] [--actor ...]
 
 # Temporal worker & sidecar listeners
 go run ./cmd/converge-worker \
@@ -53,11 +56,17 @@ go run ./cmd/converge-worker \
   --control-flags-file flags.json \
   --webhook-addr :8080 \
   --storage-dir ./artifacts --storage-addr :8090 \
+  --metrics-addr :9090 \
   --audit-file ./audit.ndjson
 ```
+
+## Deployment Packaging
+
+- `Dockerfile` — Static `CGO_ENABLED=0` distroless non-root image containing `converge-worker` and `converge-cli`.
+- `deploy/kubernetes/` — Hardened non-root `Deployment`, `ClusterIP` `Service`, fail-closed policy/flags `ConfigMap`, and zero-credential sandbox egress `NetworkPolicy` (`storage` + `egress` ports only).
 
 ## Quick Verification
 
 ```bash
-make check   # go vet, go build, go test -race -v, and TLC model checks across all configs
+make check   # go vet, golangci-lint run, go build, go test -race -v, buf lint, and TLC model checks across all configs
 ```

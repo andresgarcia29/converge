@@ -104,7 +104,7 @@ func TestFileArchiver_ResumeAndRace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	n, err := VerifyChain(f)
 	if err != nil || n != 9 {
 		t.Fatalf("expected 9 intact records across reopen, got n=%d err=%v", n, err)

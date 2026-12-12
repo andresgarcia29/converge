@@ -177,7 +177,7 @@ func NewProxy(cfg ProxyConfig) (*Proxy, error) {
 		return nil, errors.New("UpstreamURL is required")
 	}
 	if cfg.Store == nil {
-		return nil, errors.New("Store is required")
+		return nil, errors.New("store is required")
 	}
 	if len(cfg.AllowedPathPrefixes) == 0 {
 		return nil, errors.New("AllowedPathPrefixes must not be empty")
