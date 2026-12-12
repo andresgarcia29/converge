@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -304,5 +306,60 @@ func TestExamples_PlanDAGAndWorkOrderParseCleanly(t *testing.T) {
 	}
 	if in.Order.RunID == "" || in.RepoPath == "" {
 		t.Fatalf("expected non-empty RunID and RepoPath in example workorder: %+v", in)
+	}
+}
+
+func TestCLI_Judge(t *testing.T) {
+	tmp := t.TempDir()
+	cleanDiff := filepath.Join(tmp, "clean.diff")
+	if err := os.WriteFile(cleanDiff, []byte("diff --git a/hello.txt b/hello.txt\n--- a/hello.txt\n+++ b/hello.txt\n@@ -1 +1 @@\n-old\n+new\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	badDiff := filepath.Join(tmp, "bad.diff")
+	if err := os.WriteFile(badDiff, []byte("diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n@@ -1 +1 @@\n-func f() {}\n+func f() {} //nolint:errcheck\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var gotSig string
+	var gotBody []byte
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotSig = r.Header.Get("X-Converge-Signature-256")
+		buf := new(bytes.Buffer)
+		_, _ = buf.ReadFrom(r.Body)
+		gotBody = buf.Bytes()
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer srv.Close()
+
+	t.Setenv("CONVERGE_WEBHOOK_SECRET", "test-cli-secret")
+
+	var out, errBuf bytes.Buffer
+	code := run([]string{
+		"judge",
+		"--diff", cleanDiff,
+		"--head-sha", "abc123",
+		"--author", "converge-bot",
+		"--approver", "independent-judge",
+		"--webhook-url", srv.URL,
+		"--workflow-id", "wf-1",
+	}, &out, &errBuf)
+	if code != 0 {
+		t.Fatalf("expected exit 0, got %d err=%q", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), `"Verdict": "APPROVED"`) || !strings.Contains(out.String(), `"MergeConfidence": 5`) {
+		t.Fatalf("unexpected clean judge JSON output: %s", out.String())
+	}
+	if !strings.HasPrefix(gotSig, "sha256=") || !strings.Contains(string(gotBody), `"wf-1"`) {
+		t.Fatalf("expected signed webhook payload, sig=%q body=%s", gotSig, string(gotBody))
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	code = run([]string{"judge", "--diff", badDiff, "--head-sha", "abc123"}, &out, &errBuf)
+	if code != 0 {
+		t.Fatalf("expected exit 0 for suppression evaluation, got %d err=%q", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), `"Verdict": "CHANGES_REQUESTED"`) {
+		t.Fatalf("expected CHANGES_REQUESTED for suppression diff, got %s", out.String())
 	}
 }

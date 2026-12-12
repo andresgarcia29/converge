@@ -23,6 +23,7 @@ Converge is the architectural counterpart to **Diverge**: where Diverge branches
 - `pkg/vcs` — GitLab & GitHub REST `VCSProvider`, `ChangeStatusPoller`, and `DigestReporter` adapters behind `RateLimitedVCSProvider`.
 - `pkg/sandbox` — Zero-credential local (`CommandSandboxExecutor`), remote (`RemoteSandboxExecutor`), and Kubernetes `divergedev.com/v1alpha1` (`DivergeAgentTaskExecutor`) sandbox runners with secret-scrubbed environments and traversal-safe `.tar.gz` unpacking.
 - `pkg/inspector` — Out-of-band patch fetcher, unified-diff path/suppression inspector (`PatchInspector`), and isolated `LocalGitBranchPusher`.
+- `pkg/judge` — Independent judge evaluators (`RuleBasedEvaluator`, fail-closed `HTTPModelEvaluator` with diff truncation clamping) and HMAC-signed `/webhooks/converge` verdict emitter.
 - `pkg/janitor` — Periodic cleanup implementation (`CompositeSweeper`) backing `JanitorWorkflow`.
 - `pkg/egress` — Fail-closed `NonceBudgetStore` (`BudgetManager`) and HTTP nonce-swapping LLM reverse proxy (`Proxy`).
 - `pkg/storage` — Local filesystem (`SignedLocalStore`) and S3/GCS-interop SigV4 presigned (`S3Store`) artifact stores enforcing method- and expiry-bound URLs.
@@ -45,6 +46,7 @@ go run ./cmd/converge-cli validate-trace <trace.ndjson>
 go run ./cmd/converge-cli check-guard <patch.diff> [--extra-protected=a,b]
 go run ./cmd/converge-cli check-dag <plan.json>
 go run ./cmd/converge-cli verify-audit <audit.ndjson>
+go run ./cmd/converge-cli judge --diff <patch.diff> --head-sha <sha> [--webhook-url <url> --workflow-id <id>]
 go run ./cmd/converge-cli submit --input <workorder.json> [--kind task|fleet|factory|janitor]
 go run ./cmd/converge-cli status --workflow-id <id> [--kind task|rollout]
 go run ./cmd/converge-cli abort --workflow-id <id> [--reason ...] [--actor ...]

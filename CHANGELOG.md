@@ -10,6 +10,7 @@ All notable changes to **Converge** are documented in this file.
 - **GitHub Poller & Digest Parity (`pkg/vcs`)** — Added `PollChangeStatus`, `CloseChange`, `CountOpenHumanReviews`, and `PublishWaveDigest` implementations on `GitHubProvider` and wired them into `converge-worker`.
 - **Worker Public URL Flags & Production Kustomize (`cmd/converge-worker`, `deploy/kubernetes/`)** — Added `--storage-public-url` / `--egress-public-url`, safe in-cluster Kubernetes SA token/CA detection, `namespace.yaml`, `rbac.yaml`, and `kustomization.yaml`.
 - **End-to-End Verification (`pkg/integration`)** — Added `TestIntegration_DivergeAgentTaskAndS3StoreE2E` covering `DivergeAgentTaskExecutor` + `S3Store` + `RepoTaskWorkflow` through trace & audit verification.
+- **Independent Judge (`pkg/judge`, `cmd/converge-cli`)** — Added `RuleBasedEvaluator`, fail-closed `HTTPModelEvaluator`, HMAC-signed `/webhooks/converge` verdict delivery (`PostVerdict`), `converge-cli judge`, and CI `golangci-lint` enforcement.
 
 ## v0.1.0 (2026-12-11)
 
