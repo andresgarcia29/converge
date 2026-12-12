@@ -117,6 +117,7 @@ type Activities struct {
 	Auditor    AuditArchiver
 	TraceSink  converge.TraceSink
 	Janitor    JanitorSweeper
+	OnAudit    func(rec AuditRecord)
 }
 
 // CheckControlFlags reads the global FACTORY_PAUSED / FACTORY_AUTOMERGE_PAUSED switches.
@@ -361,10 +362,15 @@ func (a *Activities) PublishWaveDigest(ctx context.Context, req DigestRequest) (
 
 // RecordAudit persists a zero-snippet provenance audit record.
 func (a *Activities) RecordAudit(ctx context.Context, rec AuditRecord) error {
-	if a.Auditor == nil {
-		return nil
+	if a.Auditor != nil {
+		if err := a.Auditor.Archive(ctx, rec); err != nil {
+			return err
+		}
 	}
-	return a.Auditor.Archive(ctx, rec)
+	if a.OnAudit != nil {
+		a.OnAudit(rec)
+	}
+	return nil
 }
 
 // RecordTraceEvent appends an action transition event when a TraceSink is configured.

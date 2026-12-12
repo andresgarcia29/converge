@@ -75,21 +75,44 @@ func makeRepoTarGz(t *testing.T, files map[string]string) []byte {
 	return buf.Bytes()
 }
 
-func TestIntegration_FiveRoleRepoTaskEndToEnd(t *testing.T) {
+type e2eHarness struct {
+	tmp           string
+	bareDir       string
+	runID         string
+	env           *testsuite.TestWorkflowEnvironment
+	auditBuf      bytes.Buffer
+	traceBuf      bytes.Buffer
+	mu            sync.Mutex
+	pushedHeadSHA string
+	mergedWithSHA string
+	openedBranch  string
+	markedReady   bool
+	mergeCalls    int
+	cleanup       func()
+}
+
+func setupE2EHarness(t *testing.T, runID string) *e2eHarness {
+	t.Helper()
+
 	tmp := t.TempDir()
 	bareDir := filepath.Join(tmp, "origin.git")
 	seedDir := filepath.Join(tmp, "seed")
 	mustGit(t, tmp, "init", "--bare", bareDir)
 	mustGit(t, tmp, "clone", bareDir, seedDir)
-	if err := os.WriteFile(filepath.Join(seedDir, "hello.txt"), []byte("before\n"), 0o644); err != nil {
-		t.Fatal(err)
+	seedFiles := map[string]string{
+		"hello.txt":      "before\n",
+		".gitlab-ci.yml": "stages:\n  - test\n",
 	}
-	mustGit(t, seedDir, "add", "hello.txt")
+	for name, body := range seedFiles {
+		if err := os.WriteFile(filepath.Join(seedDir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustGit(t, seedDir, "add", ".")
 	mustGit(t, seedDir, "commit", "-m", "initial commit")
 	mainSHA := mustGit(t, seedDir, "rev-parse", "HEAD")
 	mustGit(t, seedDir, "push", "origin", "HEAD:refs/heads/main")
 
-	const runID = "e2e-run-1"
 	store, err := storage.NewSignedLocalStore(storage.Config{
 		RootDir:       filepath.Join(tmp, "store"),
 		SigningSecret: "integration-store-secret",
@@ -98,20 +121,18 @@ func TestIntegration_FiveRoleRepoTaskEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	storageSrv := httptest.NewServer(store)
-	defer storageSrv.Close()
 	store.SetBaseURL(storageSrv.URL)
 
-	tarBytes := makeRepoTarGz(t, map[string]string{"hello.txt": "before\n"})
-	if err := store.PutTarball(runID, "team/svc", mainSHA, tarBytes); err != nil {
+	if err := store.PutTarball(runID, "team/svc", mainSHA, makeRepoTarGz(t, seedFiles)); err != nil {
+		storageSrv.Close()
 		t.Fatal(err)
 	}
 
-	var (
-		mu             sync.Mutex
-		pushedHeadSHA  string
-		mergedWithSHA  string
-		openedMRBranch string
-	)
+	h := &e2eHarness{
+		tmp:     tmp,
+		bareDir: bareDir,
+		runID:   runID,
+	}
 
 	gitlabSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -124,15 +145,15 @@ func TestIntegration_FiveRoleRepoTaskEndToEnd(t *testing.T) {
 			_ = json.NewDecoder(r.Body).Decode(&body)
 			branch := body["source_branch"]
 			headSHA := mustGit(t, bareDir, "rev-parse", "refs/heads/"+branch)
-			mu.Lock()
-			openedMRBranch = branch
-			pushedHeadSHA = headSHA
-			mu.Unlock()
+			h.mu.Lock()
+			h.openedBranch = branch
+			h.pushedHeadSHA = headSHA
+			h.mu.Unlock()
 			_ = json.NewEncoder(w).Encode(map[string]interface{}{"iid": 101})
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v4/projects/team/svc/merge_requests/101":
-			mu.Lock()
-			headSHA := pushedHeadSHA
-			mu.Unlock()
+			h.mu.Lock()
+			headSHA := h.pushedHeadSHA
+			h.mu.Unlock()
 			_ = json.NewEncoder(w).Encode(map[string]interface{}{
 				"iid":   101,
 				"title": "Draft: update greeting",
@@ -145,13 +166,19 @@ func TestIntegration_FiveRoleRepoTaskEndToEnd(t *testing.T) {
 					"sha":    headSHA,
 				},
 			})
+		case r.Method == http.MethodPut && r.URL.Path == "/api/v4/projects/team/svc/merge_requests/101":
+			h.mu.Lock()
+			h.markedReady = true
+			h.mu.Unlock()
+			w.WriteHeader(http.StatusOK)
 		case r.Method == http.MethodPut && r.URL.Path == "/api/v4/projects/team/svc/merge_requests/101/merge":
 			var body map[string]string
 			_ = json.NewDecoder(r.Body).Decode(&body)
-			mu.Lock()
-			wantSHA := pushedHeadSHA
-			mergedWithSHA = body["sha"]
-			mu.Unlock()
+			h.mu.Lock()
+			wantSHA := h.pushedHeadSHA
+			h.mergeCalls++
+			h.mergedWithSHA = body["sha"]
+			h.mu.Unlock()
 			if body["sha"] != wantSHA {
 				http.Error(w, "sha mismatch", http.StatusConflict)
 				return
@@ -161,16 +188,22 @@ func TestIntegration_FiveRoleRepoTaskEndToEnd(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	}))
-	defer gitlabSrv.Close()
+
+	h.cleanup = func() {
+		gitlabSrv.Close()
+		storageSrv.Close()
+	}
 
 	gl, err := vcs.NewGitLabProvider(vcs.GitLabConfig{
 		BaseURL: gitlabSrv.URL,
 		Token:   "integration-gl-token",
 	})
 	if err != nil {
+		h.cleanup()
 		t.Fatal(err)
 	}
 	rateVCS := vcs.NewRateLimitedVCSProvider(gl, vcs.RateLimitConfig{
+		ProviderName:      "gitlab",
 		RequestsPerSecond: 1000,
 		Burst:             20,
 		MaxRetries:        2,
@@ -190,12 +223,11 @@ func TestIntegration_FiveRoleRepoTaskEndToEnd(t *testing.T) {
 		}
 	}`))
 	if err != nil {
+		h.cleanup()
 		t.Fatal(err)
 	}
 
 	budgetStore := egress.NewNonceBudgetStore()
-	var auditBuf, traceBuf bytes.Buffer
-
 	acts := &activities.Activities{
 		VCS: rateVCS,
 		Sandbox: sandbox.NewCommandSandboxExecutor(sandbox.CommandSandboxConfig{
@@ -214,8 +246,8 @@ func TestIntegration_FiveRoleRepoTaskEndToEnd(t *testing.T) {
 			BlockOnDiffRuleHits: true,
 		},
 		Poller:    gl,
-		Auditor:   audit.NewNDJSONArchiver(&auditBuf),
-		TraceSink: converge.NewNDJSONTraceSink(&traceBuf),
+		Auditor:   audit.NewNDJSONArchiver(&h.auditBuf),
+		TraceSink: converge.NewNDJSONTraceSink(&h.traceBuf),
 	}
 
 	var ts testsuite.WorkflowTestSuite
@@ -238,19 +270,25 @@ func TestIntegration_FiveRoleRepoTaskEndToEnd(t *testing.T) {
 		mock.Anything, mock.Anything, mock.Anything, workflows.SignalReleaseLease, mock.Anything,
 	).Return(nil)
 
-	env.RegisterDelayedCallback(func() {
-		mu.Lock()
-		headSHA := pushedHeadSHA
-		mu.Unlock()
+	h.env = env
+	return h
+}
+
+func (h *e2eHarness) sendCIAndApprovedSignals(t *testing.T) {
+	t.Helper()
+	h.env.RegisterDelayedCallback(func() {
+		h.mu.Lock()
+		headSHA := h.pushedHeadSHA
+		h.mu.Unlock()
 		if headSHA == "" {
-			t.Fatal("expected pushedHeadSHA to be populated before CI/review callback")
+			t.Fatal("expected pushedHeadSHA before CI/review callback")
 		}
-		env.SignalWorkflow(workflows.SignalCIResult, workflows.CIResultSignal{
+		h.env.SignalWorkflow(workflows.SignalCIResult, workflows.CIResultSignal{
 			HeadSHA:   headSHA,
 			SourceSHA: headSHA,
 			Passed:    true,
 		})
-		env.SignalWorkflow(workflows.SignalReviewVerdict, workflows.ReviewVerdictSignal{
+		h.env.SignalWorkflow(workflows.SignalReviewVerdict, workflows.ReviewVerdictSignal{
 			Decision: converge.ReviewDecision{
 				Verdict:         converge.VerdictApproved,
 				ApprovedSHA:     headSHA,
@@ -260,41 +298,50 @@ func TestIntegration_FiveRoleRepoTaskEndToEnd(t *testing.T) {
 			},
 		})
 	}, 2*time.Second)
+}
 
-	env.ExecuteWorkflow(workflows.RepoTaskWorkflow, workflows.RepoTaskInput{
+func (h *e2eHarness) taskInput(command string) workflows.RepoTaskInput {
+	return workflows.RepoTaskInput{
 		Order: converge.WorkOrder{
-			RunID:          runID,
+			RunID:          h.runID,
 			Tier:           converge.AutonomyTier0Automated,
 			Priority:       converge.PriorityP1Fleet,
 			Team:           "team",
 			Driver:         "codemod",
-			IntentSummary:  "update greeting",
+			IntentSummary:  "update repository",
 			BudgetCentsUSD: 100,
 			AllowAutoMerge: true,
 		},
 		RepoPath:         "team/svc",
 		EffectiveTier:    converge.AutonomyTier0Automated,
 		CodemodOnly:      true,
-		Command:          `printf 'after\n' > hello.txt`,
+		Command:          command,
 		LeaseWaitTimeout: 10 * time.Second,
 		PollInterval:     30 * time.Second,
 		VerifyTimeout:    2 * time.Minute,
-	})
+	}
+}
 
-	if !env.IsWorkflowCompleted() || env.GetWorkflowError() != nil {
-		t.Fatalf("workflow completed=%v err=%v", env.IsWorkflowCompleted(), env.GetWorkflowError())
+func TestIntegration_FiveRoleRepoTaskEndToEnd(t *testing.T) {
+	h := setupE2EHarness(t, "e2e-run-1")
+	defer h.cleanup()
+	h.sendCIAndApprovedSignals(t)
+
+	h.env.ExecuteWorkflow(workflows.RepoTaskWorkflow, h.taskInput(`printf 'after\n' > hello.txt`))
+	if !h.env.IsWorkflowCompleted() || h.env.GetWorkflowError() != nil {
+		t.Fatalf("workflow completed=%v err=%v", h.env.IsWorkflowCompleted(), h.env.GetWorkflowError())
 	}
 
 	var res workflows.RepoTaskResult
-	if err := env.GetWorkflowResult(&res); err != nil {
+	if err := h.env.GetWorkflowResult(&res); err != nil {
 		t.Fatal(err)
 	}
 
-	mu.Lock()
-	gotPushed := pushedHeadSHA
-	gotMerged := mergedWithSHA
-	gotBranch := openedMRBranch
-	mu.Unlock()
+	h.mu.Lock()
+	gotPushed := h.pushedHeadSHA
+	gotMerged := h.mergedWithSHA
+	gotBranch := h.openedBranch
+	h.mu.Unlock()
 
 	if res.Outcome != "MERGED" || res.MergedBy != "bot" {
 		t.Fatalf("unexpected outcome: %+v", res)
@@ -302,32 +349,85 @@ func TestIntegration_FiveRoleRepoTaskEndToEnd(t *testing.T) {
 	if res.HeadSHA == "" || res.HeadSHA != gotPushed || gotMerged != res.HeadSHA {
 		t.Fatalf("SHA mismatch: res.HeadSHA=%q pushed=%q merged=%q", res.HeadSHA, gotPushed, gotMerged)
 	}
-	if gotBranch != "converge/"+runID {
-		t.Fatalf("expected branch converge/%s, got %q", runID, gotBranch)
+	if gotBranch != "converge/"+h.runID {
+		t.Fatalf("expected branch converge/%s, got %q", h.runID, gotBranch)
 	}
 
-	// Verify real Git branch content pushed to bareDir.
-	verifyDir := filepath.Join(tmp, "verify")
-	mustGit(t, tmp, "clone", "--branch", "converge/"+runID, bareDir, verifyDir)
+	verifyDir := filepath.Join(h.tmp, "verify")
+	mustGit(t, h.tmp, "clone", "--branch", "converge/"+h.runID, h.bareDir, verifyDir)
 	content, err := os.ReadFile(filepath.Join(verifyDir, "hello.txt"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(content) != "after\n" {
-		t.Fatalf("expected updated hello.txt content in bare repo, got %q", string(content))
+	if err != nil || string(content) != "after\n" {
+		t.Fatalf("unexpected pushed hello.txt: %q err=%v", string(content), err)
 	}
 
-	// Validate emitted TLA+ control-plane trace.
-	events, err := converge.ParseNDJSONTrace(&traceBuf)
+	events, err := converge.ParseNDJSONTrace(&h.traceBuf)
 	if err != nil {
 		t.Fatalf("ParseNDJSONTrace failed: %v", err)
 	}
 	if err := converge.ValidateControlPlaneTrace(events); err != nil {
 		t.Fatalf("ValidateControlPlaneTrace failed: %v", err)
 	}
+	auditCount, err := audit.VerifyChain(&h.auditBuf)
+	if err != nil || auditCount != 1 {
+		t.Fatalf("expected 1 verified audit record, got count=%d err=%v", auditCount, err)
+	}
+}
 
-	// Validate hash-chained zero-snippet audit archive.
-	auditCount, err := audit.VerifyChain(&auditBuf)
+func TestIntegration_SuppressionCommentBlockedOutOfBand(t *testing.T) {
+	h := setupE2EHarness(t, "e2e-suppression-1")
+	defer h.cleanup()
+
+	h.env.ExecuteWorkflow(workflows.RepoTaskWorkflow, h.taskInput(`printf 'package p\nfunc f() {} //nolint:errcheck\n' > hello.go`))
+	if !h.env.IsWorkflowCompleted() {
+		t.Fatal("expected workflow to complete")
+	}
+	err := h.env.GetWorkflowError()
+	if err == nil || !strings.Contains(err.Error(), "ERR_POLICY") {
+		t.Fatalf("expected ERR_POLICY rejection from out-of-band inspector, got %v", err)
+	}
+
+	// Verify no branch was ever pushed to the remote repository.
+	checkCmd := exec.Command("git", "rev-parse", "--verify", "refs/heads/converge/"+h.runID)
+	checkCmd.Dir = h.bareDir
+	if out, gitErr := checkCmd.CombinedOutput(); gitErr == nil {
+		t.Fatalf("expected no pushed branch when blocked by inspector, but ref resolved: %s", out)
+	}
+}
+
+func TestIntegration_ProtectedPathForcesHumanReview(t *testing.T) {
+	h := setupE2EHarness(t, "e2e-protected-1")
+	defer h.cleanup()
+	h.sendCIAndApprovedSignals(t)
+
+	h.env.ExecuteWorkflow(workflows.RepoTaskWorkflow, h.taskInput(`printf 'stages:\n  - build\n' > .gitlab-ci.yml`))
+	if !h.env.IsWorkflowCompleted() || h.env.GetWorkflowError() != nil {
+		t.Fatalf("workflow completed=%v err=%v", h.env.IsWorkflowCompleted(), h.env.GetWorkflowError())
+	}
+
+	var res workflows.RepoTaskResult
+	if err := h.env.GetWorkflowResult(&res); err != nil {
+		t.Fatal(err)
+	}
+	h.mu.Lock()
+	ready := h.markedReady
+	merges := h.mergeCalls
+	h.mu.Unlock()
+
+	if res.Outcome != "ESCALATED" || res.Reason != "touched_protected_paths" {
+		t.Fatalf("expected ESCALATED/touched_protected_paths, got %+v", res)
+	}
+	if !ready || merges != 0 {
+		t.Fatalf("expected MarkChangeReady=true and zero AtomicMerge calls, got ready=%v merges=%d", ready, merges)
+	}
+
+	events, err := converge.ParseNDJSONTrace(&h.traceBuf)
+	if err != nil {
+		t.Fatalf("ParseNDJSONTrace failed: %v", err)
+	}
+	if err := converge.ValidateControlPlaneTrace(events); err != nil {
+		t.Fatalf("ValidateControlPlaneTrace failed: %v", err)
+	}
+	auditCount, err := audit.VerifyChain(&h.auditBuf)
 	if err != nil || auditCount != 1 {
 		t.Fatalf("expected 1 verified audit record, got count=%d err=%v", auditCount, err)
 	}

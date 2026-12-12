@@ -27,12 +27,19 @@ func TestProxy_NonceSwapAllowlistBudgetAndRevocation(t *testing.T) {
 	}
 
 	store := NewNonceBudgetStore()
+	statusCounts := make(map[string]int)
+	var statusMu sync.Mutex
 	proxy, err := NewProxy(ProxyConfig{
 		UpstreamURL:         upURL,
 		UpstreamAPIKey:      "real-provider-secret",
 		AllowedPathPrefixes: []string{"/v1/chat/completions"},
 		CostPerRequestCents: 10,
 		Store:               store,
+		OnRequest: func(status string) {
+			statusMu.Lock()
+			statusCounts[status]++
+			statusMu.Unlock()
+		},
 	})
 	if err != nil {
 		t.Fatalf("NewProxy failed: %v", err)
@@ -103,6 +110,12 @@ func TestProxy_NonceSwapAllowlistBudgetAndRevocation(t *testing.T) {
 		if gotAuth != "Bearer real-provider-secret" {
 			t.Fatalf("upstream saw unexpected auth header %q", gotAuth)
 		}
+	}
+
+	statusMu.Lock()
+	defer statusMu.Unlock()
+	if statusCounts["401"] != 2 || statusCounts["403"] != 2 || statusCounts["200"] != 2 || statusCounts["402"] != 1 {
+		t.Fatalf("unexpected OnRequest status counts: %+v", statusCounts)
 	}
 }
 

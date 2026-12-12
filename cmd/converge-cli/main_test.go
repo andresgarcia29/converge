@@ -260,3 +260,23 @@ func TestCLI_SubmitStatusAbort(t *testing.T) {
 		t.Fatalf("unexpected aborted signals: %+v", ft.aborted)
 	}
 }
+
+func TestExamples_PlanDAGAndWorkOrderParseCleanly(t *testing.T) {
+	var out, errBuf bytes.Buffer
+	planFile := filepath.Join("..", "..", "examples", "plan-dag.json")
+	if code := run([]string{"check-dag", planFile}, &out, &errBuf); code != 0 {
+		t.Fatalf("expected examples/plan-dag.json to pass check-dag, code=%d err=%q", code, errBuf.String())
+	}
+
+	raw, err := os.ReadFile(filepath.Join("..", "..", "examples", "workorder-task.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var in workflows.RepoTaskInput
+	if err := json.Unmarshal(raw, &in); err != nil {
+		t.Fatalf("failed decoding examples/workorder-task.json: %v", err)
+	}
+	if in.Order.RunID == "" || in.RepoPath == "" {
+		t.Fatalf("expected non-empty RunID and RepoPath in example workorder: %+v", in)
+	}
+}

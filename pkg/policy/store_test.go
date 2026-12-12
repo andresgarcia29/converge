@@ -116,3 +116,19 @@ func TestFileControlFlagsProvider(t *testing.T) {
 		t.Fatal("expected error for corrupt control flags JSON")
 	}
 }
+
+func TestExamples_PolicyAndFlagsParseCleanly(t *testing.T) {
+	st, err := LoadFromFile(filepath.Join("..", "..", "examples", "policy.json"))
+	if err != nil {
+		t.Fatalf("failed loading examples/policy.json: %v", err)
+	}
+	pol, err := st.ResolveRepoPolicy(t.Context(), "security/auth")
+	if err != nil || !pol.HighAssuranceExcluded || pol.AllowAutoMerge {
+		t.Fatalf("expected security/auth fail-closed in example policy, got %+v err=%v", pol, err)
+	}
+
+	flags, err := (FileControlFlagsProvider{Path: filepath.Join("..", "..", "examples", "flags.json"), FailClosedOnMissing: true}).GetControlFlags(t.Context())
+	if err != nil || flags.Paused || flags.AutoMergePaused {
+		t.Fatalf("unexpected examples/flags.json values: %+v err=%v", flags, err)
+	}
+}

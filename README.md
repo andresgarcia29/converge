@@ -60,10 +60,12 @@ go run ./cmd/converge-worker \
   --audit-file ./audit.ndjson
 ```
 
-## Deployment Packaging
+## Deployment Packaging & Security
 
 - `Dockerfile` — Static `CGO_ENABLED=0` distroless non-root image containing `converge-worker` and `converge-cli`.
 - `deploy/kubernetes/` — Hardened non-root `Deployment`, `ClusterIP` `Service`, fail-closed policy/flags `ConfigMap`, and zero-credential sandbox egress `NetworkPolicy` (`storage` + `egress` ports only).
+- `deploy/local/docker-compose.yml` — Local Temporal + UI + `converge-worker` stack using `examples/`.
+- `SECURITY.md` — Five-role threat model, sandbox isolation boundaries, and vulnerability disclosure guidelines.
 
 ## Quick Verification
 

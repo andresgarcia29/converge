@@ -95,11 +95,13 @@ func (b *TokenBucket) takeOrWaitDuration() time.Duration {
 
 // RateLimitConfig tunes rate limiting and bounded retry behavior for RateLimitedVCSProvider.
 type RateLimitConfig struct {
+	ProviderName      string
 	RequestsPerSecond float64
 	Burst             int
 	MaxRetries        int
 	InitialBackoff    time.Duration
 	MaxBackoff        time.Duration
+	OnRequest         func(provider, status string)
 }
 
 // RateLimitedVCSProvider wraps a converge.VCSProvider with shared token-bucket pacing
@@ -127,6 +129,9 @@ func NewRateLimitedVCSProvider(next converge.VCSProvider, cfg RateLimitConfig) *
 	if cfg.MaxBackoff <= 0 {
 		cfg.MaxBackoff = 2 * time.Second
 	}
+	if cfg.ProviderName == "" {
+		cfg.ProviderName = "vcs"
+	}
 	return &RateLimitedVCSProvider{
 		next:   next,
 		bucket: NewTokenBucket(cfg.RequestsPerSecond, cfg.Burst),
@@ -141,15 +146,19 @@ func (p *RateLimitedVCSProvider) do(ctx context.Context, fn func() error) error 
 	backoff := p.cfg.InitialBackoff
 	for attempt := 0; ; attempt++ {
 		if err := p.bucket.Wait(ctx); err != nil {
+			p.recordRequest("cancelled")
 			return err
 		}
 		err := fn()
 		if err == nil {
+			p.recordRequest("ok")
 			return nil
 		}
 		if !IsRetryable(err) || attempt >= p.cfg.MaxRetries {
+			p.recordRequest("error")
 			return err
 		}
+		p.recordRequest("retryable_error")
 		timer := time.NewTimer(backoff)
 		select {
 		case <-ctx.Done():
@@ -161,6 +170,12 @@ func (p *RateLimitedVCSProvider) do(ctx context.Context, fn func() error) error 
 		if backoff > p.cfg.MaxBackoff {
 			backoff = p.cfg.MaxBackoff
 		}
+	}
+}
+
+func (p *RateLimitedVCSProvider) recordRequest(status string) {
+	if p.cfg.OnRequest != nil {
+		p.cfg.OnRequest(p.cfg.ProviderName, status)
 	}
 }
 

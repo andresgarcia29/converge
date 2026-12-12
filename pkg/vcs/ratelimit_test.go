@@ -65,12 +65,17 @@ func TestRateLimitedVCSProvider_RetriesTransientThenSucceeds(t *testing.T) {
 			return nil
 		},
 	}
+	var statuses []string
 	p := NewRateLimitedVCSProvider(stub, RateLimitConfig{
+		ProviderName:      "gitlab",
 		RequestsPerSecond: 1000,
 		Burst:             10,
 		MaxRetries:        3,
 		InitialBackoff:    1 * time.Millisecond,
 		MaxBackoff:        5 * time.Millisecond,
+		OnRequest: func(provider, status string) {
+			statuses = append(statuses, provider+":"+status)
+		},
 	})
 
 	sha, err := p.GetMainHeadSHA(t.Context(), "team/repo")
@@ -79,6 +84,9 @@ func TestRateLimitedVCSProvider_RetriesTransientThenSucceeds(t *testing.T) {
 	}
 	if sha != "sha-main" || stub.calls.Load() != 3 {
 		t.Fatalf("unexpected sha=%q calls=%d", sha, stub.calls.Load())
+	}
+	if len(statuses) != 3 || statuses[0] != "gitlab:retryable_error" || statuses[1] != "gitlab:retryable_error" || statuses[2] != "gitlab:ok" {
+		t.Fatalf("unexpected OnRequest callback statuses: %v", statuses)
 	}
 }
 

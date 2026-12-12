@@ -153,6 +153,7 @@ func run(ctx context.Context, args []string) error {
 	}
 	defer c.Close()
 
+	metricsReg := metrics.NewRegistry()
 	budgetStore := egress.NewNonceBudgetStore()
 	acts := &activities.Activities{
 		Budget: budgetStore,
@@ -162,6 +163,9 @@ func run(ctx context.Context, args []string) error {
 		},
 		Janitor: &janitor.CompositeSweeper{
 			StorageRootDir: cfg.StorageDir,
+		},
+		OnAudit: func(rec activities.AuditRecord) {
+			metricsReg.IncRunOutcome(rec.Outcome)
 		},
 	}
 	if policyStore != nil {
@@ -178,9 +182,11 @@ func run(ctx context.Context, args []string) error {
 			return fmt.Errorf("init gitlab provider: %w", err)
 		}
 		acts.VCS = vcs.NewRateLimitedVCSProvider(gl, vcs.RateLimitConfig{
+			ProviderName:      "gitlab",
 			RequestsPerSecond: 10,
 			Burst:             20,
 			MaxRetries:        3,
+			OnRequest:         metricsReg.IncVCSRequest,
 		})
 		acts.Poller = gl
 		acts.Digest = gl
@@ -193,9 +199,11 @@ func run(ctx context.Context, args []string) error {
 			return fmt.Errorf("init github provider: %w", err)
 		}
 		acts.VCS = vcs.NewRateLimitedVCSProvider(gh, vcs.RateLimitConfig{
+			ProviderName:      "github",
 			RequestsPerSecond: 10,
 			Burst:             20,
 			MaxRetries:        3,
+			OnRequest:         metricsReg.IncVCSRequest,
 		})
 	}
 
@@ -270,6 +278,7 @@ func run(ctx context.Context, args []string) error {
 			UpstreamAPIKey:      os.Getenv("CONVERGE_UPSTREAM_API_KEY"),
 			AllowedPathPrefixes: []string{"/v1/"},
 			Store:               budgetStore,
+			OnRequest:           metricsReg.IncEgressRequest,
 		})
 		if err != nil {
 			return fmt.Errorf("init egress proxy: %w", err)
@@ -288,9 +297,8 @@ func run(ctx context.Context, args []string) error {
 	}
 
 	if strings.TrimSpace(cfg.MetricsAddr) != "" {
-		reg := metrics.NewRegistry()
 		metricsMux := http.NewServeMux()
-		metricsMux.Handle("/metrics", reg)
+		metricsMux.Handle("/metrics", metricsReg)
 		metricsMux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusOK)

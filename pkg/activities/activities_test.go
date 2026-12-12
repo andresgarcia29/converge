@@ -251,6 +251,7 @@ func TestActivities_EndToEndDelegation(t *testing.T) {
 	janitor := &fakeJanitor{}
 	var traceBuf bytes.Buffer
 
+	var auditOutcomes []string
 	acts := &Activities{
 		VCS:       vcs,
 		Policy:    fakePolicy{},
@@ -263,6 +264,9 @@ func TestActivities_EndToEndDelegation(t *testing.T) {
 		Auditor:   auditor,
 		TraceSink: converge.NewNDJSONTraceSink(&traceBuf),
 		Janitor:   janitor,
+		OnAudit: func(rec AuditRecord) {
+			auditOutcomes = append(auditOutcomes, rec.Outcome)
+		},
 	}
 
 	flags, err := acts.CheckControlFlags(ctx)
@@ -321,8 +325,8 @@ func TestActivities_EndToEndDelegation(t *testing.T) {
 	if url, err := acts.PublishWaveDigest(ctx, DigestRequest{WaveID: "w1"}); err != nil || url == "" {
 		t.Fatalf("unexpected digest url: %q %v", url, err)
 	}
-	if err := acts.RecordAudit(ctx, AuditRecord{Outcome: "MERGED"}); err != nil || len(auditor.records) != 1 {
-		t.Fatalf("unexpected audit state: %v %v", auditor.records, err)
+	if err := acts.RecordAudit(ctx, AuditRecord{Outcome: "MERGED"}); err != nil || len(auditor.records) != 1 || len(auditOutcomes) != 1 || auditOutcomes[0] != "MERGED" {
+		t.Fatalf("unexpected audit state: records=%v outcomes=%v err=%v", auditor.records, auditOutcomes, err)
 	}
 	if err := acts.RecordTraceEvent(ctx, converge.TraceEvent{Action: "StartBuild", State: "BUILDING"}); err != nil || traceBuf.Len() == 0 {
 		t.Fatalf("unexpected trace event result: len=%d err=%v", traceBuf.Len(), err)

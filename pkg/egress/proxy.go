@@ -162,6 +162,7 @@ type ProxyConfig struct {
 	CostPerRequestCents int
 	Store               *NonceBudgetStore
 	Transport           http.RoundTripper
+	OnRequest           func(status string)
 }
 
 // Proxy validates opaque sandbox nonces, enforces path and budget fences, swaps in the real
@@ -222,15 +223,23 @@ func NewProxy(cfg ProxyConfig) (*Proxy, error) {
 	}, nil
 }
 
+func (p *Proxy) recordStatus(status string) {
+	if p.cfg.OnRequest != nil {
+		p.cfg.OnRequest(status)
+	}
+}
+
 // ServeHTTP enforces path allowlisting, nonce validation, and spend budgeting prior to proxying.
 func (p *Proxy) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	if !isPathAllowed(req.URL.Path, req.URL.EscapedPath(), p.cfg.AllowedPathPrefixes) {
+		p.recordStatus("403")
 		http.Error(w, ErrDisallowedPath.Error(), http.StatusForbidden)
 		return
 	}
 
 	nonce, ok := extractBearerNonce(req.Header.Get("Authorization"))
 	if !ok {
+		p.recordStatus("401")
 		http.Error(w, ErrUnknownNonce.Error(), http.StatusUnauthorized)
 		return
 	}
@@ -238,15 +247,19 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	if _, err := p.cfg.Store.ValidateAndCharge(nonce, p.cfg.CostPerRequestCents); err != nil {
 		switch {
 		case errors.Is(err, ErrUnknownNonce):
+			p.recordStatus("401")
 			http.Error(w, err.Error(), http.StatusUnauthorized)
 		case errors.Is(err, ErrBudgetExhausted):
+			p.recordStatus("402")
 			http.Error(w, err.Error(), http.StatusPaymentRequired)
 		default:
+			p.recordStatus("500")
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 		}
 		return
 	}
 
+	p.recordStatus("200")
 	p.reverseProxy.ServeHTTP(w, req)
 }
 
