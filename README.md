@@ -25,7 +25,7 @@ Converge is the architectural counterpart to **Diverge**: where Diverge branches
 - `pkg/inspector` — Out-of-band patch fetcher, unified-diff path/suppression inspector (`PatchInspector`), and isolated `LocalGitBranchPusher`.
 - `pkg/janitor` — Periodic cleanup implementation (`CompositeSweeper`) backing `JanitorWorkflow`.
 - `pkg/egress` — Fail-closed `NonceBudgetStore` (`BudgetManager`) and HTTP nonce-swapping LLM reverse proxy (`Proxy`).
-- `pkg/storage` — Local filesystem artifact store (`SignedLocalStore`) enforcing method- and expiry-bound HMAC URLs.
+- `pkg/storage` — Local filesystem (`SignedLocalStore`) and S3/GCS-interop SigV4 presigned (`S3Store`) artifact stores enforcing method- and expiry-bound URLs.
 - `pkg/policy` — Fail-closed JSON `PolicyLoader` and `FileControlFlagsProvider`.
 - `pkg/webhook` — Signature-verified GitHub, GitLab, and internal webhook router dispatching Temporal signals plus `/healthz`.
 - `pkg/audit` — Hash-chained zero-snippet NDJSON provenance archiver (`NDJSONArchiver`) and offline `VerifyChain` verifier.
@@ -64,7 +64,7 @@ go run ./cmd/converge-worker \
 ## Deployment Packaging & Security
 
 - `Dockerfile` — Static `CGO_ENABLED=0` distroless non-root image containing `converge-worker` and `converge-cli`.
-- `deploy/kubernetes/` — Hardened non-root `Deployment`, `ClusterIP` `Service`, fail-closed policy/flags `ConfigMap`, and zero-credential sandbox egress `NetworkPolicy` (`storage` + `egress` ports only).
+- `deploy/kubernetes/` — Hardened non-root `Deployment`, `ClusterIP` `Service`, fail-closed policy/flags `ConfigMap`, least-privilege `rbac.yaml` (`ServiceAccount` + `AgentTask` `Role`/`RoleBinding`), and zero-credential sandbox egress `NetworkPolicy` (`storage` + `egress` ports only).
 - `deploy/local/docker-compose.yml` — Local Temporal + UI + `converge-worker` stack using `examples/`.
 - `SECURITY.md` — Five-role threat model, sandbox isolation boundaries, and vulnerability disclosure guidelines.
 

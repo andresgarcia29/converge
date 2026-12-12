@@ -53,6 +53,10 @@ type WorkerConfig struct {
 	DivergePoolRef    string
 	DivergeRuntime    string
 	DivergeImage      string
+	S3Endpoint        string
+	S3Bucket          string
+	S3Region          string
+	S3Prefix          string
 	ValidateOnly      bool
 }
 
@@ -85,6 +89,10 @@ func ParseFlags(args []string) (WorkerConfig, error) {
 	fs.StringVar(&cfg.DivergePoolRef, "diverge-pool-ref", "", "Optional SandboxWarmPool name for Diverge AgentTask")
 	fs.StringVar(&cfg.DivergeRuntime, "diverge-runtime-class", "", "Optional Kubernetes RuntimeClassName for Diverge AgentTask (e.g. gvisor)")
 	fs.StringVar(&cfg.DivergeImage, "diverge-image", "", "Optional sandbox container image override for Diverge AgentTask")
+	fs.StringVar(&cfg.S3Endpoint, "s3-endpoint", "", "Optional S3-compatible or GCS XML Interop endpoint URL for artifact storage")
+	fs.StringVar(&cfg.S3Bucket, "s3-bucket", "", "Optional bucket name for S3-compatible artifact storage")
+	fs.StringVar(&cfg.S3Region, "s3-region", "us-east-1", "Region for S3 SigV4 presigned URLs")
+	fs.StringVar(&cfg.S3Prefix, "s3-prefix", "", "Optional object key prefix for S3-compatible artifact storage")
 	fs.BoolVar(&cfg.ValidateOnly, "validate-only", false, "Validate configuration and exit without connecting to Temporal")
 	if err := fs.Parse(args); err != nil {
 		return WorkerConfig{}, err
@@ -132,6 +140,14 @@ func (c WorkerConfig) Validate() error {
 	}
 	if strings.TrimSpace(c.DivergeAPIServer) != "" && !isValidHTTPURL(c.DivergeAPIServer) {
 		return errors.New("diverge-api-server must be a valid HTTP(S) URL")
+	}
+	if strings.TrimSpace(c.S3Endpoint) != "" || strings.TrimSpace(c.S3Bucket) != "" {
+		if !isValidHTTPURL(c.S3Endpoint) {
+			return errors.New("s3-endpoint must be a valid HTTP(S) URL")
+		}
+		if strings.TrimSpace(c.S3Bucket) == "" {
+			return errors.New("s3-bucket must not be empty when s3-endpoint is set")
+		}
 	}
 	return nil
 }
@@ -308,7 +324,27 @@ func run(ctx context.Context, args []string) error {
 		branchPusher = &inspector.LocalGitBranchPusher{RepoURLFor: repoURLFor}
 	}
 
-	if strings.TrimSpace(cfg.StorageDir) != "" {
+	if strings.TrimSpace(cfg.S3Endpoint) != "" {
+		s3Store, err := storage.NewS3Store(storage.S3Config{
+			Endpoint:        cfg.S3Endpoint,
+			Bucket:          cfg.S3Bucket,
+			Region:          cfg.S3Region,
+			Prefix:          cfg.S3Prefix,
+			AccessKeyID:     os.Getenv("CONVERGE_S3_ACCESS_KEY_ID"),
+			SecretAccessKey: os.Getenv("CONVERGE_S3_SECRET_ACCESS_KEY"),
+			StageTarball:    stageTarball,
+		})
+		if err != nil {
+			return fmt.Errorf("init s3 artifact storage: %w", err)
+		}
+		acts.Store = s3Store
+		acts.Inspector = &inspector.PatchInspector{
+			Fetcher:             s3Store,
+			Pusher:              branchPusher,
+			DiffRules:           inspector.DefaultDiffContentRules(),
+			BlockOnDiffRuleHits: true,
+		}
+	} else if strings.TrimSpace(cfg.StorageDir) != "" {
 		baseURL := ""
 		if strings.TrimSpace(cfg.StorageAddr) != "" {
 			baseURL = "http://" + cfg.StorageAddr

@@ -109,6 +109,38 @@ func TestWorkerConfig_ParseFlagsAndValidate(t *testing.T) {
 	}).Validate(); err == nil {
 		t.Fatal("expected error for invalid diverge-api-server")
 	}
+	if err := (WorkerConfig{
+		TemporalAddress:   "localhost:7233",
+		TemporalNamespace: "default",
+		TaskQueue:         "q",
+		S3Endpoint:        "not-a-url",
+		S3Bucket:          "artifacts",
+	}).Validate(); err == nil {
+		t.Fatal("expected error for invalid s3-endpoint")
+	}
+	if err := (WorkerConfig{
+		TemporalAddress:   "localhost:7233",
+		TemporalNamespace: "default",
+		TaskQueue:         "q",
+		S3Endpoint:        "https://storage.googleapis.com",
+	}).Validate(); err == nil {
+		t.Fatal("expected error when s3-bucket is missing")
+	}
+	s3Cfg, s3Err := ParseFlags([]string{
+		"--s3-endpoint", "https://storage.googleapis.com",
+		"--s3-bucket", "factory-artifacts",
+		"--s3-region", "us-central1",
+		"--s3-prefix", "ci",
+	})
+	if s3Err != nil {
+		t.Fatalf("ParseFlags s3: %v", s3Err)
+	}
+	if err := s3Cfg.Validate(); err != nil {
+		t.Fatalf("Validate s3: %v", err)
+	}
+	if s3Cfg.S3Bucket != "factory-artifacts" || s3Cfg.S3Region != "us-central1" || s3Cfg.S3Prefix != "ci" {
+		t.Fatalf("unexpected s3 config parsed: %+v", s3Cfg)
+	}
 }
 
 func TestWorkerRun_ValidateOnly(t *testing.T) {
