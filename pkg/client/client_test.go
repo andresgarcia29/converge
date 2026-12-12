@@ -1,0 +1,157 @@
+package client
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"testing"
+
+	"github.com/divergedev/converge/pkg/converge"
+	"github.com/divergedev/converge/pkg/workflows"
+	"go.temporal.io/api/enums/v1"
+	sdkclient "go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/converter"
+)
+
+type fakeRun struct {
+	sdkclient.WorkflowRun
+	id string
+}
+
+func (f fakeRun) GetID() string { return f.id }
+
+type fakeEncodedValue struct {
+	payload []byte
+	err     error
+}
+
+func (f fakeEncodedValue) HasValue() bool { return len(f.payload) > 0 }
+func (f fakeEncodedValue) Get(valuePtr interface{}) error {
+	if f.err != nil {
+		return f.err
+	}
+	return json.Unmarshal(f.payload, valuePtr)
+}
+
+type recordedCall struct {
+	opts       sdkclient.StartWorkflowOptions
+	workflow   interface{}
+	workflowID string
+	signalName string
+	arg        interface{}
+}
+
+type fakeTemporal struct {
+	execs      []recordedCall
+	signals    []recordedCall
+	querySnap  interface{}
+	queryErr   error
+}
+
+func (f *fakeTemporal) ExecuteWorkflow(ctx context.Context, options sdkclient.StartWorkflowOptions, workflow interface{}, args ...interface{}) (sdkclient.WorkflowRun, error) {
+	f.execs = append(f.execs, recordedCall{opts: options, workflow: workflow})
+	return fakeRun{id: options.ID}, nil
+}
+
+func (f *fakeTemporal) QueryWorkflow(ctx context.Context, workflowID string, runID string, queryType string, args ...interface{}) (converter.EncodedValue, error) {
+	if f.queryErr != nil {
+		return nil, f.queryErr
+	}
+	raw, err := json.Marshal(f.querySnap)
+	return fakeEncodedValue{payload: raw, err: err}, nil
+}
+
+func (f *fakeTemporal) SignalWorkflow(ctx context.Context, workflowID string, runID string, signalName string, arg interface{}) error {
+	f.signals = append(f.signals, recordedCall{workflowID: workflowID, signalName: signalName, arg: arg})
+	return nil
+}
+
+func TestClient_WorkflowStartQueryAndAbort(t *testing.T) {
+	if _, err := New(nil, ""); err == nil {
+		t.Fatal("expected error when TemporalClient is nil")
+	}
+
+	ft := &fakeTemporal{}
+	c, err := New(ft, "")
+	if err != nil {
+		t.Fatalf("New failed: %v", err)
+	}
+	ctx := t.Context()
+
+	// Validation errors
+	if _, err := c.StartRepoTask(ctx, workflows.RepoTaskInput{}); err == nil {
+		t.Fatal("expected error for missing RunID")
+	}
+	if _, err := c.StartFleetRollout(ctx, workflows.FleetRolloutInput{}); err == nil {
+		t.Fatal("expected error for missing Order.RunID")
+	}
+	if _, err := c.StartFactoryRun(ctx, workflows.FactoryRunInput{}); err == nil {
+		t.Fatal("expected error for missing RunID")
+	}
+	if _, err := c.StartJanitor(ctx, "", workflows.JanitorInput{}); err == nil {
+		t.Fatal("expected error for missing janitor runID")
+	}
+
+	run, err := c.StartRepoTask(ctx, workflows.RepoTaskInput{
+		Order:    converge.WorkOrder{RunID: "r1"},
+		RepoPath: "org/app",
+	})
+	if err != nil || run.GetID() != "converge-task-r1" {
+		t.Fatalf("StartRepoTask got run=%v err=%v", run, err)
+	}
+
+	fleetRun, err := c.StartFleetRollout(ctx, workflows.FleetRolloutInput{Order: converge.WorkOrder{RunID: "w1"}})
+	if err != nil || fleetRun.GetID() != "converge-fleet-w1" {
+		t.Fatalf("StartFleetRollout got run=%v err=%v", fleetRun, err)
+	}
+
+	facRun, err := c.StartFactoryRun(ctx, workflows.FactoryRunInput{Order: converge.WorkOrder{RunID: "f1"}})
+	if err != nil || facRun.GetID() != "converge-factory-f1" {
+		t.Fatalf("StartFactoryRun got run=%v err=%v", facRun, err)
+	}
+
+	janRun, err := c.StartJanitor(ctx, "j1", workflows.JanitorInput{EnableOrphanDrafts: true})
+	if err != nil || janRun.GetID() != "converge-janitor-j1" {
+		t.Fatalf("StartJanitor got run=%v err=%v", janRun, err)
+	}
+
+	if len(ft.execs) != 4 {
+		t.Fatalf("expected 4 workflow executions, got %d", len(ft.execs))
+	}
+	for _, ex := range ft.execs {
+		if ex.opts.TaskQueue != defaultTaskQueue {
+			t.Fatalf("expected task queue %q, got %q", defaultTaskQueue, ex.opts.TaskQueue)
+		}
+		if ex.opts.WorkflowIDReusePolicy != enums.WORKFLOW_ID_REUSE_POLICY_REJECT_DUPLICATE {
+			t.Fatalf("expected REJECT_DUPLICATE policy, got %v", ex.opts.WorkflowIDReusePolicy)
+		}
+	}
+
+	// QueryTaskState
+	ft.querySnap = workflows.TaskStateSnapshot{RunID: "r1", RepoPath: "org/app", State: "VERIFYING", Attempts: 1}
+	taskSnap, err := c.QueryTaskState(ctx, "converge-task-r1")
+	if err != nil || taskSnap.State != "VERIFYING" {
+		t.Fatalf("QueryTaskState got %+v err=%v", taskSnap, err)
+	}
+
+	// QueryRolloutState
+	ft.querySnap = workflows.RolloutStateSnapshot{RunID: "w1", TotalRepos: 5, Merged: 3}
+	rollSnap, err := c.QueryRolloutState(ctx, "converge-fleet-w1")
+	if err != nil || rollSnap.Merged != 3 {
+		t.Fatalf("QueryRolloutState got %+v err=%v", rollSnap, err)
+	}
+
+	// Query error propagation
+	ft.queryErr = errors.New("rpc timeout")
+	if _, err := c.QueryTaskState(ctx, "converge-task-r1"); err == nil {
+		t.Fatal("expected query error propagation")
+	}
+
+	// AbortTask
+	if err := c.AbortTask(ctx, "converge-task-r1", "operator halt", "alice"); err != nil {
+		t.Fatal(err)
+	}
+	if len(ft.signals) != 1 || ft.signals[0].signalName != workflows.SignalAbort {
+		t.Fatalf("expected SignalAbort dispatched, got %+v", ft.signals)
+	}
+}

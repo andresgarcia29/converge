@@ -1,0 +1,184 @@
+package webhook
+
+import (
+	"bytes"
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/divergedev/converge/pkg/converge"
+	"github.com/divergedev/converge/pkg/workflows"
+)
+
+type recordedSignal struct {
+	wfID   string
+	signal string
+	arg    interface{}
+}
+
+type stubSignaler struct {
+	signals []recordedSignal
+}
+
+func (s *stubSignaler) SignalWorkflow(ctx context.Context, workflowID, runID, signalName string, arg interface{}) error {
+	s.signals = append(s.signals, recordedSignal{wfID: workflowID, signal: signalName, arg: arg})
+	return nil
+}
+
+type stubResolver struct {
+	wfID string
+}
+
+func (r stubResolver) ResolveWorkflowID(ctx context.Context, repoPath, changeID string) (string, error) {
+	return r.wfID, nil
+}
+
+func signBody(secret string, body []byte) string {
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write(body)
+	return "sha256=" + hex.EncodeToString(mac.Sum(nil))
+}
+
+func TestRouter_Healthz(t *testing.T) {
+	r := NewRouter(RouterConfig{})
+	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"ok"`) {
+		t.Fatalf("unexpected healthz response: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestRouter_GitHubAuthAndDispatch(t *testing.T) {
+	sig := &stubSignaler{}
+	r := NewRouter(RouterConfig{
+		GitHubSecret: "gh-secret",
+		Signaler:     sig,
+		Resolver:     stubResolver{wfID: "wf-gh-1"},
+	})
+
+	payload := []byte(`{"action":"completed","repository":{"full_name":"org/app"},"check_suite":{"conclusion":"success","head_sha":"sha123","pull_requests":[{"number":42}]}}`)
+
+	// Unauthenticated request fails closed.
+	reqBad := httptest.NewRequest(http.MethodPost, "/webhooks/github", bytes.NewReader(payload))
+	reqBad.Header.Set("X-GitHub-Event", "check_suite")
+	recBad := httptest.NewRecorder()
+	r.ServeHTTP(recBad, reqBad)
+	if recBad.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without signature, got %d", recBad.Code)
+	}
+
+	// Valid HMAC dispatches SignalCIResult.
+	reqOK := httptest.NewRequest(http.MethodPost, "/webhooks/github", bytes.NewReader(payload))
+	reqOK.Header.Set("X-GitHub-Event", "check_suite")
+	reqOK.Header.Set("X-Hub-Signature-256", signBody("gh-secret", payload))
+	recOK := httptest.NewRecorder()
+	r.ServeHTTP(recOK, reqOK)
+	if recOK.Code != http.StatusAccepted {
+		t.Fatalf("expected 202, got %d (%s)", recOK.Code, recOK.Body.String())
+	}
+	if len(sig.signals) != 1 || sig.signals[0].signal != workflows.SignalCIResult || sig.signals[0].wfID != "wf-gh-1" {
+		t.Fatalf("unexpected dispatched signals: %+v", sig.signals)
+	}
+	ciSig, ok := sig.signals[0].arg.(workflows.CIResultSignal)
+	if !ok || !ciSig.Passed || ciSig.HeadSHA != "sha123" {
+		t.Fatalf("unexpected CI signal payload: %+v", sig.signals[0].arg)
+	}
+
+	// Empty secret must fail closed.
+	rNoSecret := NewRouter(RouterConfig{Signaler: sig, Resolver: stubResolver{wfID: "wf-1"}})
+	recNoSec := httptest.NewRecorder()
+	rNoSecret.ServeHTTP(recNoSec, httptest.NewRequest(http.MethodPost, "/webhooks/github", bytes.NewReader(payload)))
+	if recNoSec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 when secret unconfigured, got %d", recNoSec.Code)
+	}
+}
+
+func TestRouter_GitLabAndConvergeAndMaxBody(t *testing.T) {
+	sig := &stubSignaler{}
+	r := NewRouter(RouterConfig{
+		GitLabSecret:   "gl-token",
+		ConvergeSecret: "cv-secret",
+		MaxBodyBytes:   512,
+		Signaler:       sig,
+		Resolver:       stubResolver{wfID: "wf-gl-7"},
+	})
+
+	// GitLab Merge Request close -> SignalAbort
+	glClose := []byte(`{"object_kind":"merge_request","project":{"path_with_namespace":"org/svc"},"user":{"username":"alice"},"object_attributes":{"iid":7,"action":"close","author_id":1,"last_commit":{"id":"abc"}}}`)
+	reqGL := httptest.NewRequest(http.MethodPost, "/webhooks/gitlab", bytes.NewReader(glClose))
+	reqGL.Header.Set("X-Gitlab-Token", "gl-token")
+	recGL := httptest.NewRecorder()
+	r.ServeHTTP(recGL, reqGL)
+	if recGL.Code != http.StatusAccepted {
+		t.Fatalf("expected 202 from gitlab close, got %d (%s)", recGL.Code, recGL.Body.String())
+	}
+
+	// Converge review verdict
+	cvBody := []byte(`{"workflowId":"wf-cv-9","signalType":"converge.task.review_verdict","reviewVerdict":{"decision":{"Verdict":"APPROVED","ApprovedSHA":"head9","AuthorActor":"bot","ApproverActor":"judge","MergeConfidence":5}}}`)
+	reqCV := httptest.NewRequest(http.MethodPost, "/webhooks/converge", bytes.NewReader(cvBody))
+	reqCV.Header.Set("X-Converge-Signature-256", signBody("cv-secret", cvBody))
+	recCV := httptest.NewRecorder()
+	r.ServeHTTP(recCV, reqCV)
+	if recCV.Code != http.StatusAccepted {
+		t.Fatalf("expected 202 from converge webhook, got %d (%s)", recCV.Code, recCV.Body.String())
+	}
+
+	if len(sig.signals) != 2 {
+		t.Fatalf("expected 2 dispatched signals, got %d", len(sig.signals))
+	}
+	if sig.signals[0].signal != workflows.SignalAbort {
+		t.Fatalf("expected SignalAbort first, got %+v", sig.signals[0])
+	}
+	rv, ok := sig.signals[1].arg.(workflows.ReviewVerdictSignal)
+	if !ok || rv.Decision.Verdict != converge.VerdictApproved || rv.Decision.MergeConfidence != 5 {
+		t.Fatalf("unexpected review verdict signal: %+v", sig.signals[1].arg)
+	}
+
+	// Oversized request returns 413 Request Entity Too Large.
+	bigBody := bytes.Repeat([]byte("a"), 1024)
+	reqBig := httptest.NewRequest(http.MethodPost, "/webhooks/gitlab", bytes.NewReader(bigBody))
+	reqBig.Header.Set("X-Gitlab-Token", "gl-token")
+	recBig := httptest.NewRecorder()
+	r.ServeHTTP(recBig, reqBig)
+	if recBig.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("expected 413 for oversized body, got %d", recBig.Code)
+	}
+}
+
+func TestMemoryWorkflowResolver_BindResolveUnbindAndRace(t *testing.T) {
+	res := NewMemoryWorkflowResolver()
+	ctx := t.Context()
+
+	if _, err := res.ResolveWorkflowID(ctx, "org/app", "12"); err == nil {
+		t.Fatal("expected error for unbound key")
+	}
+
+	res.Bind("org/app", "12", "wf-12")
+	got, err := res.ResolveWorkflowID(ctx, "org/app", "12")
+	if err != nil || got != "wf-12" {
+		t.Fatalf("expected wf-12, got %q err=%v", got, err)
+	}
+
+	res.Unbind("org/app", "12")
+	if _, err := res.ResolveWorkflowID(ctx, "org/app", "12"); err == nil {
+		t.Fatal("expected error after Unbind")
+	}
+
+	var wg sync.WaitGroup
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			res.Bind("org/app", "99", "wf-99")
+			_, _ = res.ResolveWorkflowID(ctx, "org/app", "99")
+		}(i)
+	}
+	wg.Wait()
+}

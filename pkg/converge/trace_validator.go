@@ -1,0 +1,143 @@
+package converge
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"strings"
+)
+
+// ParseNDJSONTrace decodes newline-delimited JSON TraceEvents emitted by a TraceSink.
+func ParseNDJSONTrace(r io.Reader) ([]TraceEvent, error) {
+	var events []TraceEvent
+	scanner := bufio.NewScanner(r)
+	lineNo := 0
+	for scanner.Scan() {
+		lineNo++
+		line := bytes.TrimSpace(scanner.Bytes())
+		if len(line) == 0 {
+			continue
+		}
+		var ev TraceEvent
+		if err := json.Unmarshal(line, &ev); err != nil {
+			return nil, fmt.Errorf("line %d: decode trace event: %w", lineNo, err)
+		}
+		events = append(events, ev)
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, fmt.Errorf("scan trace: %w", err)
+	}
+	return events, nil
+}
+
+type transitionRule struct {
+	from []string
+	to   string
+}
+
+var controlPlaneRules = map[string]transitionRule{
+	"StartBuild":              {from: []string{"INIT"}, to: "BUILDING"},
+	"RetryBuild":              {from: []string{"VERIFYING", "PUBLISHED"}, to: "BUILDING"},
+	"FinishBuildAndTriggerCI": {from: []string{"BUILDING"}, to: "VERIFYING"},
+	"BeginPublishMR":          {from: []string{"VERIFYING", "PUBLISHED"}, to: "PUBLISHING"},
+	"CommitPublishMR":         {from: []string{"PUBLISHING"}, to: "PUBLISHED"},
+	"RecordReview":            {from: []string{"PUBLISHED"}, to: "PUBLISHED"},
+	"BeginAutoMerge":          {from: []string{"PUBLISHED"}, to: "MERGING"},
+	"CommitAutoMerge":         {from: []string{"MERGING"}, to: "MERGED"},
+	"LeaseExpires":            {from: []string{"MERGING"}, to: "ZOMBIE_MERGING"},
+	"ZombieCommitAutoMerge":   {from: []string{"ZOMBIE_MERGING"}, to: "MERGED"},
+	"AbortStaleMerge":         {from: []string{"MERGING", "ZOMBIE_MERGING", "PUBLISHED"}, to: "ESCALATED"},
+	"EscalateDraft":           {from: []string{"INIT", "BUILDING", "VERIFYING", "PUBLISHING", "PUBLISHED", "MERGING"}, to: "ESCALATED"},
+	"CancelRun":               {from: []string{"INIT", "BUILDING", "VERIFYING", "PUBLISHING", "PUBLISHED"}, to: "CANCELLED"},
+	"CancelBlockedDownstream": {from: []string{"INIT"}, to: "CANCELLED"},
+	"HumanMergeEscalated":     {from: []string{"ESCALATED"}, to: "MERGED"},
+}
+
+// ValidateControlPlaneTrace validates a sequence of TraceEvents against the
+// FactoryControlPlane.tla state machine, fencing-epoch matching, and review ordering.
+func ValidateControlPlaneTrace(events []TraceEvent) error {
+	if len(events) == 0 {
+		return fmt.Errorf("trace has no events")
+	}
+
+	state := "INIT"
+	var publishEpoch uint64
+	var mergeEpoch uint64
+	reviewRecorded := false
+
+	for i, ev := range events {
+		if state == "MERGED" || state == "CANCELLED" {
+			return fmt.Errorf("event %d (%s): transition attempted from terminal state %s", i, ev.Action, state)
+		}
+
+		rule, ok := controlPlaneRules[ev.Action]
+		if !ok {
+			return fmt.Errorf("event %d: unknown action %q", i, ev.Action)
+		}
+		if ev.State != rule.to {
+			return fmt.Errorf("event %d (%s): expected state %s, got %s", i, ev.Action, rule.to, ev.State)
+		}
+		if !containsState(rule.from, state) {
+			return fmt.Errorf("event %d (%s): illegal transition from %s (allowed: %s)", i, ev.Action, state, strings.Join(rule.from, ", "))
+		}
+
+		switch ev.Action {
+		case "BeginPublishMR":
+			if ev.Epoch == 0 {
+				return fmt.Errorf("event %d (%s): lease epoch must be > 0", i, ev.Action)
+			}
+			publishEpoch = ev.Epoch
+		case "CommitPublishMR":
+			if ev.Epoch == 0 || ev.Epoch != publishEpoch {
+				return fmt.Errorf("event %d (%s): epoch mismatch (got %d, want %d)", i, ev.Action, ev.Epoch, publishEpoch)
+			}
+		case "RecordReview":
+			reviewRecorded = true
+		case "BeginAutoMerge":
+			if ev.Epoch == 0 {
+				return fmt.Errorf("event %d (%s): lease epoch must be > 0", i, ev.Action)
+			}
+			if !reviewRecorded {
+				return fmt.Errorf("event %d (%s): BeginAutoMerge before RecordReview", i, ev.Action)
+			}
+			mergeEpoch = ev.Epoch
+		case "CommitAutoMerge":
+			if !reviewRecorded {
+				return fmt.Errorf("event %d (%s): CommitAutoMerge without prior RecordReview", i, ev.Action)
+			}
+			if ev.Epoch == 0 || ev.Epoch != mergeEpoch {
+				return fmt.Errorf("event %d (%s): epoch mismatch (got %d, want %d)", i, ev.Action, ev.Epoch, mergeEpoch)
+			}
+		case "ZombieCommitAutoMerge":
+			if !reviewRecorded {
+				return fmt.Errorf("event %d (%s): ZombieCommitAutoMerge without prior RecordReview", i, ev.Action)
+			}
+			if ev.Epoch == 0 || ev.Epoch != mergeEpoch {
+				return fmt.Errorf("event %d (%s): epoch mismatch (got %d, want %d)", i, ev.Action, ev.Epoch, mergeEpoch)
+			}
+		case "AbortStaleMerge":
+			if mergeEpoch != 0 && ev.Epoch != 0 && ev.Epoch != mergeEpoch {
+				return fmt.Errorf("event %d (%s): epoch mismatch (got %d, want %d)", i, ev.Action, ev.Epoch, mergeEpoch)
+			}
+		case "RetryBuild":
+			publishEpoch = 0
+			mergeEpoch = 0
+			reviewRecorded = false
+		}
+
+		state = rule.to
+	}
+
+	return nil
+}
+
+func containsState(allowed []string, target string) bool {
+	for _, s := range allowed {
+		if s == target {
+			return true
+		}
+	}
+	return false
+}

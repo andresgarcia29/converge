@@ -1,0 +1,19 @@
+{
+  "order": {
+    "RunID": "demo-codemod-001",
+    "Tier": 1,
+    "Priority": 2,
+    "Team": "platform",
+    "Driver": "codemod",
+    "SourceRef": "chore:bump-go-patch",
+    "TargetRepos": ["platform/core"],
+    "IntentSummary": "Run deterministic repository maintenance codemod",
+    "BudgetCentsUSD": 100,
+    "MaxRepairAttempts": 3,
+    "AllowAutoMerge": true
+  },
+  "repoPath": "platform/core",
+  "effectiveTier": 1,
+  "codemodOnly": true,
+  "command": "go mod tidy"
+}

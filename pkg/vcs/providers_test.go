@@ -1,0 +1,235 @@
+package vcs
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/divergedev/converge/pkg/activities"
+)
+
+func TestGitLabProvider_FullLifecycleAndPoller(t *testing.T) {
+	var attempts atomic.Int32
+	var seenMergeSHA string
+	var seenReadyTitle string
+	var closedMR bool
+	var deletedBranch bool
+	var createdDigestTitle string
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("PRIVATE-TOKEN") != "gl-tok" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v4/projects/team/app/repository/branches/main":
+			if attempts.Add(1) == 1 {
+				http.Error(w, "rate limit", http.StatusTooManyRequests)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"commit": map[string]string{"id": "main-sha-1"},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v4/projects/team/app/merge_requests":
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"iid": 17})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v4/projects/team/app/merge_requests/17":
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"iid":   17,
+				"title": "Draft: fix bug",
+				"sha":   "mr-head-2",
+				"author": map[string]string{
+					"username": "converge-bot",
+				},
+				"head_pipeline": map[string]string{
+					"status": "success",
+					"sha":    "mr-head-2",
+				},
+			})
+		case r.Method == http.MethodPut && r.URL.Path == "/api/v4/projects/team/app/merge_requests/17":
+			var body map[string]interface{}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if title, ok := body["title"].(string); ok {
+				seenReadyTitle = title
+			}
+			if body["state_event"] == "close" {
+				closedMR = true
+			}
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v4/projects/team/app/merge_requests/17/approvals":
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"approved": true,
+				"approved_by": []map[string]interface{}{
+					{"user": map[string]string{"username": "reviewer-1"}},
+				},
+			})
+		case r.Method == http.MethodPut && r.URL.Path == "/api/v4/projects/team/app/merge_requests/17/merge":
+			var body map[string]string
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			seenMergeSHA = body["sha"]
+			if seenMergeSHA == "stale-sha" {
+				http.Error(w, "sha mismatch", http.StatusConflict)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodDelete && r.URL.Path == "/api/v4/projects/team/app/repository/branches/feat/1":
+			deletedBranch = true
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v4/groups/team/merge_requests"):
+			_ = json.NewEncoder(w).Encode([]map[string]interface{}{{"iid": 17}, {"iid": 18}})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v4/projects/team/digest/issues":
+			var body map[string]string
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			createdDigestTitle = body["title"]
+			_ = json.NewEncoder(w).Encode(map[string]string{"web_url": "https://gitlab.example/team/digest/-/issues/5"})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	gl, err := NewGitLabProvider(GitLabConfig{
+		BaseURL:       srv.URL,
+		Token:         "gl-tok",
+		DigestProject: "team/digest",
+	})
+	if err != nil {
+		t.Fatalf("NewGitLabProvider failed: %v", err)
+	}
+	rl := NewRateLimitedVCSProvider(gl, RateLimitConfig{
+		RequestsPerSecond: 1000,
+		Burst:             20,
+		MaxRetries:        2,
+		InitialBackoff:    time.Millisecond,
+	})
+
+	ctx := t.Context()
+	mainSHA, err := rl.GetMainHeadSHA(ctx, "team/app")
+	if err != nil || mainSHA != "main-sha-1" {
+		t.Fatalf("GetMainHeadSHA failed after retry: sha=%q err=%v", mainSHA, err)
+	}
+	id, err := rl.OpenDraftChange(ctx, "team/app", "feat/1", "fix bug", "body")
+	if err != nil || id != "17" {
+		t.Fatalf("OpenDraftChange id=%q err=%v", id, err)
+	}
+	if err := rl.MarkChangeReady(ctx, "team/app", "17", []string{"42", "ignored-non-int"}); err != nil {
+		t.Fatalf("MarkChangeReady failed: %v", err)
+	}
+	if seenReadyTitle != "fix bug" {
+		t.Fatalf("expected Draft prefix stripped, got %q", seenReadyTitle)
+	}
+	st, err := rl.GetLiveMergeState(ctx, "team/app", "17")
+	if err != nil || st.ChangeHeadSHA != "mr-head-2" || st.CISourceSHA != "mr-head-2" || st.LiveMainHeadSHA != "main-sha-1" {
+		t.Fatalf("unexpected live merge state: %+v err=%v", st, err)
+	}
+	if err := rl.AtomicMerge(ctx, "team/app", "17", "stale-sha"); !errors.Is(err, ErrSHAMismatch) {
+		t.Fatalf("expected ErrSHAMismatch on 409, got %v", err)
+	}
+	if err := rl.AtomicMerge(ctx, "team/app", "17", "mr-head-2"); err != nil {
+		t.Fatalf("AtomicMerge failed: %v", err)
+	}
+
+	pollRes, err := gl.PollChangeStatus(ctx, "team/app", "17")
+	if err != nil || !pollRes.CIGreen || !pollRes.HasReviewDecision || pollRes.Review.ApproverActor != "reviewer-1" {
+		t.Fatalf("unexpected poll result: %+v err=%v", pollRes, err)
+	}
+	if cnt, err := gl.CountOpenHumanReviews(ctx, "team"); err != nil || cnt != 2 {
+		t.Fatalf("unexpected open reviews count: %d err=%v", cnt, err)
+	}
+	if err := gl.CloseChange(ctx, "team/app", "17", "feat/1", "done"); err != nil || !closedMR || !deletedBranch {
+		t.Fatalf("CloseChange failed: closed=%v deleted=%v err=%v", closedMR, deletedBranch, err)
+	}
+	issueURL, err := gl.PublishWaveDigest(ctx, activities.DigestRequest{
+		WaveID:   "wave-1",
+		Failures: []activities.WaveFailureItem{{RepoPath: "team/app", RunID: "r1", Reason: "ci failed"}},
+	})
+	if err != nil || !strings.Contains(issueURL, "/issues/5") || !strings.Contains(createdDigestTitle, "wave-1") {
+		t.Fatalf("unexpected digest publish: url=%q title=%q err=%v", issueURL, createdDigestTitle, err)
+	}
+}
+
+func TestGitHubProvider_FullLifecycleAndRetry(t *testing.T) {
+	var attempts atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer gh-tok" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/org/svc/git/ref/heads/main":
+			if attempts.Add(1) == 1 {
+				http.Error(w, "upstream unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"object": map[string]string{"sha": "gh-main-1"},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/repos/org/svc/pulls":
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"number": 88})
+		case r.Method == http.MethodPost && r.URL.Path == "/repos/org/svc/pulls/88/requested_reviewers":
+			w.WriteHeader(http.StatusCreated)
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/org/svc/pulls/88":
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"head": map[string]string{"sha": "pr-head-9"},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/org/svc/commits/pr-head-9/check-suites":
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"check_suites": []map[string]string{
+					{"head_sha": "pr-head-9", "status": "completed", "conclusion": "success"},
+				},
+			})
+		case r.Method == http.MethodPut && r.URL.Path == "/repos/org/svc/pulls/88/merge":
+			var body map[string]string
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body["sha"] != "pr-head-9" {
+				http.Error(w, "head moved", http.StatusConflict)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	gh, err := NewGitHubProvider(GitHubConfig{
+		BaseURL: srv.URL,
+		Token:   "gh-tok",
+	})
+	if err != nil {
+		t.Fatalf("NewGitHubProvider failed: %v", err)
+	}
+	rl := NewRateLimitedVCSProvider(gh, RateLimitConfig{
+		RequestsPerSecond: 1000,
+		Burst:             20,
+		MaxRetries:        2,
+		InitialBackoff:    time.Millisecond,
+	})
+
+	ctx := t.Context()
+	mainSHA, err := rl.GetMainHeadSHA(ctx, "org/svc")
+	if err != nil || mainSHA != "gh-main-1" {
+		t.Fatalf("GetMainHeadSHA failed after retry: sha=%q err=%v", mainSHA, err)
+	}
+	prNum, err := rl.OpenDraftChange(ctx, "org/svc", "feat/x", "title", "body")
+	if err != nil || prNum != "88" {
+		t.Fatalf("OpenDraftChange pr=%q err=%v", prNum, err)
+	}
+	if err := rl.MarkChangeReady(ctx, "org/svc", "88", []string{"alice"}); err != nil {
+		t.Fatalf("MarkChangeReady failed: %v", err)
+	}
+	st, err := rl.GetLiveMergeState(ctx, "org/svc", "88")
+	if err != nil || st.ChangeHeadSHA != "pr-head-9" || st.CISourceSHA != "pr-head-9" || st.LiveMainHeadSHA != "gh-main-1" {
+		t.Fatalf("unexpected live merge state: %+v err=%v", st, err)
+	}
+	if err := rl.AtomicMerge(ctx, "org/svc", "88", "wrong-sha"); !errors.Is(err, ErrSHAMismatch) {
+		t.Fatalf("expected ErrSHAMismatch on 409, got %v", err)
+	}
+	if err := rl.AtomicMerge(ctx, "org/svc", "88", "pr-head-9"); err != nil {
+		t.Fatalf("AtomicMerge failed: %v", err)
+	}
+}

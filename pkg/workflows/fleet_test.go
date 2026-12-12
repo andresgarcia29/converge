@@ -1,0 +1,112 @@
+package workflows
+
+import (
+	"errors"
+	"testing"
+
+	"github.com/stretchr/testify/mock"
+	"go.temporal.io/sdk/temporal"
+	"go.temporal.io/sdk/testsuite"
+
+	"github.com/divergedev/converge/pkg/activities"
+	"github.com/divergedev/converge/pkg/converge"
+)
+
+func TestFleetRolloutWorkflow_CanaryHaltsOnFailureThresholdAndEmitsOneDigest(t *testing.T) {
+	var ts testsuite.WorkflowTestSuite
+	env := ts.NewTestWorkflowEnvironment()
+	acts := &activities.Activities{}
+	env.RegisterActivity(acts)
+
+	env.RegisterWorkflow(RepoTaskWorkflow)
+	env.OnActivity(acts.CheckControlFlags, mock.Anything).Return(activities.ControlFlags{}, nil)
+	env.OnActivity(acts.PublishWaveDigest, mock.Anything, mock.Anything).Return("https://vcs.example/issues/99", nil)
+
+	// Wave 1 runs repo-1 (FAILS) -> 100% failure > 15% halts Wave 2/3 cleanly with 1 digest issue!
+	env.OnWorkflow(RepoTaskWorkflow, mock.Anything, mock.Anything).Return(RepoTaskResult{
+		RunID:    "wave-1/0",
+		RepoPath: "team-a/repo-1",
+		Outcome:  "FAILED",
+		Reason:   "ci_failed:hash1",
+	}, nil)
+
+	env.ExecuteWorkflow(FleetRolloutWorkflow, FleetRolloutInput{
+		Order: converge.WorkOrder{
+			RunID:       "wave-1",
+			Tier:        converge.AutonomyTier0Automated,
+			Priority:    converge.PriorityP1Fleet,
+			Team:        "team-a",
+			SourceRef:   "SEC-9",
+			TargetRepos: []string{"team-a/repo-1", "team-a/repo-2", "team-a/repo-3", "team-a/repo-4"},
+		},
+		CodemodOnly:        true,
+		MaxWaveFailPercent: 15,
+	})
+	if err := env.GetWorkflowError(); err != nil {
+		t.Fatal(err)
+	}
+	var res FleetRolloutResult
+	if err := env.GetWorkflowResult(&res); err != nil {
+		t.Fatal(err)
+	}
+	if res.Snapshot.Completed != 1 || res.Snapshot.Failed != 1 {
+		t.Fatalf("expected halt after wave 1 (1 repo), got %+v", res.Snapshot)
+	}
+	if res.DigestIssueURL != "https://vcs.example/issues/99" || len(res.Failures) != 1 {
+		t.Fatalf("expected single consolidated digest issue, got url=%q failures=%v", res.DigestIssueURL, res.Failures)
+	}
+}
+
+func TestFactoryRunWorkflow_RejectsCyclicDAG(t *testing.T) {
+	var ts testsuite.WorkflowTestSuite
+	env := ts.NewTestWorkflowEnvironment()
+
+	env.ExecuteWorkflow(FactoryRunWorkflow, FactoryRunInput{
+		Order:         converge.WorkOrder{RunID: "dag-cycle"},
+		EffectiveTier: converge.AutonomyTier2MultiRepo,
+		Steps: []converge.RepoStep{
+			{RepoPath: "org/a", DependsOn: []string{"org/b"}},
+			{RepoPath: "org/b", DependsOn: []string{"org/a"}},
+		},
+	})
+	var appErr *temporal.ApplicationError
+	if !errors.As(env.GetWorkflowError(), &appErr) || appErr.Type() != "ERR_INVALID_DAG" || !appErr.NonRetryable() {
+		t.Fatalf("got err=%v, want non-retryable ERR_INVALID_DAG", env.GetWorkflowError())
+	}
+}
+
+func TestFactoryRunWorkflow_CancelsDownstreamWhenUpstreamEscalates(t *testing.T) {
+	var ts testsuite.WorkflowTestSuite
+	env := ts.NewTestWorkflowEnvironment()
+	acts := &activities.Activities{}
+	env.RegisterActivity(acts)
+	env.RegisterWorkflow(RepoTaskWorkflow)
+
+	env.OnWorkflow(RepoTaskWorkflow, mock.Anything, mock.MatchedBy(func(in RepoTaskInput) bool {
+		return in.RepoPath == "org/contracts"
+	})).Return(RepoTaskResult{
+		RunID:    "dag-1/org/contracts",
+		RepoPath: "org/contracts",
+		Outcome:  "ESCALATED",
+		Reason:   "human_review_required",
+	}, nil)
+
+	env.ExecuteWorkflow(FactoryRunWorkflow, FactoryRunInput{
+		Order:         converge.WorkOrder{RunID: "dag-1"},
+		EffectiveTier: converge.AutonomyTier2MultiRepo,
+		Steps: []converge.RepoStep{
+			{RepoPath: "org/contracts"},
+			{RepoPath: "org/service-a", DependsOn: []string{"org/contracts"}},
+		},
+	})
+	if err := env.GetWorkflowError(); err != nil {
+		t.Fatal(err)
+	}
+	var res FactoryRunResult
+	if err := env.GetWorkflowResult(&res); err != nil {
+		t.Fatal(err)
+	}
+	if res.Snapshot.Escalated != 1 || res.Snapshot.Cancelled != 1 {
+		t.Fatalf("expected 1 escalated + 1 cancelled downstream, got %+v", res.Snapshot)
+	}
+}

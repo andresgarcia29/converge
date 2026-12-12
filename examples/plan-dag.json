@@ -1,0 +1,21 @@
+[
+  {
+    "RepoPath": "platform/core",
+    "RequiredProofKinds": ["test", "ci"]
+  },
+  {
+    "RepoPath": "platform/api",
+    "DependsOn": ["platform/core"],
+    "RequiredProofKinds": ["test", "ci", "contract"]
+  },
+  {
+    "RepoPath": "platform/worker",
+    "DependsOn": ["platform/core"],
+    "RequiredProofKinds": ["test", "ci"]
+  },
+  {
+    "RepoPath": "platform/web",
+    "DependsOn": ["platform/api", "platform/worker"],
+    "RequiredProofKinds": ["test", "ci", "browser"]
+  }
+]

@@ -1,0 +1,394 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/divergedev/converge/pkg/audit"
+	convergeclient "github.com/divergedev/converge/pkg/client"
+	"github.com/divergedev/converge/pkg/converge"
+	"github.com/divergedev/converge/pkg/inspector"
+	"github.com/divergedev/converge/pkg/workflows"
+	sdkclient "go.temporal.io/sdk/client"
+)
+
+var (
+	version    = "dev"
+	dialClient = defaultDialClient
+)
+
+func defaultDialClient(address, namespace, taskQueue string) (*convergeclient.Client, func(), error) {
+	tc, err := sdkclient.Dial(sdkclient.Options{
+		HostPort:  address,
+		Namespace: namespace,
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	cc, err := convergeclient.New(tc, taskQueue)
+	if err != nil {
+		tc.Close()
+		return nil, nil, err
+	}
+	return cc, tc.Close, nil
+}
+
+func main() {
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+func printf(w io.Writer, format string, args ...interface{}) {
+	_, _ = fmt.Fprintf(w, format, args...)
+}
+
+func println(w io.Writer, args ...interface{}) {
+	_, _ = fmt.Fprintln(w, args...)
+}
+
+func run(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		println(stderr, "usage: converge-cli <validate-trace|check-guard|check-dag|verify-audit|submit|status|abort|version> [args]")
+		return 2
+	}
+
+	switch args[0] {
+	case "version":
+		println(stdout, "converge "+version)
+		return 0
+	case "validate-trace":
+		return runValidateTrace(args[1:], stdout, stderr)
+	case "check-guard":
+		return runCheckGuard(args[1:], stdout, stderr)
+	case "check-dag":
+		return runCheckDAG(args[1:], stdout, stderr)
+	case "verify-audit":
+		return runVerifyAudit(args[1:], stdout, stderr)
+	case "submit":
+		return runSubmit(args[1:], stdout, stderr)
+	case "status":
+		return runStatus(args[1:], stdout, stderr)
+	case "abort":
+		return runAbort(args[1:], stdout, stderr)
+	default:
+		printf(stderr, "unknown subcommand %q\n", args[0])
+		return 2
+	}
+}
+
+func runValidateTrace(args []string, stdout, stderr io.Writer) int {
+	if len(args) != 1 || strings.TrimSpace(args[0]) == "" {
+		println(stderr, "usage: converge-cli validate-trace <ndjson-path>")
+		return 2
+	}
+	f, err := os.Open(args[0])
+	if err != nil {
+		printf(stderr, "open trace %q: %v\n", args[0], err)
+		return 1
+	}
+	defer func() { _ = f.Close() }()
+
+	events, err := converge.ParseNDJSONTrace(f)
+	if err != nil {
+		printf(stderr, "parse trace: %v\n", err)
+		return 1
+	}
+	if err := converge.ValidateControlPlaneTrace(events); err != nil {
+		printf(stderr, "invalid trace: %v\n", err)
+		return 1
+	}
+	printf(stdout, "valid trace (%d events)\n", len(events))
+	return 0
+}
+
+type guardReport struct {
+	ChangedFiles  []string                  `json:"changedFiles"`
+	ProtectedHits []string                  `json:"protectedHits,omitempty"`
+	DiffRuleHits  []converge.DiffContentHit `json:"diffRuleHits,omitempty"`
+	Clean         bool                      `json:"clean"`
+}
+
+func runCheckGuard(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("check-guard", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	extra := fs.String("extra-protected", "", "comma-separated extra protected path patterns")
+
+	var diffPath string
+	var flagArgs []string
+	for _, a := range args {
+		if strings.HasPrefix(a, "-") || (len(flagArgs) > 0 && flagArgs[len(flagArgs)-1] == "--extra-protected") {
+			flagArgs = append(flagArgs, a)
+			continue
+		}
+		if diffPath == "" {
+			diffPath = a
+		} else {
+			flagArgs = append(flagArgs, a)
+		}
+	}
+	if err := fs.Parse(flagArgs); err != nil {
+		return 2
+	}
+	if diffPath == "" {
+		rest := fs.Args()
+		if len(rest) == 1 {
+			diffPath = rest[0]
+		}
+	}
+	if diffPath == "" {
+		println(stderr, "usage: converge-cli check-guard <diff-path> [--extra-protected=a,b]")
+		return 2
+	}
+
+	diffBytes, err := os.ReadFile(diffPath)
+	if err != nil {
+		printf(stderr, "read diff %q: %v\n", diffPath, err)
+		return 1
+	}
+
+	var extraPatterns []string
+	for _, p := range strings.Split(*extra, ",") {
+		if trimmed := strings.TrimSpace(p); trimmed != "" {
+			extraPatterns = append(extraPatterns, trimmed)
+		}
+	}
+
+	files := inspector.ExtractChangedFiles(diffBytes)
+	protected := converge.CheckProtectedPaths(files, extraPatterns)
+	diffHits := converge.CheckDiffContent(diffBytes, inspector.DefaultDiffContentRules())
+
+	rep := guardReport{
+		ChangedFiles:  files,
+		ProtectedHits: protected,
+		DiffRuleHits:  diffHits,
+		Clean:         len(protected) == 0 && len(diffHits) == 0,
+	}
+	enc := json.NewEncoder(stdout)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(rep)
+	if !rep.Clean {
+		return 1
+	}
+	return 0
+}
+
+func runCheckDAG(args []string, stdout, stderr io.Writer) int {
+	if len(args) != 1 || strings.TrimSpace(args[0]) == "" {
+		println(stderr, "usage: converge-cli check-dag <plan.json>")
+		return 2
+	}
+	data, err := os.ReadFile(args[0])
+	if err != nil {
+		printf(stderr, "read plan %q: %v\n", args[0], err)
+		return 1
+	}
+	var steps []converge.RepoStep
+	if err := json.Unmarshal(data, &steps); err != nil {
+		printf(stderr, "decode plan: %v\n", err)
+		return 1
+	}
+	levels, err := converge.ValidateAndSortDAG(steps)
+	if err != nil {
+		printf(stderr, "invalid DAG: %v\n", err)
+		return 1
+	}
+	enc := json.NewEncoder(stdout)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(levels)
+	return 0
+}
+
+func runVerifyAudit(args []string, stdout, stderr io.Writer) int {
+	if len(args) != 1 || strings.TrimSpace(args[0]) == "" {
+		println(stderr, "usage: converge-cli verify-audit <ndjson-path>")
+		return 2
+	}
+	f, err := os.Open(args[0])
+	if err != nil {
+		printf(stderr, "open audit log %q: %v\n", args[0], err)
+		return 1
+	}
+	defer func() { _ = f.Close() }()
+
+	n, err := audit.VerifyChain(f)
+	if err != nil {
+		printf(stderr, "invalid audit chain: %v\n", err)
+		return 1
+	}
+	printf(stdout, "valid audit chain (%d records)\n", n)
+	return 0
+}
+
+func runSubmit(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("submit", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	inputPath := fs.String("input", "", "Path to JSON workflow input file")
+	kind := fs.String("kind", "task", "Workflow kind (task|fleet|factory|janitor)")
+	runIDFlag := fs.String("run-id", "", "Run ID for janitor submissions")
+	addr := fs.String("temporal-address", sdkclient.DefaultHostPort, "Temporal frontend host:port")
+	ns := fs.String("temporal-namespace", sdkclient.DefaultNamespace, "Temporal namespace")
+	tq := fs.String("task-queue", "converge-control-plane", "Temporal task queue")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if strings.TrimSpace(*inputPath) == "" {
+		println(stderr, "usage: converge-cli submit --input <json-path> [--kind task|fleet|factory|janitor]")
+		return 2
+	}
+	data, err := os.ReadFile(*inputPath)
+	if err != nil {
+		printf(stderr, "read input %q: %v\n", *inputPath, err)
+		return 1
+	}
+
+	cc, cleanup, err := dialClient(*addr, *ns, *tq)
+	if err != nil {
+		printf(stderr, "connect temporal: %v\n", err)
+		return 1
+	}
+	if cleanup != nil {
+		defer cleanup()
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	var wfRun sdkclient.WorkflowRun
+	switch strings.ToLower(strings.TrimSpace(*kind)) {
+	case "task":
+		var in workflows.RepoTaskInput
+		if err := json.Unmarshal(data, &in); err != nil {
+			printf(stderr, "decode RepoTaskInput: %v\n", err)
+			return 1
+		}
+		wfRun, err = cc.StartRepoTask(ctx, in)
+	case "fleet":
+		var in workflows.FleetRolloutInput
+		if err := json.Unmarshal(data, &in); err != nil {
+			printf(stderr, "decode FleetRolloutInput: %v\n", err)
+			return 1
+		}
+		wfRun, err = cc.StartFleetRollout(ctx, in)
+	case "factory":
+		var in workflows.FactoryRunInput
+		if err := json.Unmarshal(data, &in); err != nil {
+			printf(stderr, "decode FactoryRunInput: %v\n", err)
+			return 1
+		}
+		wfRun, err = cc.StartFactoryRun(ctx, in)
+	case "janitor":
+		var in workflows.JanitorInput
+		if err := json.Unmarshal(data, &in); err != nil {
+			printf(stderr, "decode JanitorInput: %v\n", err)
+			return 1
+		}
+		rid := strings.TrimSpace(*runIDFlag)
+		if rid == "" {
+			rid = fmt.Sprintf("janitor-%d", time.Now().UTC().Unix())
+		}
+		wfRun, err = cc.StartJanitor(ctx, rid, in)
+	default:
+		printf(stderr, "unsupported submit kind %q\n", *kind)
+		return 2
+	}
+	if err != nil {
+		printf(stderr, "start workflow: %v\n", err)
+		return 1
+	}
+
+	enc := json.NewEncoder(stdout)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(map[string]string{
+		"workflowId": wfRun.GetID(),
+		"runId":      wfRun.GetRunID(),
+	})
+	return 0
+}
+
+func runStatus(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("status", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	wfID := fs.String("workflow-id", "", "Workflow ID to query")
+	kind := fs.String("kind", "task", "Query kind (task|rollout)")
+	addr := fs.String("temporal-address", sdkclient.DefaultHostPort, "Temporal frontend host:port")
+	ns := fs.String("temporal-namespace", sdkclient.DefaultNamespace, "Temporal namespace")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if strings.TrimSpace(*wfID) == "" {
+		println(stderr, "usage: converge-cli status --workflow-id <id> [--kind task|rollout]")
+		return 2
+	}
+
+	cc, cleanup, err := dialClient(*addr, *ns, "")
+	if err != nil {
+		printf(stderr, "connect temporal: %v\n", err)
+		return 1
+	}
+	if cleanup != nil {
+		defer cleanup()
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	var snap interface{}
+	switch strings.ToLower(strings.TrimSpace(*kind)) {
+	case "task":
+		snap, err = cc.QueryTaskState(ctx, *wfID)
+	case "rollout":
+		snap, err = cc.QueryRolloutState(ctx, *wfID)
+	default:
+		printf(stderr, "unsupported status kind %q\n", *kind)
+		return 2
+	}
+	if err != nil {
+		printf(stderr, "query status: %v\n", err)
+		return 1
+	}
+
+	enc := json.NewEncoder(stdout)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(snap)
+	return 0
+}
+
+func runAbort(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("abort", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	wfID := fs.String("workflow-id", "", "Workflow ID to abort")
+	reason := fs.String("reason", "operator_abort", "Abort reason")
+	actor := fs.String("actor", "cli", "Actor requesting abort")
+	addr := fs.String("temporal-address", sdkclient.DefaultHostPort, "Temporal frontend host:port")
+	ns := fs.String("temporal-namespace", sdkclient.DefaultNamespace, "Temporal namespace")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if strings.TrimSpace(*wfID) == "" {
+		println(stderr, "usage: converge-cli abort --workflow-id <id> [--reason ...] [--actor ...]")
+		return 2
+	}
+
+	cc, cleanup, err := dialClient(*addr, *ns, "")
+	if err != nil {
+		printf(stderr, "connect temporal: %v\n", err)
+		return 1
+	}
+	if cleanup != nil {
+		defer cleanup()
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := cc.AbortTask(ctx, *wfID, *reason, *actor); err != nil {
+		printf(stderr, "abort workflow: %v\n", err)
+		return 1
+	}
+	printf(stdout, "aborted %s\n", *wfID)
+	return 0
+}

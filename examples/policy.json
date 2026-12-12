@@ -1,0 +1,36 @@
+{
+  "highAssurancePatterns": [
+    "security/",
+    "infra/iam/",
+    "*-ledger"
+  ],
+  "teams": {
+    "platform": [
+      "platform/core",
+      "platform/api",
+      "platform/worker",
+      "platform/web"
+    ]
+  },
+  "repos": {
+    "platform/core": {
+      "RepoPath": "platform/core",
+      "AllowAutoMerge": true,
+      "AllowLLMAutoMerge": false,
+      "MinConfidence": 4
+    },
+    "platform/api": {
+      "RepoPath": "platform/api",
+      "AllowAutoMerge": true,
+      "AllowLLMAutoMerge": false,
+      "MinConfidence": 4
+    },
+    "security/auth": {
+      "RepoPath": "security/auth",
+      "HighAssuranceExcluded": true,
+      "AllowAutoMerge": false,
+      "AllowLLMAutoMerge": false,
+      "MinConfidence": 5
+    }
+  }
+}

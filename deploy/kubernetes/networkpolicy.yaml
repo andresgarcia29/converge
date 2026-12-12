@@ -1,0 +1,32 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: converge-sandbox-egress-fence
+spec:
+  podSelector:
+    matchLabels:
+      converge.divergedev.io/role: sandbox
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress: []
+  egress:
+    - to:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: converge-worker
+      ports:
+        - protocol: TCP
+          port: 8090
+        - protocol: TCP
+          port: 8091

@@ -1,0 +1,315 @@
+package inspector
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path"
+	"regexp"
+	"sort"
+	"strings"
+
+	"github.com/divergedev/converge/pkg/activities"
+	"github.com/divergedev/converge/pkg/converge"
+	"go.temporal.io/sdk/temporal"
+)
+
+const defaultMaxPatchBytes int64 = 10 * 1024 * 1024
+
+// ErrPatchTooLarge indicates that a fetched patch exceeded MaxPatchBytes.
+var ErrPatchTooLarge = errors.New("patch exceeds maximum allowed size")
+
+// DefaultDiffContentRules returns guard rules that detect newly added linter,
+// type-checker, and coverage suppression directives inside untrusted patches.
+func DefaultDiffContentRules() []converge.DiffContentRule {
+	return []converge.DiffContentRule{
+		{
+			Name:             "go_nolint",
+			FileGlob:         "*",
+			AddedLinePattern: regexp.MustCompile(`//\s*nolint\b`),
+		},
+		{
+			Name:             "ts_ignore",
+			FileGlob:         "*",
+			AddedLinePattern: regexp.MustCompile(`@ts-(ignore|expect-error)\b`),
+		},
+		{
+			Name:             "eslint_disable",
+			FileGlob:         "*",
+			AddedLinePattern: regexp.MustCompile(`eslint-disable`),
+		},
+		{
+			Name:             "python_noqa",
+			FileGlob:         "*",
+			AddedLinePattern: regexp.MustCompile(`#\s*noqa\b`),
+		},
+		{
+			Name:             "python_type_ignore",
+			FileGlob:         "*",
+			AddedLinePattern: regexp.MustCompile(`#\s*type:\s*ignore\b`),
+		},
+		{
+			Name:             "python_no_cover",
+			FileGlob:         "*",
+			AddedLinePattern: regexp.MustCompile(`#\s*pragma:\s*no\s+cover\b`),
+		},
+	}
+}
+
+// ExtractChangedFiles parses unified diff headers to collect every created, modified,
+// deleted, or renamed repository-relative path in deterministic sorted order.
+func ExtractChangedFiles(diff []byte) []string {
+	seen := make(map[string]struct{})
+	addPath := func(raw string) {
+		raw = strings.TrimSpace(raw)
+		if raw == "" || raw == "/dev/null" {
+			return
+		}
+		if idx := strings.IndexByte(raw, '\t'); idx >= 0 {
+			raw = raw[:idx]
+		}
+		raw = strings.Trim(raw, `"`)
+		raw = strings.TrimPrefix(raw, "a/")
+		raw = strings.TrimPrefix(raw, "b/")
+		clean := path.Clean(strings.TrimSpace(raw))
+		if clean == "." || clean == "" || clean == "/dev/null" {
+			return
+		}
+		seen[clean] = struct{}{}
+	}
+
+	for _, rawLine := range bytes.Split(diff, []byte{'\n'}) {
+		line := strings.TrimRight(string(rawLine), "\r")
+		switch {
+		case strings.HasPrefix(line, "diff --git "):
+			fields := strings.Fields(strings.TrimPrefix(line, "diff --git "))
+			if len(fields) >= 2 {
+				addPath(fields[0])
+				addPath(fields[1])
+			}
+		case strings.HasPrefix(line, "--- "):
+			addPath(strings.TrimPrefix(line, "--- "))
+		case strings.HasPrefix(line, "+++ "):
+			addPath(strings.TrimPrefix(line, "+++ "))
+		case strings.HasPrefix(line, "rename from "):
+			addPath(strings.TrimPrefix(line, "rename from "))
+		case strings.HasPrefix(line, "rename to "):
+			addPath(strings.TrimPrefix(line, "rename to "))
+		}
+	}
+
+	if len(seen) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(seen))
+	for p := range seen {
+		out = append(out, p)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// PatchFetcher downloads raw unified diff bytes from a signed object URL or store URI.
+type PatchFetcher interface {
+	FetchPatch(ctx context.Context, uri string, maxBytes int64) ([]byte, error)
+}
+
+// ApplyAndPushRequest contains the verified patch to apply against BaseSHA and push.
+type ApplyAndPushRequest struct {
+	RepoPath      string
+	BaseSHA       string
+	WorkingBranch string
+	Patch         []byte
+	CommitTitle   string
+}
+
+// BranchPusher applies an inspected patch outside the builder sandbox and pushes it.
+type BranchPusher interface {
+	ApplyAndPush(ctx context.Context, req ApplyAndPushRequest) (headSHA string, err error)
+}
+
+// PatchInspector implements activities.DiffInspector by fetching patches out-of-band,
+// checking protected paths and diff content rules, and delegating clean pushes.
+type PatchInspector struct {
+	Fetcher             PatchFetcher
+	Pusher              BranchPusher
+	ExtraProtectedPaths []string
+	DiffRules           []converge.DiffContentRule
+	BlockOnDiffRuleHits bool
+	MaxPatchBytes       int64
+}
+
+// InspectAndPush downloads, checks, applies, and pushes the sandbox's output patch.
+func (p *PatchInspector) InspectAndPush(ctx context.Context, req activities.DiffInspectAndPushRequest) (activities.DiffInspectAndPushResult, error) {
+	if p.Fetcher == nil || p.Pusher == nil {
+		return activities.DiffInspectAndPushResult{}, temporal.NewNonRetryableApplicationError(
+			"patch inspector requires both Fetcher and Pusher",
+			"ERR_CONFIG",
+			nil,
+		)
+	}
+	maxBytes := p.MaxPatchBytes
+	if maxBytes <= 0 {
+		maxBytes = defaultMaxPatchBytes
+	}
+
+	patch, err := p.Fetcher.FetchPatch(ctx, req.PatchURI, maxBytes)
+	if err != nil {
+		return activities.DiffInspectAndPushResult{}, err
+	}
+	if int64(len(patch)) > maxBytes {
+		return activities.DiffInspectAndPushResult{}, fmt.Errorf("%w: %d > %d", ErrPatchTooLarge, len(patch), maxBytes)
+	}
+	if len(bytes.TrimSpace(patch)) == 0 {
+		return activities.DiffInspectAndPushResult{EmptyDiff: true}, nil
+	}
+
+	files := ExtractChangedFiles(patch)
+	protectedHits := converge.CheckProtectedPaths(files, p.ExtraProtectedPaths)
+	diffHits := converge.CheckDiffContent(patch, p.DiffRules)
+
+	ruleHits := make([]string, 0, len(diffHits))
+	for _, h := range diffHits {
+		ruleHits = append(ruleHits, h.Rule+":"+h.File)
+	}
+
+	res := activities.DiffInspectAndPushResult{
+		TouchedProtectedPaths: len(protectedHits) > 0,
+		ProtectedHits:         protectedHits,
+		DiffRuleHits:          ruleHits,
+		ChangedFilesCount:     len(files),
+	}
+
+	if p.BlockOnDiffRuleHits && len(ruleHits) > 0 {
+		return res, temporal.NewNonRetryableApplicationError(
+			fmt.Sprintf("patch blocked by diff content policy rules: %s", strings.Join(ruleHits, ", ")),
+			"ERR_POLICY",
+			nil,
+		)
+	}
+
+	title := strings.TrimSpace(req.CommitTitle)
+	if title == "" {
+		title = fmt.Sprintf("converge: apply verified patch for %s", req.RunID)
+	}
+	headSHA, err := p.Pusher.ApplyAndPush(ctx, ApplyAndPushRequest{
+		RepoPath:      req.RepoPath,
+		BaseSHA:       req.BaseSHA,
+		WorkingBranch: req.WorkingBranch,
+		Patch:         patch,
+		CommitTitle:   title,
+	})
+	if err != nil {
+		return res, err
+	}
+	res.HeadSHA = headSHA
+	return res, nil
+}
+
+// LocalGitBranchPusher clones the repository into an isolated temp directory, checks out
+// BaseSHA, applies the verified patch, commits with configured bot identity, and pushes.
+type LocalGitBranchPusher struct {
+	RepoURLFor  func(repoPath string) string
+	AuthorName  string
+	AuthorEmail string
+}
+
+// ApplyAndPush applies req.Patch onto req.BaseSHA and pushes to req.WorkingBranch.
+func (l *LocalGitBranchPusher) ApplyAndPush(ctx context.Context, req ApplyAndPushRequest) (string, error) {
+	if l.RepoURLFor == nil {
+		return "", errors.New("RepoURLFor resolver not configured")
+	}
+	repoURL := strings.TrimSpace(l.RepoURLFor(req.RepoPath))
+	if repoURL == "" {
+		return "", fmt.Errorf("empty repository URL for %q", req.RepoPath)
+	}
+	if strings.TrimSpace(req.BaseSHA) == "" || strings.TrimSpace(req.WorkingBranch) == "" {
+		return "", errors.New("BaseSHA and WorkingBranch are required")
+	}
+
+	authorName := l.AuthorName
+	if authorName == "" {
+		authorName = "converge-bot"
+	}
+	authorEmail := l.AuthorEmail
+	if authorEmail == "" {
+		authorEmail = "converge-bot@example.invalid"
+	}
+
+	tmpDir, err := os.MkdirTemp("", "converge-push-*")
+	if err != nil {
+		return "", fmt.Errorf("create temp clone dir: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(tmpDir) }()
+
+	if err := runGit(ctx, "", nil, authorName, authorEmail, "clone", "--no-tags", repoURL, tmpDir); err != nil {
+		return "", fmt.Errorf("git clone: %w", err)
+	}
+	if err := runGit(ctx, tmpDir, nil, authorName, authorEmail, "checkout", req.BaseSHA); err != nil {
+		return "", fmt.Errorf("git checkout %s: %w", req.BaseSHA, err)
+	}
+	if err := runGit(ctx, tmpDir, req.Patch, authorName, authorEmail, "apply", "--index", "-"); err != nil {
+		return "", fmt.Errorf("git apply: %w", err)
+	}
+	if err := runGit(ctx, tmpDir, nil, authorName, authorEmail,
+		"-c", "user.name="+authorName,
+		"-c", "user.email="+authorEmail,
+		"commit", "-m", req.CommitTitle,
+	); err != nil {
+		return "", fmt.Errorf("git commit: %w", err)
+	}
+	refSpec := "HEAD:refs/heads/" + strings.TrimPrefix(req.WorkingBranch, "refs/heads/")
+	if err := runGit(ctx, tmpDir, nil, authorName, authorEmail, "push", "origin", refSpec); err != nil {
+		return "", fmt.Errorf("git push %s: %w", refSpec, err)
+	}
+
+	out, err := runGitOutput(ctx, tmpDir, authorName, authorEmail, "rev-parse", "HEAD")
+	if err != nil {
+		return "", fmt.Errorf("git rev-parse HEAD: %w", err)
+	}
+	return strings.TrimSpace(out), nil
+}
+
+func runGit(ctx context.Context, dir string, stdin []byte, authorName, authorEmail string, args ...string) error {
+	cmd := exec.CommandContext(ctx, "git", args...)
+	if dir != "" {
+		cmd.Dir = dir
+	}
+	if stdin != nil {
+		cmd.Stdin = bytes.NewReader(stdin)
+	}
+	cmd.Env = gitEnv(authorName, authorEmail)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+func runGitOutput(ctx context.Context, dir, authorName, authorEmail string, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, "git", args...)
+	if dir != "" {
+		cmd.Dir = dir
+	}
+	cmd.Env = gitEnv(authorName, authorEmail)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return "", fmt.Errorf("%w: %s", err, strings.TrimSpace(stderr.String()))
+	}
+	return stdout.String(), nil
+}
+
+func gitEnv(authorName, authorEmail string) []string {
+	return append(os.Environ(),
+		"GIT_TERMINAL_PROMPT=0",
+		"GIT_AUTHOR_NAME="+authorName,
+		"GIT_COMMITTER_NAME="+authorName,
+		"GIT_AUTHOR_EMAIL="+authorEmail,
+		"GIT_COMMITTER_EMAIL="+authorEmail,
+	)
+}
