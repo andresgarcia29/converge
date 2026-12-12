@@ -1,0 +1,84 @@
+syntax = "proto3";
+package converge.v1;
+
+option go_package = "github.com/divergedev/converge/gen/converge/v1;convergev1";
+
+enum WorkOrderKind {
+  WORK_ORDER_KIND_UNSPECIFIED = 0;
+  WORK_ORDER_KIND_CVE_FIX = 1;
+  WORK_ORDER_KIND_DEPENDENCY_FIX = 2;
+  WORK_ORDER_KIND_FLEET_BUMP = 3;
+  WORK_ORDER_KIND_TICKET = 4;
+  WORK_ORDER_KIND_CONTRACT_PROPAGATION = 5;
+}
+
+enum AutonomyTier {
+  AUTONOMY_TIER_UNSPECIFIED = 0;
+  AUTONOMY_TIER_0_AUTOMATED = 1;
+  AUTONOMY_TIER_1_SCOPED = 2;
+  AUTONOMY_TIER_2_MULTI_REPO = 3;
+  AUTONOMY_TIER_3_HIGH_ASSURANCE = 4;
+}
+
+enum Priority {
+  PRIORITY_UNSPECIFIED = 0;
+  PRIORITY_P0_SECURITY = 1;
+  PRIORITY_P1_FLEET = 2;
+  PRIORITY_P2_PRODUCT = 3;
+}
+
+message WorkOrder {
+  string run_id = 1;                // Workflow ID (idempotency key)
+  WorkOrderKind kind = 2;
+  AutonomyTier tier = 3;
+  Priority priority = 4;
+  string team = 5;                  // Logical owning team (resolved via PolicyLoader)
+  string driver = 6;                // Optional override for host-configured builder driver
+  string source_ref = 7;            // e.g. "issue:123", "cve:CVE-2026-0001", "pr:org/repo#42"
+  repeated string target_repos = 8; // Empty => resolved by PolicyLoader
+  string intent_summary = 9;        // Scrubbed natural-language intent summary
+  int32 budget_cents_usd = 10;      // Enforced via per-run task budget + egress nonce
+  int32 max_repair_attempts = 11;   // Default: 3
+  bool allow_auto_merge = 12;       // Checked against repo/team policy & high-assurance floor
+}
+
+message RepoStep {
+  string repo_path = 1;
+  repeated string depends_on = 2;
+  repeated string required_proof_kinds = 3;
+}
+
+message AcceptanceCriterion {
+  string id = 1;
+  string description = 2;
+  repeated string required_proof_kinds = 3;
+}
+
+message ExecutionPlan {
+  AutonomyTier effective_tier = 1;  // Planner may escalate upward, NEVER downward
+  bool requires_human_plan_ack = 2; // True for high-assurance tier or large multi-repo waves
+  repeated RepoStep dag = 3;
+  repeated AcceptanceCriterion criteria = 4;
+}
+
+message CriterionProof {
+  string criterion_id = 1;
+  string proof_kind = 2;            // test | ci | scan | contract | browser | preview | tla_model | tla_trace | eval
+  string status = 3;                // PROVEN | NOT_PROVEN | FAILED
+  string summary = 4;
+  string command = 5;
+  string artifact_uri = 6;
+  string sha256 = 7;
+}
+
+message ProofBundle {
+  string repo_path = 1;
+  string base_sha = 2;              // Repo base commit tested against
+  string main_base_sha = 3;         // Live default-branch HEAD at verification time
+  string head_sha = 4;              // Exact commit SHA verified on the draft pull/merge request
+  string ci_source_sha = 5;         // VCS pipeline source commit SHA (merged-results safe)
+  bool codemod_only = 6;            // True iff 0 LLM turns + allowlisted deterministic diff
+  bool touched_protected_paths = 7; // Forces human review + hard-blocks auto-merge
+  repeated CriterionProof results = 8;
+  int32 spend_cents_usd = 9;
+}

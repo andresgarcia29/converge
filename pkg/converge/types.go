@@ -1,0 +1,178 @@
+package converge
+
+import "fmt"
+
+// AutonomyTier classifies the blast radius and autonomy fence for a WorkOrder.
+type AutonomyTier int
+
+const (
+	AutonomyTierUnspecified AutonomyTier = iota
+	AutonomyTier0Automated
+	AutonomyTier1Scoped
+	AutonomyTier2MultiRepo
+	AutonomyTier3HighAssurance
+)
+
+// Priority sets preemption order for short-lived RepoWriteLease queues.
+type Priority int
+
+const (
+	PriorityUnspecified Priority = iota
+	PriorityP0Security
+	PriorityP1Fleet
+	PriorityP2Product
+)
+
+// ProofStatus captures the outcome of a single acceptance criterion verification.
+type ProofStatus string
+
+const (
+	ProofProven    ProofStatus = "PROVEN"
+	ProofNotProven ProofStatus = "NOT_PROVEN"
+	ProofFailed    ProofStatus = "FAILED"
+)
+
+// ReviewVerdict represents an independent judge decision for a change request head SHA.
+type ReviewVerdict string
+
+const (
+	VerdictNone             ReviewVerdict = "NONE"
+	VerdictApproved         ReviewVerdict = "APPROVED"
+	VerdictChangesRequested ReviewVerdict = "CHANGES_REQUESTED"
+)
+
+// RepoPolicy defines per-repository automation and merge thresholds resolved via PolicyLoader.
+type RepoPolicy struct {
+	RepoPath              string
+	HighAssuranceExcluded bool
+	AllowAutoMerge        bool
+	AllowLLMAutoMerge     bool
+	MinConfidence         int
+}
+
+// WorkOrder describes a bounded, scrubbed unit of autonomous engineering work.
+type WorkOrder struct {
+	RunID             string
+	Tier              AutonomyTier
+	Priority          Priority
+	Team              string
+	Driver            string
+	SourceRef         string
+	TargetRepos       []string
+	IntentSummary     string
+	BudgetCentsUSD    int
+	MaxRepairAttempts int
+	AllowAutoMerge    bool
+}
+
+// CriterionProof records evidence for one acceptance criterion.
+type CriterionProof struct {
+	CriterionID string
+	ProofKind   string
+	Status      ProofStatus
+	Summary     string
+	Command     string
+	ArtifactURI string
+	SHA256      string
+}
+
+// ProofBundle binds verified execution evidence to exact Git commit SHAs.
+type ProofBundle struct {
+	RepoPath              string
+	BaseSHA               string
+	MainBaseSHA           string
+	HeadSHA               string
+	CISourceSHA           string
+	CodemodOnly           bool
+	TouchedProtectedPaths bool
+	Results               []CriterionProof
+	SpendCentsUSD         int
+}
+
+// ReviewDecision captures the independent judge outcome for a change request head.
+type ReviewDecision struct {
+	Verdict         ReviewVerdict
+	ApprovedSHA     string
+	AuthorActor     string
+	ApproverActor   string
+	MergeConfidence int
+	TruncatedDiff   bool
+}
+
+// MergeState reflects a live VCS API read performed immediately before atomic merge.
+type MergeState struct {
+	ChangeHeadSHA   string
+	CISourceSHA     string
+	LiveMainHeadSHA string
+}
+
+// AutoMergeInput supplies all verified facts required by EvaluateAutoMerge.
+type AutoMergeInput struct {
+	EffectiveTier AutonomyTier
+	Policy        RepoPolicy
+	Order         WorkOrder
+	Proof         ProofBundle
+	Review        ReviewDecision
+	LiveChange    MergeState
+}
+
+// MergeDecision is the deterministic result of EvaluateAutoMerge.
+type MergeDecision struct {
+	Allowed bool
+	Reason  string
+}
+
+// EvaluateAutoMerge enforces the formal auto-merge safety fence proven in
+// specs/tla/FactoryControlPlane.tla. Every check must pass on live VCS state
+// immediately prior to an atomic SHA-pinned merge.
+func EvaluateAutoMerge(in AutoMergeInput) MergeDecision {
+	if in.EffectiveTier != AutonomyTier0Automated {
+		return MergeDecision{Reason: "effective_tier_not_tier0"}
+	}
+	if in.Policy.HighAssuranceExcluded {
+		return MergeDecision{Reason: "high_assurance_excluded"}
+	}
+	if !in.Order.AllowAutoMerge || !in.Policy.AllowAutoMerge {
+		return MergeDecision{Reason: "auto_merge_disabled_by_policy"}
+	}
+	if in.Policy.MinConfidence <= 0 {
+		return MergeDecision{Reason: "min_confidence_unconfigured"}
+	}
+	if !in.Proof.CodemodOnly && !in.Policy.AllowLLMAutoMerge {
+		return MergeDecision{Reason: "llm_edits_require_human_review"}
+	}
+	if in.Proof.TouchedProtectedPaths {
+		return MergeDecision{Reason: "touched_protected_paths"}
+	}
+	if len(in.Proof.Results) == 0 {
+		return MergeDecision{Reason: "missing_proof_results"}
+	}
+	for _, r := range in.Proof.Results {
+		if r.Status != ProofProven {
+			return MergeDecision{Reason: fmt.Sprintf("unproven_criterion:%s", r.CriterionID)}
+		}
+	}
+	if in.Review.Verdict != VerdictApproved {
+		return MergeDecision{Reason: "review_not_approved"}
+	}
+	if in.Review.AuthorActor != "" && in.Review.AuthorActor == in.Review.ApproverActor {
+		return MergeDecision{Reason: "self_approval_forbidden"}
+	}
+	if in.Review.TruncatedDiff {
+		return MergeDecision{Reason: "review_diff_truncated"}
+	}
+	if in.Review.MergeConfidence < in.Policy.MinConfidence {
+		return MergeDecision{Reason: fmt.Sprintf("confidence_below_threshold:%d<%d", in.Review.MergeConfidence, in.Policy.MinConfidence)}
+	}
+	if in.Proof.HeadSHA == "" ||
+		in.Proof.HeadSHA != in.LiveChange.ChangeHeadSHA ||
+		in.Proof.HeadSHA != in.LiveChange.CISourceSHA ||
+		in.Proof.HeadSHA != in.Proof.CISourceSHA ||
+		in.Proof.HeadSHA != in.Review.ApprovedSHA {
+		return MergeDecision{Reason: "sha_mismatch_across_change_ci_or_review"}
+	}
+	if in.Proof.MainBaseSHA == "" || in.Proof.MainBaseSHA != in.LiveChange.LiveMainHeadSHA {
+		return MergeDecision{Reason: "main_branch_drifted"}
+	}
+	return MergeDecision{Allowed: true, Reason: "allowed"}
+}

@@ -1,0 +1,143 @@
+package converge
+
+import (
+	"bytes"
+	"path"
+	"regexp"
+	"strings"
+)
+
+var defaultProtectedExactPaths = map[string]bool{
+	"codeowners":     true,
+	".gitlab-ci.yml": true,
+}
+
+var defaultProtectedPrefixes = []string{
+	".gitlab/",
+	".github/workflows/",
+}
+
+// CheckProtectedPaths inspects changed file paths out-of-band and returns any
+// protected control-plane, CI, or caller-specified paths touched by a patch.
+//
+// extraPatterns supports exact relative paths (e.g. "buf.yaml"), path prefixes
+// ending in "/" (e.g. "specs/tla/"), or path.Match globs (e.g. "*.secret").
+func CheckProtectedPaths(changedFiles []string, extraPatterns []string) []string {
+	var hits []string
+	for _, raw := range changedFiles {
+		clean := path.Clean(strings.TrimSpace(raw))
+		if clean == "." || clean == "" {
+			continue
+		}
+		if isProtectedPath(clean, extraPatterns) {
+			hits = append(hits, clean)
+		}
+	}
+	return hits
+}
+
+func isProtectedPath(p string, extraPatterns []string) bool {
+	lower := strings.ToLower(p)
+	base := path.Base(lower)
+
+	if defaultProtectedExactPaths[lower] || defaultProtectedExactPaths[base] {
+		return true
+	}
+	for _, pref := range defaultProtectedPrefixes {
+		if strings.HasPrefix(lower, pref) {
+			return true
+		}
+	}
+	for _, rawPat := range extraPatterns {
+		pat := strings.ToLower(strings.TrimSpace(rawPat))
+		if pat == "" {
+			continue
+		}
+		if strings.HasSuffix(pat, "/") && strings.HasPrefix(lower, pat) {
+			return true
+		}
+		if pat == lower || pat == base {
+			return true
+		}
+		if ok, err := path.Match(pat, lower); err == nil && ok {
+			return true
+		}
+		if ok, err := path.Match(pat, base); err == nil && ok {
+			return true
+		}
+	}
+	return false
+}
+
+// DiffContentRule defines a caller-configured policy check against added unified-diff lines.
+type DiffContentRule struct {
+	Name             string
+	FileGlob         string
+	AddedLinePrefix  string
+	AddedLinePattern *regexp.Regexp
+}
+
+// DiffContentHit records one diff line matched by a DiffContentRule.
+type DiffContentHit struct {
+	Rule string
+	File string
+	Line string
+}
+
+// CheckDiffContent scans added lines in a unified diff against caller-supplied rules
+// (for example, forbidding package-manager overrides or lint suppressions).
+func CheckDiffContent(diff []byte, rules []DiffContentRule) []DiffContentHit {
+	if len(rules) == 0 {
+		return nil
+	}
+	var currentFile string
+	var hits []DiffContentHit
+	for _, rawLine := range bytes.Split(diff, []byte{'\n'}) {
+		s := strings.TrimRight(string(rawLine), "\r")
+		if strings.HasPrefix(s, "+++ ") {
+			p := strings.TrimSpace(strings.TrimPrefix(s, "+++ "))
+			p = strings.TrimPrefix(p, "b/")
+			if p == "/dev/null" {
+				currentFile = ""
+			} else {
+				currentFile = path.Clean(p)
+			}
+			continue
+		}
+		if currentFile == "" || !strings.HasPrefix(s, "+") || strings.HasPrefix(s, "+++") {
+			continue
+		}
+		added := strings.TrimSpace(strings.TrimPrefix(s, "+"))
+		for _, rule := range rules {
+			if !matchesFileGlob(currentFile, rule.FileGlob) {
+				continue
+			}
+			matched := false
+			if rule.AddedLinePrefix != "" && strings.HasPrefix(added, rule.AddedLinePrefix) {
+				matched = true
+			}
+			if !matched && rule.AddedLinePattern != nil && rule.AddedLinePattern.MatchString(added) {
+				matched = true
+			}
+			if matched {
+				hits = append(hits, DiffContentHit{Rule: rule.Name, File: currentFile, Line: added})
+			}
+		}
+	}
+	return hits
+}
+
+func matchesFileGlob(filePath, glob string) bool {
+	if glob == "" {
+		return true
+	}
+	lowerFile := strings.ToLower(filePath)
+	lowerGlob := strings.ToLower(glob)
+	if ok, err := path.Match(lowerGlob, lowerFile); err == nil && ok {
+		return true
+	}
+	if ok, err := path.Match(lowerGlob, path.Base(lowerFile)); err == nil && ok {
+		return true
+	}
+	return false
+}

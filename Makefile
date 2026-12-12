@@ -1,0 +1,23 @@
+.PHONY: vet test tla check
+
+TLA_DIR := specs/tla
+TLA_SPEC := $(TLA_DIR)/FactoryControlPlane.tla
+
+vet:
+	go vet ./...
+
+test:
+	go test -race -v ./...
+
+tla:
+	@tmpdir=$$(mktemp -d); \
+	trap 'rm -rf "$$tmpdir"' EXIT; \
+	for cfg in \
+		$(TLA_DIR)/FactoryControlPlane_retry.cfg \
+		$(TLA_DIR)/FactoryControlPlane_multi_safety.cfg \
+		$(TLA_DIR)/FactoryControlPlane_train_liveness.cfg; do \
+		echo "=== TLC: $$cfg ==="; \
+		tlc -workers auto -metadir "$$tmpdir" -config "$$cfg" $(TLA_SPEC); \
+	done
+
+check: vet test tla

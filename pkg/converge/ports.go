@@ -1,0 +1,64 @@
+package converge
+
+import "context"
+
+// VCSProvider abstracts Git hosting mutations, live SHA reads, and atomic SHA-pinned merges
+// across pull-request and merge-request platforms (GitHub, GitLab, Gitea/Forgejo, etc.).
+type VCSProvider interface {
+	GetMainHeadSHA(ctx context.Context, repoPath string) (string, error)
+	GetLiveMergeState(ctx context.Context, repoPath string, changeID string) (MergeState, error)
+	OpenDraftChange(ctx context.Context, repoPath, branch, title, body string) (changeID string, err error)
+	MarkChangeReady(ctx context.Context, repoPath string, changeID string, reviewerIDs []string) error
+	AtomicMerge(ctx context.Context, repoPath string, changeID string, expectedHeadSHA string) error
+}
+
+// SandboxRequest describes an isolated zero-credential builder or codemod run.
+type SandboxRequest struct {
+	RunID          string
+	RepoPath       string
+	BaseSHA        string
+	TarballURL     string
+	UploadPatchURL string
+	UploadMetaURL  string
+	CodemodOnly    bool
+	Driver         string
+	Model          string
+	Command        string
+}
+
+// SandboxResult captures the sandbox execution outcome prior to out-of-band diff inspection.
+type SandboxResult struct {
+	ExitCode   int
+	PatchURI   string
+	MetaURI    string
+	DurationMS int64
+}
+
+// SandboxExecutor launches isolated sandboxes (e.g. Diverge AgentTask or Kubernetes agent-sandbox).
+type SandboxExecutor interface {
+	Execute(ctx context.Context, req SandboxRequest) (SandboxResult, error)
+}
+
+// BuilderDriver formats CLI invocations and parses structured turn/cache telemetry.
+type BuilderDriver interface {
+	Name() string
+	BuildInvocation(model string, prompt string) []string
+}
+
+// PolicyLoader resolves team/repository automation policies and dependency freshness rules.
+type PolicyLoader interface {
+	ResolveRepoPolicy(ctx context.Context, repoPath string) (RepoPolicy, error)
+	ListTargetRepos(ctx context.Context, team string) ([]string, error)
+}
+
+// ObjectStore mints short-lived signed URLs for sanitized source tarballs and patch uploads.
+type ObjectStore interface {
+	MintTarballDownloadURL(ctx context.Context, runID, repoPath, baseSHA string) (string, error)
+	MintArtifactUploadURLs(ctx context.Context, runID string) (patchURL, metaURL string, err error)
+}
+
+// BudgetManager provisions and cleans up per-run LLM spend budgets and egress nonces.
+type BudgetManager interface {
+	CreateTaskBudget(ctx context.Context, runID string, cents int) error
+	DeleteTaskBudget(ctx context.Context, runID string) error
+}

@@ -1,0 +1,22 @@
+# Binaries & build outputs
+bin/
+dist/
+coverage.out
+*.exe
+*.test
+
+# Nix & direnv
+.direnv/
+result
+result-*
+
+# TLA+ / TLC runtime state artifacts
+states/
+*.bin
+*_TTrace_*.tla
+
+# Editor & OS
+.DS_Store
+*.swp
+.idea/
+.vscode/
