@@ -212,9 +212,10 @@ func (p *PatchInspector) InspectAndPush(ctx context.Context, req activities.Diff
 // LocalGitBranchPusher clones the repository into an isolated temp directory, checks out
 // BaseSHA, applies the verified patch, commits with configured bot identity, and pushes.
 type LocalGitBranchPusher struct {
-	RepoURLFor  func(repoPath string) string
-	AuthorName  string
-	AuthorEmail string
+	RepoURLFor     func(repoPath string) string
+	AuthorName     string
+	AuthorEmail    string
+	HTTPAuthHeader string
 }
 
 // ApplyAndPush applies req.Patch onto req.BaseSHA and pushes to req.WorkingBranch.
@@ -245,16 +246,16 @@ func (l *LocalGitBranchPusher) ApplyAndPush(ctx context.Context, req ApplyAndPus
 	}
 	defer func() { _ = os.RemoveAll(tmpDir) }()
 
-	if err := runGit(ctx, "", nil, authorName, authorEmail, "clone", "--no-tags", repoURL, tmpDir); err != nil {
+	if err := runGit(ctx, "", nil, authorName, authorEmail, l.HTTPAuthHeader, "clone", "--no-tags", repoURL, tmpDir); err != nil {
 		return "", fmt.Errorf("git clone: %w", err)
 	}
-	if err := runGit(ctx, tmpDir, nil, authorName, authorEmail, "checkout", req.BaseSHA); err != nil {
+	if err := runGit(ctx, tmpDir, nil, authorName, authorEmail, "", "checkout", req.BaseSHA); err != nil {
 		return "", fmt.Errorf("git checkout %s: %w", req.BaseSHA, err)
 	}
-	if err := runGit(ctx, tmpDir, req.Patch, authorName, authorEmail, "apply", "--index", "-"); err != nil {
+	if err := runGit(ctx, tmpDir, req.Patch, authorName, authorEmail, "", "apply", "--index", "-"); err != nil {
 		return "", fmt.Errorf("git apply: %w", err)
 	}
-	if err := runGit(ctx, tmpDir, nil, authorName, authorEmail,
+	if err := runGit(ctx, tmpDir, nil, authorName, authorEmail, "",
 		"-c", "user.name="+authorName,
 		"-c", "user.email="+authorEmail,
 		"commit", "-m", req.CommitTitle,
@@ -262,18 +263,18 @@ func (l *LocalGitBranchPusher) ApplyAndPush(ctx context.Context, req ApplyAndPus
 		return "", fmt.Errorf("git commit: %w", err)
 	}
 	refSpec := "HEAD:refs/heads/" + strings.TrimPrefix(req.WorkingBranch, "refs/heads/")
-	if err := runGit(ctx, tmpDir, nil, authorName, authorEmail, "push", "origin", refSpec); err != nil {
+	if err := runGit(ctx, tmpDir, nil, authorName, authorEmail, l.HTTPAuthHeader, "push", "origin", refSpec); err != nil {
 		return "", fmt.Errorf("git push %s: %w", refSpec, err)
 	}
 
-	out, err := runGitOutput(ctx, tmpDir, authorName, authorEmail, "rev-parse", "HEAD")
+	out, err := runGitOutput(ctx, tmpDir, authorName, authorEmail, "", "rev-parse", "HEAD")
 	if err != nil {
 		return "", fmt.Errorf("git rev-parse HEAD: %w", err)
 	}
 	return strings.TrimSpace(out), nil
 }
 
-func runGit(ctx context.Context, dir string, stdin []byte, authorName, authorEmail string, args ...string) error {
+func runGit(ctx context.Context, dir string, stdin []byte, authorName, authorEmail, httpAuthHeader string, args ...string) error {
 	cmd := exec.CommandContext(ctx, "git", args...)
 	if dir != "" {
 		cmd.Dir = dir
@@ -281,7 +282,7 @@ func runGit(ctx context.Context, dir string, stdin []byte, authorName, authorEma
 	if stdin != nil {
 		cmd.Stdin = bytes.NewReader(stdin)
 	}
-	cmd.Env = gitEnv(authorName, authorEmail)
+	cmd.Env = gitEnv(authorName, authorEmail, httpAuthHeader)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
@@ -289,12 +290,12 @@ func runGit(ctx context.Context, dir string, stdin []byte, authorName, authorEma
 	return nil
 }
 
-func runGitOutput(ctx context.Context, dir, authorName, authorEmail string, args ...string) (string, error) {
+func runGitOutput(ctx context.Context, dir, authorName, authorEmail, httpAuthHeader string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", args...)
 	if dir != "" {
 		cmd.Dir = dir
 	}
-	cmd.Env = gitEnv(authorName, authorEmail)
+	cmd.Env = gitEnv(authorName, authorEmail, httpAuthHeader)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -304,12 +305,20 @@ func runGitOutput(ctx context.Context, dir, authorName, authorEmail string, args
 	return stdout.String(), nil
 }
 
-func gitEnv(authorName, authorEmail string) []string {
-	return append(os.Environ(),
+func gitEnv(authorName, authorEmail, httpAuthHeader string) []string {
+	env := append(os.Environ(),
 		"GIT_TERMINAL_PROMPT=0",
 		"GIT_AUTHOR_NAME="+authorName,
 		"GIT_COMMITTER_NAME="+authorName,
 		"GIT_AUTHOR_EMAIL="+authorEmail,
 		"GIT_COMMITTER_EMAIL="+authorEmail,
 	)
+	if auth := strings.TrimSpace(httpAuthHeader); auth != "" {
+		env = append(env,
+			"GIT_CONFIG_COUNT=1",
+			"GIT_CONFIG_KEY_0=http.extraheader",
+			"GIT_CONFIG_VALUE_0=Authorization: "+auth,
+		)
+	}
+	return env
 }

@@ -2,6 +2,7 @@ apiVersion: v1
 kind: Service
 metadata:
   name: converge-worker
+  namespace: converge
   labels:
     app.kubernetes.io/name: converge-worker
     converge.divergedev.io/role: control-plane

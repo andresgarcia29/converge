@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"flag"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/divergedev/converge/pkg/activities"
 	"github.com/divergedev/converge/pkg/audit"
+	convergeclient "github.com/divergedev/converge/pkg/client"
 	"github.com/divergedev/converge/pkg/converge"
 	"github.com/divergedev/converge/pkg/egress"
 	"github.com/divergedev/converge/pkg/inspector"
@@ -26,6 +28,7 @@ import (
 	"github.com/divergedev/converge/pkg/vcs"
 	"github.com/divergedev/converge/pkg/webhook"
 	"github.com/divergedev/converge/pkg/worker"
+	"github.com/divergedev/converge/pkg/workflows"
 	"go.temporal.io/sdk/client"
 	sdkworker "go.temporal.io/sdk/worker"
 )
@@ -41,13 +44,27 @@ type WorkerConfig struct {
 	AuditFile         string
 	StorageDir        string
 	StorageAddr       string
+	StoragePublicURL  string
 	EgressAddr        string
+	EgressPublicURL   string
 	EgressUpstream    string
 	VCSProvider       string
 	VCSBaseURL        string
 	GitBaseURL        string
 	SandboxEndpoint   string
 	MetricsAddr       string
+	DivergeAPIServer  string
+	DivergeNamespace  string
+	DivergePoolRef    string
+	DivergeRuntime    string
+	DivergeImage      string
+	S3Endpoint        string
+	S3Bucket          string
+	S3Region          string
+	S3Prefix          string
+	JanitorInterval   time.Duration
+	JanitorMaxAge     time.Duration
+	JanitorScheduleID string
 	ValidateOnly      bool
 }
 
@@ -68,13 +85,27 @@ func ParseFlags(args []string) (WorkerConfig, error) {
 	fs.StringVar(&cfg.AuditFile, "audit-file", "", "Optional NDJSON path for hash-chained audit archive")
 	fs.StringVar(&cfg.StorageDir, "storage-dir", "", "Root directory for HMAC-signed artifact storage")
 	fs.StringVar(&cfg.StorageAddr, "storage-addr", "", "Optional HTTP listen address for signed artifact storage")
+	fs.StringVar(&cfg.StoragePublicURL, "storage-public-url", "", "Optional externally reachable base URL for local storage listener (defaults to http://<storage-addr>)")
 	fs.StringVar(&cfg.EgressAddr, "egress-addr", "", "Optional HTTP listen address for opaque-nonce LLM egress proxy")
+	fs.StringVar(&cfg.EgressPublicURL, "egress-public-url", "", "Optional externally reachable base URL for LLM egress proxy (defaults to http://<egress-addr>)")
 	fs.StringVar(&cfg.EgressUpstream, "egress-upstream", "", "Upstream HTTP(S) base URL for LLM egress proxy")
 	fs.StringVar(&cfg.VCSProvider, "vcs-provider", "", "Optional VCS adapter (gitlab|github)")
 	fs.StringVar(&cfg.VCSBaseURL, "vcs-base-url", "", "VCS API base URL (required for gitlab)")
 	fs.StringVar(&cfg.GitBaseURL, "git-base-url", "", "Optional Git clone/push HTTP(S) base URL (defaults to vcs-base-url)")
 	fs.StringVar(&cfg.SandboxEndpoint, "sandbox-endpoint", "", "Optional remote zero-credential sandbox executor HTTP(S) URL")
 	fs.StringVar(&cfg.MetricsAddr, "metrics-addr", "", "Optional HTTP listen address for Prometheus /metrics and /healthz")
+	fs.StringVar(&cfg.DivergeAPIServer, "diverge-api-server", "", "Optional Kubernetes API base URL for Diverge AgentTask sandboxes")
+	fs.StringVar(&cfg.DivergeNamespace, "diverge-namespace", "factory-sandboxes", "Kubernetes namespace for Diverge AgentTask sandboxes")
+	fs.StringVar(&cfg.DivergePoolRef, "diverge-pool-ref", "", "Optional SandboxWarmPool name for Diverge AgentTask")
+	fs.StringVar(&cfg.DivergeRuntime, "diverge-runtime-class", "", "Optional Kubernetes RuntimeClassName for Diverge AgentTask (e.g. gvisor)")
+	fs.StringVar(&cfg.DivergeImage, "diverge-image", "", "Optional sandbox container image override for Diverge AgentTask")
+	fs.StringVar(&cfg.S3Endpoint, "s3-endpoint", "", "Optional S3-compatible or GCS XML Interop endpoint URL for artifact storage")
+	fs.StringVar(&cfg.S3Bucket, "s3-bucket", "", "Optional bucket name for S3-compatible artifact storage")
+	fs.StringVar(&cfg.S3Region, "s3-region", "us-east-1", "Region for S3 SigV4 presigned URLs")
+	fs.StringVar(&cfg.S3Prefix, "s3-prefix", "", "Optional object key prefix for S3-compatible artifact storage")
+	fs.DurationVar(&cfg.JanitorInterval, "janitor-interval", 0, "Optional recurring interval to auto-bootstrap JanitorWorkflow Temporal schedule (e.g. 6h)")
+	fs.DurationVar(&cfg.JanitorMaxAge, "janitor-max-age", 24*time.Hour, "Maximum artifact/CR age used by auto-bootstrapped JanitorWorkflow schedule")
+	fs.StringVar(&cfg.JanitorScheduleID, "janitor-schedule-id", "converge-janitor", "Temporal schedule ID for auto-bootstrapped JanitorWorkflow")
 	fs.BoolVar(&cfg.ValidateOnly, "validate-only", false, "Validate configuration and exit without connecting to Temporal")
 	if err := fs.Parse(args); err != nil {
 		return WorkerConfig{}, err
@@ -120,6 +151,29 @@ func (c WorkerConfig) Validate() error {
 	if strings.TrimSpace(c.GitBaseURL) != "" && !isValidHTTPURL(c.GitBaseURL) {
 		return errors.New("git-base-url must be a valid HTTP(S) URL")
 	}
+	if strings.TrimSpace(c.DivergeAPIServer) != "" && !isValidHTTPURL(c.DivergeAPIServer) {
+		return errors.New("diverge-api-server must be a valid HTTP(S) URL")
+	}
+	if strings.TrimSpace(c.StoragePublicURL) != "" && !isValidHTTPURL(c.StoragePublicURL) {
+		return errors.New("storage-public-url must be a valid HTTP(S) URL")
+	}
+	if strings.TrimSpace(c.EgressPublicURL) != "" && !isValidHTTPURL(c.EgressPublicURL) {
+		return errors.New("egress-public-url must be a valid HTTP(S) URL")
+	}
+	if strings.TrimSpace(c.S3Endpoint) != "" || strings.TrimSpace(c.S3Bucket) != "" {
+		if !isValidHTTPURL(c.S3Endpoint) {
+			return errors.New("s3-endpoint must be a valid HTTP(S) URL")
+		}
+		if strings.TrimSpace(c.S3Bucket) == "" {
+			return errors.New("s3-bucket must not be empty when s3-endpoint is set")
+		}
+	}
+	if c.JanitorInterval < 0 {
+		return errors.New("janitor-interval must not be negative")
+	}
+	if c.JanitorInterval > 0 && c.JanitorMaxAge <= 0 {
+		return errors.New("janitor-max-age must be positive when janitor-interval is set")
+	}
 	return nil
 }
 
@@ -160,16 +214,17 @@ func run(ctx context.Context, args []string) error {
 
 	metricsReg := metrics.NewRegistry()
 	budgetStore := egress.NewNonceBudgetStore()
-	webhookResolver := webhook.NewMemoryWorkflowResolver()
+	webhookResolver := webhook.NewTemporalWorkflowResolver(c, cfg.TemporalNamespace)
+	janitorSweeper := &janitor.CompositeSweeper{
+		StorageRootDir: cfg.StorageDir,
+	}
 	acts := &activities.Activities{
 		Budget: budgetStore,
 		Control: policy.FileControlFlagsProvider{
 			Path:                cfg.ControlFlagsFile,
 			FailClosedOnMissing: cfg.ControlFlagsFile != "",
 		},
-		Janitor: &janitor.CompositeSweeper{
-			StorageRootDir: cfg.StorageDir,
-		},
+		Janitor: janitorSweeper,
 		OnAudit: func(rec activities.AuditRecord) {
 			metricsReg.IncRunOutcome(rec.Outcome)
 		},
@@ -212,9 +267,41 @@ func run(ctx context.Context, args []string) error {
 			MaxRetries:        3,
 			OnRequest:         metricsReg.IncVCSRequest,
 		})
+		acts.Poller = gh
+		acts.Digest = gh
 	}
 
-	if strings.TrimSpace(cfg.SandboxEndpoint) != "" {
+	switch {
+	case strings.TrimSpace(cfg.DivergeAPIServer) != "":
+		egressBase := strings.TrimRight(strings.TrimSpace(cfg.EgressPublicURL), "/")
+		if egressBase == "" && strings.TrimSpace(cfg.EgressAddr) != "" {
+			egressBase = "http://" + cfg.EgressAddr
+		}
+		var tokenFile, caCertFile string
+		if _, statErr := os.Stat("/var/run/secrets/kubernetes.io/serviceaccount/token"); statErr == nil {
+			tokenFile = "/var/run/secrets/kubernetes.io/serviceaccount/token"
+		}
+		if _, statErr := os.Stat("/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"); statErr == nil {
+			caCertFile = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
+		}
+		exec, err := sandbox.NewDivergeAgentTaskExecutor(sandbox.DivergeAgentTaskConfig{
+			APIServerURL:     cfg.DivergeAPIServer,
+			Namespace:        cfg.DivergeNamespace,
+			BearerToken:      os.Getenv("CONVERGE_K8S_TOKEN"),
+			TokenFile:        tokenFile,
+			CACertFile:       caCertFile,
+			PoolRef:          cfg.DivergePoolRef,
+			RuntimeClassName: cfg.DivergeRuntime,
+			Image:            cfg.DivergeImage,
+			EgressBaseURL:    egressBase,
+			NonceLookup:      budgetStore.NonceForRun,
+		})
+		if err != nil {
+			return fmt.Errorf("init diverge AgentTask executor: %w", err)
+		}
+		acts.Sandbox = exec
+		janitorSweeper.SandboxesFn = exec.SweepOrphanAgentTasks
+	case strings.TrimSpace(cfg.SandboxEndpoint) != "":
 		rem, err := sandbox.NewRemoteSandboxExecutor(sandbox.RemoteSandboxConfig{
 			Endpoint:    cfg.SandboxEndpoint,
 			BearerToken: os.Getenv("CONVERGE_SANDBOX_TOKEN"),
@@ -223,7 +310,7 @@ func run(ctx context.Context, args []string) error {
 			return fmt.Errorf("init remote sandbox executor: %w", err)
 		}
 		acts.Sandbox = rem
-	} else {
+	default:
 		var sb converge.SandboxExecutor = sandbox.NewCommandSandboxExecutor(sandbox.CommandSandboxConfig{
 			NonceLookup: budgetStore.NonceForRun,
 		})
@@ -267,13 +354,43 @@ func run(ctx context.Context, args []string) error {
 		repoURLFor = func(repoPath string) string {
 			return gitBase + "/" + strings.TrimPrefix(strings.TrimSuffix(repoPath, ".git"), "/") + ".git"
 		}
-		stageTarball = storage.GitArchiveTarballStager(repoURLFor)
-		branchPusher = &inspector.LocalGitBranchPusher{RepoURLFor: repoURLFor}
+		gitAuth := resolveGitHTTPAuthHeader(
+			cfg.VCSProvider,
+			os.Getenv("CONVERGE_GIT_AUTH_HEADER"),
+			os.Getenv("CONVERGE_GITLAB_TOKEN"),
+			os.Getenv("CONVERGE_GITHUB_TOKEN"),
+		)
+		stageTarball = storage.GitArchiveTarballStagerWithAuth(repoURLFor, gitAuth)
+		branchPusher = &inspector.LocalGitBranchPusher{
+			RepoURLFor:     repoURLFor,
+			HTTPAuthHeader: gitAuth,
+		}
 	}
 
-	if strings.TrimSpace(cfg.StorageDir) != "" {
-		baseURL := ""
-		if strings.TrimSpace(cfg.StorageAddr) != "" {
+	if strings.TrimSpace(cfg.S3Endpoint) != "" {
+		s3Store, err := storage.NewS3Store(storage.S3Config{
+			Endpoint:        cfg.S3Endpoint,
+			Bucket:          cfg.S3Bucket,
+			Region:          cfg.S3Region,
+			Prefix:          cfg.S3Prefix,
+			AccessKeyID:     os.Getenv("CONVERGE_S3_ACCESS_KEY_ID"),
+			SecretAccessKey: os.Getenv("CONVERGE_S3_SECRET_ACCESS_KEY"),
+			StageTarball:    stageTarball,
+		})
+		if err != nil {
+			return fmt.Errorf("init s3 artifact storage: %w", err)
+		}
+		acts.Store = s3Store
+		janitorSweeper.DraftsFn = s3Store.SweepExpiredObjects
+		acts.Inspector = &inspector.PatchInspector{
+			Fetcher:             s3Store,
+			Pusher:              branchPusher,
+			DiffRules:           inspector.DefaultDiffContentRules(),
+			BlockOnDiffRuleHits: true,
+		}
+	} else if strings.TrimSpace(cfg.StorageDir) != "" {
+		baseURL := strings.TrimRight(strings.TrimSpace(cfg.StoragePublicURL), "/")
+		if baseURL == "" && strings.TrimSpace(cfg.StorageAddr) != "" {
 			baseURL = "http://" + cfg.StorageAddr
 		}
 		store, err := storage.NewSignedLocalStore(storage.Config{
@@ -334,6 +451,26 @@ func run(ctx context.Context, args []string) error {
 		startHTTP("metrics", cfg.MetricsAddr, metricsMux)
 	}
 
+	if cfg.JanitorInterval > 0 {
+		schedCtx, cancelSched := context.WithTimeout(ctx, 15*time.Second)
+		err := convergeclient.EnsureJanitorSchedule(schedCtx, c.ScheduleClient(), convergeclient.JanitorScheduleConfig{
+			ScheduleID: cfg.JanitorScheduleID,
+			Interval:   cfg.JanitorInterval,
+			TaskQueue:  cfg.TaskQueue,
+			Input: workflows.JanitorInput{
+				MaxAge:                 cfg.JanitorMaxAge,
+				EnableOrphanDrafts:     true,
+				EnableOrphanSandboxes:  true,
+				EnableAbandonedChanges: true,
+				EnableResolvedDigests:  true,
+			},
+		})
+		cancelSched()
+		if err != nil {
+			return fmt.Errorf("ensure janitor schedule: %w", err)
+		}
+	}
+
 	w := sdkworker.New(c, cfg.TaskQueue, sdkworker.Options{})
 	worker.Register(w, acts)
 	if err := w.Start(); err != nil {
@@ -348,6 +485,23 @@ func run(ctx context.Context, args []string) error {
 		_ = srv.Shutdown(shutdownCtx)
 	}
 	return nil
+}
+
+func resolveGitHTTPAuthHeader(vcsProvider, explicitHeader, gitlabToken, githubToken string) string {
+	if trimmed := strings.TrimSpace(explicitHeader); trimmed != "" {
+		return trimmed
+	}
+	switch strings.ToLower(strings.TrimSpace(vcsProvider)) {
+	case "gitlab":
+		if tok := strings.TrimSpace(gitlabToken); tok != "" {
+			return "Basic " + base64.StdEncoding.EncodeToString([]byte("oauth2:"+tok))
+		}
+	case "github":
+		if tok := strings.TrimSpace(githubToken); tok != "" {
+			return "Basic " + base64.StdEncoding.EncodeToString([]byte("x-access-token:"+tok))
+		}
+	}
+	return ""
 }
 
 func main() {

@@ -20,14 +20,15 @@ Converge is the architectural counterpart to **Diverge**: where Diverge branches
 - `pkg/converge` — Core types (`WorkOrder`, `ProofBundle`, `MergeState`), `EvaluateAutoMerge` safety fence, protected-path & diff-content guards, DAG topological planner, and TLA+ trace validator (`ValidateControlPlaneTrace`).
 - `pkg/workflows` — Deterministic Temporal workflows (`RepoWriteLeaseWorkflow`, `RepoTaskWorkflow`, `FleetRolloutWorkflow`, `FactoryRunWorkflow`, `JanitorWorkflow`) and signal/query contracts.
 - `pkg/activities` — Stateless Temporal activity wrappers and janitor sweep interfaces.
-- `pkg/vcs` — GitLab & GitHub REST `VCSProvider` adapters plus shared token-bucket rate limiter and transient retry backoff (`RateLimitedVCSProvider`).
-- `pkg/sandbox` — Zero-credential local (`CommandSandboxExecutor`) and remote (`RemoteSandboxExecutor`) sandbox runners with secret-scrubbed environments and traversal-safe `.tar.gz` unpacking.
+- `pkg/vcs` — GitLab & GitHub REST `VCSProvider`, `ChangeStatusPoller`, and `DigestReporter` adapters behind `RateLimitedVCSProvider`.
+- `pkg/sandbox` — Zero-credential local (`CommandSandboxExecutor`), remote (`RemoteSandboxExecutor`), and Kubernetes `divergedev.com/v1alpha1` (`DivergeAgentTaskExecutor`) sandbox runners with secret-scrubbed environments and traversal-safe `.tar.gz` unpacking.
 - `pkg/inspector` — Out-of-band patch fetcher, unified-diff path/suppression inspector (`PatchInspector`), and isolated `LocalGitBranchPusher`.
+- `pkg/judge` — Independent judge evaluators (`RuleBasedEvaluator`, fail-closed `HTTPModelEvaluator` with diff truncation clamping) and HMAC-signed `/webhooks/converge` verdict emitter.
 - `pkg/janitor` — Periodic cleanup implementation (`CompositeSweeper`) backing `JanitorWorkflow`.
 - `pkg/egress` — Fail-closed `NonceBudgetStore` (`BudgetManager`) and HTTP nonce-swapping LLM reverse proxy (`Proxy`).
-- `pkg/storage` — Local filesystem artifact store (`SignedLocalStore`) enforcing method- and expiry-bound HMAC URLs.
+- `pkg/storage` — Local filesystem (`SignedLocalStore`) and S3/GCS-interop SigV4 presigned (`S3Store`) artifact stores enforcing method- and expiry-bound URLs.
 - `pkg/policy` — Fail-closed JSON `PolicyLoader` and `FileControlFlagsProvider`.
-- `pkg/webhook` — Signature-verified GitHub, GitLab, and internal webhook router dispatching Temporal signals plus `/healthz`.
+- `pkg/webhook` — Signature-verified GitHub, GitLab, and internal webhook router dispatching Temporal signals with multi-replica `TemporalWorkflowResolver` lookup plus `/healthz`.
 - `pkg/audit` — Hash-chained zero-snippet NDJSON provenance archiver (`NDJSONArchiver`) and offline `VerifyChain` verifier.
 - `pkg/driver` — Builder CLI drivers (`AgyDriver`, `OpenCodeDriver`, `ClaudeDriver`) and stream-json token/cache telemetry parser.
 - `pkg/worker` — Temporal `worker.Registry` wiring helper.
@@ -45,9 +46,11 @@ go run ./cmd/converge-cli validate-trace <trace.ndjson>
 go run ./cmd/converge-cli check-guard <patch.diff> [--extra-protected=a,b]
 go run ./cmd/converge-cli check-dag <plan.json>
 go run ./cmd/converge-cli verify-audit <audit.ndjson>
+go run ./cmd/converge-cli judge --diff <patch.diff> --head-sha <sha> [--webhook-url <url> --workflow-id <id>]
 go run ./cmd/converge-cli submit --input <workorder.json> [--kind task|fleet|factory|janitor]
 go run ./cmd/converge-cli status --workflow-id <id> [--kind task|rollout]
 go run ./cmd/converge-cli abort --workflow-id <id> [--reason ...] [--actor ...]
+go run ./cmd/converge-cli schedule-janitor [--schedule-id converge-janitor] [--interval 6h]
 
 # Temporal worker & sidecar listeners
 go run ./cmd/converge-worker \
@@ -62,8 +65,9 @@ go run ./cmd/converge-worker \
 
 ## Deployment Packaging & Security
 
-- `Dockerfile` — Static `CGO_ENABLED=0` distroless non-root image containing `converge-worker` and `converge-cli`.
-- `deploy/kubernetes/` — Hardened non-root `Deployment`, `ClusterIP` `Service`, fail-closed policy/flags `ConfigMap`, and zero-credential sandbox egress `NetworkPolicy` (`storage` + `egress` ports only).
+- `Dockerfile` — Minimal non-root `alpine:3.21` image (`git` + `ca-certificates`) with static `CGO_ENABLED=0` `converge-worker` and `converge-cli` binaries.
+- `deploy/kubernetes/` — Kustomize bundle (`namespace.yaml`, `kustomization.yaml`) with hardened non-root `Deployment`, `ClusterIP` `Service`, fail-closed policy/flags `ConfigMap`, least-privilege `rbac.yaml` (`ServiceAccount` + `AgentTask` `Role`/`RoleBinding`), zero-credential sandbox egress `NetworkPolicy`, and `overlays/s3/` for S3/GCS artifact storage.
+- `docs/deployment.md` — Production Kubernetes deployment, secret wiring, webhook/judge setup, and operational runbook.
 - `deploy/local/docker-compose.yml` — Local Temporal + UI + `converge-worker` stack using `examples/`.
 - `SECURITY.md` — Five-role threat model, sandbox isolation boundaries, and vulnerability disclosure guidelines.
 

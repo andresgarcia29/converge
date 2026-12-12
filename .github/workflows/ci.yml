@@ -16,6 +16,10 @@ jobs:
           go-version-file: go.mod
           cache: true
       - uses: bufbuild/buf-setup-action@v1
+      - name: Run golangci-lint
+        uses: golangci/golangci-lint-action@v7
+        with:
+          version: latest
       - name: Go vet, build, and race tests
         run: |
           go vet ./...

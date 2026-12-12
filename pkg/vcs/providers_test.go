@@ -175,6 +175,31 @@ func TestGitHubProvider_FullLifecycleAndRetry(t *testing.T) {
 		case r.Method == http.MethodGet && r.URL.Path == "/repos/org/svc/pulls/88":
 			_ = json.NewEncoder(w).Encode(map[string]interface{}{
 				"head": map[string]string{"sha": "pr-head-9"},
+				"user": map[string]string{"login": "converge-bot"},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/org/svc/pulls/88/reviews":
+			_ = json.NewEncoder(w).Encode([]map[string]interface{}{
+				{
+					"user":      map[string]string{"login": "reviewer-bot"},
+					"state":     "APPROVED",
+					"commit_id": "pr-head-9",
+				},
+			})
+		case r.Method == http.MethodPatch && r.URL.Path == "/repos/org/svc/pulls/88":
+			var body map[string]string
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body["state"] != "closed" {
+				http.Error(w, "expected closed state", http.StatusBadRequest)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodDelete && r.URL.Path == "/repos/org/svc/git/refs/heads/feat/x":
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodGet && r.URL.Path == "/search/issues":
+			_ = json.NewEncoder(w).Encode(map[string]int{"total_count": 3})
+		case r.Method == http.MethodPost && r.URL.Path == "/repos/org/ops/issues":
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"html_url": "https://github.com/org/ops/issues/7",
 			})
 		case r.Method == http.MethodGet && r.URL.Path == "/repos/org/svc/commits/pr-head-9/check-suites":
 			_ = json.NewEncoder(w).Encode(map[string]interface{}{
@@ -197,8 +222,9 @@ func TestGitHubProvider_FullLifecycleAndRetry(t *testing.T) {
 	defer srv.Close()
 
 	gh, err := NewGitHubProvider(GitHubConfig{
-		BaseURL: srv.URL,
-		Token:   "gh-tok",
+		BaseURL:    srv.URL,
+		Token:      "gh-tok",
+		DigestRepo: "org/ops",
 	})
 	if err != nil {
 		t.Fatalf("NewGitHubProvider failed: %v", err)
@@ -231,5 +257,30 @@ func TestGitHubProvider_FullLifecycleAndRetry(t *testing.T) {
 	}
 	if err := rl.AtomicMerge(ctx, "org/svc", "88", "pr-head-9"); err != nil {
 		t.Fatalf("AtomicMerge failed: %v", err)
+	}
+
+	pollRes, err := gh.PollChangeStatus(ctx, "org/svc", "88")
+	if err != nil {
+		t.Fatalf("PollChangeStatus failed: %v", err)
+	}
+	if !pollRes.CIFinished || !pollRes.CIGreen || !pollRes.HasReviewDecision || pollRes.Review.ApproverActor != "reviewer-bot" {
+		t.Fatalf("unexpected PollChangeStatus result: %+v", pollRes)
+	}
+	if err := gh.CloseChange(ctx, "org/svc", "88", "feat/x", "cleanup"); err != nil {
+		t.Fatalf("CloseChange failed: %v", err)
+	}
+	openCount, err := gh.CountOpenHumanReviews(ctx, "org")
+	if err != nil || openCount != 3 {
+		t.Fatalf("expected 3 open reviews, got count=%d err=%v", openCount, err)
+	}
+	digestURL, err := gh.PublishWaveDigest(ctx, activities.DigestRequest{
+		WaveID: "w-1",
+		Team:   "org",
+		Failures: []activities.WaveFailureItem{
+			{RepoPath: "org/svc", RunID: "r-1", Reason: "lint"},
+		},
+	})
+	if err != nil || digestURL != "https://github.com/org/ops/issues/7" {
+		t.Fatalf("PublishWaveDigest got %q err=%v", digestURL, err)
 	}
 }

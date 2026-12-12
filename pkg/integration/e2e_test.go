@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -565,6 +566,366 @@ func TestIntegration_AutoStagedTarballAndWebhookRouterE2E(t *testing.T) {
 		t.Fatalf("ValidateControlPlaneTrace failed: %v", err)
 	}
 	auditCount, err := audit.VerifyChain(&h.auditBuf)
+	if err != nil || auditCount != 1 {
+		t.Fatalf("expected 1 verified audit record, got count=%d err=%v", auditCount, err)
+	}
+}
+
+func TestIntegration_DivergeAgentTaskAndS3StoreE2E(t *testing.T) {
+	tmp := t.TempDir()
+	bareDir := filepath.Join(tmp, "origin.git")
+	seedDir := filepath.Join(tmp, "seed")
+	mustGit(t, tmp, "init", "--bare", bareDir)
+	mustGit(t, tmp, "clone", bareDir, seedDir)
+	for name, body := range map[string]string{
+		"hello.txt":      "before\n",
+		".gitlab-ci.yml": "stages:\n  - test\n",
+	} {
+		if err := os.WriteFile(filepath.Join(seedDir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustGit(t, seedDir, "add", ".")
+	mustGit(t, seedDir, "commit", "-m", "initial commit")
+	mainSHA := mustGit(t, seedDir, "rev-parse", "HEAD")
+	mustGit(t, seedDir, "push", "origin", "HEAD:refs/heads/main")
+
+	var (
+		s3Mu      sync.Mutex
+		s3Objects = make(map[string][]byte)
+	)
+	s3Srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("X-Amz-Signature") == "" {
+			http.Error(w, "missing signature", http.StatusForbidden)
+			return
+		}
+		switch r.Method {
+		case http.MethodHead:
+			s3Mu.Lock()
+			_, ok := s3Objects[r.URL.Path]
+			s3Mu.Unlock()
+			if !ok {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+		case http.MethodPut:
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			s3Mu.Lock()
+			s3Objects[r.URL.Path] = body
+			s3Mu.Unlock()
+			w.WriteHeader(http.StatusOK)
+		case http.MethodGet:
+			s3Mu.Lock()
+			data, ok := s3Objects[r.URL.Path]
+			s3Mu.Unlock()
+			if !ok {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			_, _ = w.Write(data)
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	}))
+	defer s3Srv.Close()
+
+	repoURLFor := func(string) string { return bareDir }
+	s3Store, err := storage.NewS3Store(storage.S3Config{
+		Endpoint:        s3Srv.URL,
+		Bucket:          "converge-artifacts",
+		Region:          "us-east-1",
+		Prefix:          "e2e",
+		AccessKeyID:     "test-access-key",
+		SecretAccessKey: "test-secret-key",
+		StageTarball:    storage.GitArchiveTarballStager(repoURLFor),
+	})
+	if err != nil {
+		t.Fatalf("NewS3Store: %v", err)
+	}
+
+	var (
+		k8sMu sync.Mutex
+		tasks = make(map[string]string)
+	)
+	const tasksPrefix = "/apis/divergedev.com/v1alpha1/namespaces/factory-sandboxes/agenttasks"
+	k8sSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer test-k8s-token" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == tasksPrefix:
+			var cr struct {
+				Metadata struct {
+					Name string `json:"name"`
+				} `json:"metadata"`
+				Spec struct {
+					Repository struct {
+						PushMode       string `json:"pushMode"`
+						TarballURL     string `json:"tarballURL"`
+						UploadPatchURL string `json:"uploadPatchURL"`
+						UploadMetaURL  string `json:"uploadMetaURL"`
+					} `json:"repository"`
+					Sandbox struct {
+						EphemeralWorkspace bool `json:"ephemeralWorkspace"`
+					} `json:"sandbox"`
+				} `json:"spec"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&cr); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			if cr.Spec.Repository.PushMode != "none" || !cr.Spec.Sandbox.EphemeralWorkspace {
+				http.Error(w, "expected pushMode=none and ephemeralWorkspace=true", http.StatusBadRequest)
+				return
+			}
+			tarResp, err := http.Get(cr.Spec.Repository.TarballURL)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadGateway)
+				return
+			}
+			tarBytes, _ := io.ReadAll(tarResp.Body)
+			_ = tarResp.Body.Close()
+			if tarResp.StatusCode != http.StatusOK || len(tarBytes) == 0 {
+				http.Error(w, "tarball download failed", http.StatusBadGateway)
+				return
+			}
+
+			patchDiff := "diff --git a/hello.txt b/hello.txt\n--- a/hello.txt\n+++ b/hello.txt\n@@ -1 +1 @@\n-before\n+after-diverge-s3\n"
+			putPatch, _ := http.NewRequest(http.MethodPut, cr.Spec.Repository.UploadPatchURL, strings.NewReader(patchDiff))
+			patchResp, err := http.DefaultClient.Do(putPatch)
+			if err != nil || patchResp.StatusCode != http.StatusOK {
+				http.Error(w, "patch upload failed", http.StatusBadGateway)
+				return
+			}
+			_ = patchResp.Body.Close()
+
+			putMeta, _ := http.NewRequest(http.MethodPut, cr.Spec.Repository.UploadMetaURL, strings.NewReader(`{"exitCode":0}`))
+			metaResp, err := http.DefaultClient.Do(putMeta)
+			if err != nil || metaResp.StatusCode != http.StatusOK {
+				http.Error(w, "meta upload failed", http.StatusBadGateway)
+				return
+			}
+			_ = metaResp.Body.Close()
+
+			k8sMu.Lock()
+			tasks[cr.Metadata.Name] = "Completed"
+			k8sMu.Unlock()
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"metadata": map[string]string{"name": cr.Metadata.Name},
+			})
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, tasksPrefix+"/"):
+			name := strings.TrimPrefix(r.URL.Path, tasksPrefix+"/")
+			k8sMu.Lock()
+			phase := tasks[name]
+			k8sMu.Unlock()
+			if phase == "" {
+				http.NotFound(w, r)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"metadata": map[string]string{"name": name},
+				"status":   map[string]string{"phase": phase},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer k8sSrv.Close()
+
+	divergeExec, err := sandbox.NewDivergeAgentTaskExecutor(sandbox.DivergeAgentTaskConfig{
+		APIServerURL: k8sSrv.URL,
+		Namespace:    "factory-sandboxes",
+		BearerToken:  "test-k8s-token",
+		PollInterval: 5 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewDivergeAgentTaskExecutor: %v", err)
+	}
+
+	var (
+		vcsMu         sync.Mutex
+		pushedHeadSHA string
+	)
+	gitlabSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v4/projects/team/svc/repository/branches/main":
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"commit": map[string]string{"id": mainSHA},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v4/projects/team/svc/merge_requests":
+			var body map[string]string
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			headSHA := mustGit(t, bareDir, "rev-parse", "refs/heads/"+body["source_branch"])
+			vcsMu.Lock()
+			pushedHeadSHA = headSHA
+			vcsMu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"iid": 101})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v4/projects/team/svc/merge_requests/101":
+			vcsMu.Lock()
+			headSHA := pushedHeadSHA
+			vcsMu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"iid":   101,
+				"title": "Draft: update via diverge and s3",
+				"sha":   headSHA,
+				"author": map[string]string{
+					"username": "converge-bot",
+				},
+				"head_pipeline": map[string]string{
+					"status": "success",
+					"sha":    headSHA,
+				},
+			})
+		case r.Method == http.MethodPut && r.URL.Path == "/api/v4/projects/team/svc/merge_requests/101":
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodPut && r.URL.Path == "/api/v4/projects/team/svc/merge_requests/101/merge":
+			var body map[string]string
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			vcsMu.Lock()
+			wantSHA := pushedHeadSHA
+			vcsMu.Unlock()
+			if body["sha"] != wantSHA {
+				http.Error(w, "sha mismatch", http.StatusConflict)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer gitlabSrv.Close()
+
+	gl, err := vcs.NewGitLabProvider(vcs.GitLabConfig{
+		BaseURL: gitlabSrv.URL,
+		Token:   "integration-gl-token",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	polStore, err := policy.LoadFromReader(strings.NewReader(`{
+		"highAssurancePatterns": [],
+		"teams": {"team": ["team/svc"]},
+		"repos": {
+			"team/svc": {
+				"RepoPath": "team/svc",
+				"AllowAutoMerge": true,
+				"AllowLLMAutoMerge": false,
+				"MinConfidence": 4
+			}
+		}
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var auditBuf, traceBuf bytes.Buffer
+	budgetStore := egress.NewNonceBudgetStore()
+	acts := &activities.Activities{
+		VCS:     gl,
+		Sandbox: divergeExec,
+		Policy:  polStore,
+		Store:   s3Store,
+		Budget:  budgetStore,
+		Control: policy.FileControlFlagsProvider{},
+		Inspector: &inspector.PatchInspector{
+			Fetcher:             s3Store,
+			Pusher:              &inspector.LocalGitBranchPusher{RepoURLFor: repoURLFor},
+			DiffRules:           inspector.DefaultDiffContentRules(),
+			BlockOnDiffRuleHits: true,
+		},
+		Poller:    gl,
+		Auditor:   audit.NewNDJSONArchiver(&auditBuf),
+		TraceSink: converge.NewNDJSONTraceSink(&traceBuf),
+	}
+
+	var ts testsuite.WorkflowTestSuite
+	env := ts.NewTestWorkflowEnvironment()
+	env.RegisterActivity(acts)
+
+	var epoch atomic.Uint64
+	env.OnSignalExternalWorkflow(
+		mock.Anything, mock.Anything, mock.Anything, workflows.SignalAcquireLease, mock.Anything,
+	).Return(func(namespace, wfID, runIDArg, signalName string, arg interface{}) error {
+		sig := arg.(workflows.LeaseAcquireSignal)
+		env.SignalWorkflow(workflows.SignalLeaseGranted, workflows.LeaseGrant{
+			RepoPath: "team/svc",
+			Epoch:    epoch.Add(1),
+			Purpose:  sig.Purpose,
+		})
+		return nil
+	})
+	env.OnSignalExternalWorkflow(
+		mock.Anything, mock.Anything, mock.Anything, workflows.SignalReleaseLease, mock.Anything,
+	).Return(nil)
+
+	env.RegisterDelayedCallback(func() {
+		vcsMu.Lock()
+		headSHA := pushedHeadSHA
+		vcsMu.Unlock()
+		if headSHA == "" {
+			t.Fatal("expected pushedHeadSHA before CI/review callback")
+		}
+		env.SignalWorkflow(workflows.SignalCIResult, workflows.CIResultSignal{
+			HeadSHA:   headSHA,
+			SourceSHA: headSHA,
+			Passed:    true,
+		})
+		env.SignalWorkflow(workflows.SignalReviewVerdict, workflows.ReviewVerdictSignal{
+			Decision: converge.ReviewDecision{
+				Verdict:         converge.VerdictApproved,
+				ApprovedSHA:     headSHA,
+				AuthorActor:     "converge-bot",
+				ApproverActor:   "independent-judge",
+				MergeConfidence: 5,
+			},
+		})
+	}, 2*time.Second)
+
+	env.ExecuteWorkflow(workflows.RepoTaskWorkflow, workflows.RepoTaskInput{
+		Order: converge.WorkOrder{
+			RunID:          "e2e-diverge-s3-1",
+			Tier:           converge.AutonomyTier0Automated,
+			Priority:       converge.PriorityP1Fleet,
+			Team:           "team",
+			Driver:         "codemod",
+			IntentSummary:  "update via diverge agenttask and s3",
+			BudgetCentsUSD: 100,
+			AllowAutoMerge: true,
+		},
+		RepoPath:         "team/svc",
+		EffectiveTier:    converge.AutonomyTier0Automated,
+		CodemodOnly:      true,
+		LeaseWaitTimeout: 10 * time.Second,
+		PollInterval:     30 * time.Second,
+		VerifyTimeout:    2 * time.Minute,
+	})
+	if !env.IsWorkflowCompleted() || env.GetWorkflowError() != nil {
+		t.Fatalf("workflow completed=%v err=%v", env.IsWorkflowCompleted(), env.GetWorkflowError())
+	}
+
+	var res workflows.RepoTaskResult
+	if err := env.GetWorkflowResult(&res); err != nil {
+		t.Fatal(err)
+	}
+	if res.Outcome != "MERGED" || res.MergedBy != "bot" {
+		t.Fatalf("unexpected outcome: %+v", res)
+	}
+
+	events, err := converge.ParseNDJSONTrace(&traceBuf)
+	if err != nil {
+		t.Fatalf("ParseNDJSONTrace failed: %v", err)
+	}
+	if err := converge.ValidateControlPlaneTrace(events); err != nil {
+		t.Fatalf("ValidateControlPlaneTrace failed: %v", err)
+	}
+	auditCount, err := audit.VerifyChain(&auditBuf)
 	if err != nil || auditCount != 1 {
 		t.Fatalf("expected 1 verified audit record, got count=%d err=%v", auditCount, err)
 	}

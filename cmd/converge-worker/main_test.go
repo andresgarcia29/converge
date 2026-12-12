@@ -14,6 +14,9 @@ func TestWorkerConfig_ParseFlagsAndValidate(t *testing.T) {
 		"--task-queue", "converge-prod",
 		"--webhook-addr", ":8080",
 		"--metrics-addr", ":9090",
+		"--diverge-api-server", "https://k8s.internal:6443",
+		"--diverge-pool-ref", "go-warm-pool",
+		"--diverge-runtime-class", "gvisor",
 		"--validate-only",
 	})
 	if err != nil {
@@ -22,7 +25,7 @@ func TestWorkerConfig_ParseFlagsAndValidate(t *testing.T) {
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("Validate failed: %v", err)
 	}
-	if cfg.TemporalAddress != "temporal.internal:7233" || cfg.TemporalNamespace != "factory" || cfg.TaskQueue != "converge-prod" || cfg.MetricsAddr != ":9090" || !cfg.ValidateOnly {
+	if cfg.TemporalAddress != "temporal.internal:7233" || cfg.TemporalNamespace != "factory" || cfg.TaskQueue != "converge-prod" || cfg.MetricsAddr != ":9090" || cfg.DivergePoolRef != "go-warm-pool" || cfg.DivergeRuntime != "gvisor" || !cfg.ValidateOnly {
 		t.Fatalf("unexpected parsed config: %+v", cfg)
 	}
 
@@ -97,6 +100,120 @@ func TestWorkerConfig_ParseFlagsAndValidate(t *testing.T) {
 		GitBaseURL:        "not-a-url",
 	}).Validate(); err == nil {
 		t.Fatal("expected error for invalid git-base-url")
+	}
+	if err := (WorkerConfig{
+		TemporalAddress:   "localhost:7233",
+		TemporalNamespace: "default",
+		TaskQueue:         "q",
+		DivergeAPIServer:  "not-a-url",
+	}).Validate(); err == nil {
+		t.Fatal("expected error for invalid diverge-api-server")
+	}
+	if err := (WorkerConfig{
+		TemporalAddress:   "localhost:7233",
+		TemporalNamespace: "default",
+		TaskQueue:         "q",
+		S3Endpoint:        "not-a-url",
+		S3Bucket:          "artifacts",
+	}).Validate(); err == nil {
+		t.Fatal("expected error for invalid s3-endpoint")
+	}
+	if err := (WorkerConfig{
+		TemporalAddress:   "localhost:7233",
+		TemporalNamespace: "default",
+		TaskQueue:         "q",
+		S3Endpoint:        "https://storage.googleapis.com",
+	}).Validate(); err == nil {
+		t.Fatal("expected error when s3-bucket is missing")
+	}
+	s3Cfg, s3Err := ParseFlags([]string{
+		"--s3-endpoint", "https://storage.googleapis.com",
+		"--s3-bucket", "factory-artifacts",
+		"--s3-region", "us-central1",
+		"--s3-prefix", "ci",
+	})
+	if s3Err != nil {
+		t.Fatalf("ParseFlags s3: %v", s3Err)
+	}
+	if err := s3Cfg.Validate(); err != nil {
+		t.Fatalf("Validate s3: %v", err)
+	}
+	if s3Cfg.S3Bucket != "factory-artifacts" || s3Cfg.S3Region != "us-central1" || s3Cfg.S3Prefix != "ci" {
+		t.Fatalf("unexpected s3 config parsed: %+v", s3Cfg)
+	}
+	if err := (WorkerConfig{
+		TemporalAddress:   "localhost:7233",
+		TemporalNamespace: "default",
+		TaskQueue:         "q",
+		StoragePublicURL:  "not-a-url",
+	}).Validate(); err == nil {
+		t.Fatal("expected error for invalid storage-public-url")
+	}
+	if err := (WorkerConfig{
+		TemporalAddress:   "localhost:7233",
+		TemporalNamespace: "default",
+		TaskQueue:         "q",
+		EgressPublicURL:   "not-a-url",
+	}).Validate(); err == nil {
+		t.Fatal("expected error for invalid egress-public-url")
+	}
+	pubCfg, pubErr := ParseFlags([]string{
+		"--storage-public-url", "http://converge-worker.converge.svc.cluster.local:8090",
+		"--egress-public-url", "http://converge-worker.converge.svc.cluster.local:8091",
+	})
+	if pubErr != nil {
+		t.Fatalf("ParseFlags public urls: %v", pubErr)
+	}
+	if err := pubCfg.Validate(); err != nil {
+		t.Fatalf("Validate public urls: %v", err)
+	}
+	if pubCfg.StoragePublicURL != "http://converge-worker.converge.svc.cluster.local:8090" || pubCfg.EgressPublicURL != "http://converge-worker.converge.svc.cluster.local:8091" {
+		t.Fatalf("unexpected public URL config parsed: %+v", pubCfg)
+	}
+	if err := (WorkerConfig{
+		TemporalAddress:   "localhost:7233",
+		TemporalNamespace: "default",
+		TaskQueue:         "q",
+		JanitorInterval:   -1,
+	}).Validate(); err == nil {
+		t.Fatal("expected error for negative janitor-interval")
+	}
+	if err := (WorkerConfig{
+		TemporalAddress:   "localhost:7233",
+		TemporalNamespace: "default",
+		TaskQueue:         "q",
+		JanitorInterval:   6 * 1e9 * 3600,
+	}).Validate(); err == nil {
+		t.Fatal("expected error when janitor-max-age is non-positive with janitor-interval set")
+	}
+	janCfg, janErr := ParseFlags([]string{
+		"--janitor-interval", "6h",
+		"--janitor-max-age", "48h",
+		"--janitor-schedule-id", "custom-janitor",
+	})
+	if janErr != nil {
+		t.Fatalf("ParseFlags janitor: %v", janErr)
+	}
+	if err := janCfg.Validate(); err != nil {
+		t.Fatalf("Validate janitor: %v", err)
+	}
+	if janCfg.JanitorScheduleID != "custom-janitor" || janCfg.JanitorMaxAge.Hours() != 48 || janCfg.JanitorInterval.Hours() != 6 {
+		t.Fatalf("unexpected janitor config parsed: %+v", janCfg)
+	}
+}
+
+func TestResolveGitHTTPAuthHeader(t *testing.T) {
+	if got := resolveGitHTTPAuthHeader("gitlab", "Bearer custom", "gl-tok", "gh-tok"); got != "Bearer custom" {
+		t.Fatalf("expected explicit override, got %q", got)
+	}
+	if got := resolveGitHTTPAuthHeader("gitlab", "", "test-gl-tok", ""); got == "" || got[:6] != "Basic " {
+		t.Fatalf("expected Basic auth header for gitlab, got %q", got)
+	}
+	if got := resolveGitHTTPAuthHeader("github", "", "", "test-gh-tok"); got == "" || got[:6] != "Basic " {
+		t.Fatalf("expected Basic auth header for github, got %q", got)
+	}
+	if got := resolveGitHTTPAuthHeader("github", "", "test-gl-tok", ""); got != "" {
+		t.Fatalf("expected empty header when provider token missing, got %q", got)
 	}
 }
 

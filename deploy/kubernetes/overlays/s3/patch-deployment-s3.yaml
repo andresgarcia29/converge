@@ -1,0 +1,29 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: converge-worker
+  namespace: converge
+spec:
+  template:
+    spec:
+      containers:
+        - name: converge-worker
+          args:
+            - --temporal-address=temporal-frontend.temporal.svc.cluster.local:7233
+            - --temporal-namespace=default
+            - --task-queue=converge-control-plane
+            - --policy-file=/etc/converge/policy.json
+            - --control-flags-file=/etc/converge/flags.json
+            - --webhook-addr=:8080
+            - --s3-endpoint=https://storage.googleapis.com
+            - --s3-bucket=converge-artifacts
+            - --s3-region=us-central1
+            - --s3-prefix=prod
+            - --egress-addr=:8091
+            - --egress-public-url=http://converge-worker.converge.svc.cluster.local:8091
+            - --egress-upstream=https://api.example.invalid
+            - --diverge-api-server=https://kubernetes.default.svc
+            - --diverge-namespace=factory-sandboxes
+            - --janitor-interval=6h
+            - --metrics-addr=:9090
+            - --audit-file=/var/lib/converge/audit/audit.ndjson
