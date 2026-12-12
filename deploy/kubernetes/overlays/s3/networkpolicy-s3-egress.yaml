@@ -1,0 +1,25 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: converge-sandbox-s3-egress
+  namespace: factory-sandboxes
+spec:
+  podSelector:
+    matchLabels:
+      converge.divergedev.io/role: sandbox
+  policyTypes:
+    - Egress
+  egress:
+    # Allows HTTPS access to presigned S3 / GCS XML-Interop endpoints for source tarballs
+    # and patch uploads. Restrict ipBlock.cidr to your object store endpoint CIDR in strict clusters.
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+              - 169.254.0.0/16
+      ports:
+        - protocol: TCP
+          port: 443

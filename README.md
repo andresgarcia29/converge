@@ -66,7 +66,8 @@ go run ./cmd/converge-worker \
 ## Deployment Packaging & Security
 
 - `Dockerfile` — Minimal non-root `alpine:3.21` image (`git` + `ca-certificates`) with static `CGO_ENABLED=0` `converge-worker` and `converge-cli` binaries.
-- `deploy/kubernetes/` — Kustomize bundle (`namespace.yaml`, `kustomization.yaml`) with hardened non-root `Deployment`, `ClusterIP` `Service`, fail-closed policy/flags `ConfigMap`, least-privilege `rbac.yaml` (`ServiceAccount` + `AgentTask` `Role`/`RoleBinding`), and zero-credential sandbox egress `NetworkPolicy` (`storage` + `egress` ports only).
+- `deploy/kubernetes/` — Kustomize bundle (`namespace.yaml`, `kustomization.yaml`) with hardened non-root `Deployment`, `ClusterIP` `Service`, fail-closed policy/flags `ConfigMap`, least-privilege `rbac.yaml` (`ServiceAccount` + `AgentTask` `Role`/`RoleBinding`), zero-credential sandbox egress `NetworkPolicy`, and `overlays/s3/` for S3/GCS artifact storage.
+- `docs/deployment.md` — Production Kubernetes deployment, secret wiring, webhook/judge setup, and operational runbook.
 - `deploy/local/docker-compose.yml` — Local Temporal + UI + `converge-worker` stack using `examples/`.
 - `SECURITY.md` — Five-role threat model, sandbox isolation boundaries, and vulnerability disclosure guidelines.
 
