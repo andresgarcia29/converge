@@ -1,11 +1,16 @@
 package storage
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -130,5 +135,91 @@ func TestSignedLocalStore_EndToEndAndSecurityGuards(t *testing.T) {
 	_ = expResp.Body.Close()
 	if expResp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("expected 401 for expired URL, got %d", expResp.StatusCode)
+	}
+}
+
+func TestGitArchiveTarballStager_AutoStageOnMint(t *testing.T) {
+	tmp := t.TempDir()
+	bareDir := filepath.Join(tmp, "repo.git")
+	seedDir := filepath.Join(tmp, "seed")
+	mustGit := func(dir string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(),
+			"GIT_TERMINAL_PROMPT=0",
+			"GIT_AUTHOR_NAME=seed",
+			"GIT_COMMITTER_NAME=seed",
+			"GIT_AUTHOR_EMAIL=seed@example.invalid",
+			"GIT_COMMITTER_EMAIL=seed@example.invalid",
+		)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+
+	mustGit(tmp, "init", "--bare", bareDir)
+	mustGit(tmp, "clone", bareDir, seedDir)
+	if err := os.WriteFile(filepath.Join(seedDir, "README.txt"), []byte("hello archive\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(seedDir, "add", "README.txt")
+	mustGit(seedDir, "commit", "-m", "init")
+	baseSHA := mustGit(seedDir, "rev-parse", "HEAD")
+	mustGit(seedDir, "push", "origin", "HEAD:refs/heads/main")
+
+	store, err := NewSignedLocalStore(Config{
+		RootDir:       filepath.Join(tmp, "store"),
+		SigningSecret: "stager-secret",
+		StageTarball: GitArchiveTarballStager(func(repoPath string) string {
+			return bareDir
+		}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(store)
+	defer srv.Close()
+	store.SetBaseURL(srv.URL)
+
+	dlURL, err := store.MintTarballDownloadURL(t.Context(), "run-stage-1", "team/repo", baseSHA)
+	if err != nil {
+		t.Fatalf("MintTarballDownloadURL failed: %v", err)
+	}
+
+	resp, err := http.Get(dlURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 downloading auto-staged tarball, got %d", resp.StatusCode)
+	}
+
+	gz, err := gzip.NewReader(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = gz.Close() }()
+
+	tr := tar.NewReader(gz)
+	var seenFiles []string
+	for {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.HasPrefix(hdr.Name, ".git") || strings.Contains(hdr.Name, "/.git") {
+			t.Fatalf("tarball must not contain .git metadata, saw %q", hdr.Name)
+		}
+		seenFiles = append(seenFiles, hdr.Name)
+	}
+	if len(seenFiles) == 0 || !strings.Contains(strings.Join(seenFiles, ","), "README.txt") {
+		t.Fatalf("expected README.txt in auto-staged archive, got %v", seenFiles)
 	}
 }

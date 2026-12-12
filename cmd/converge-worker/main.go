@@ -45,6 +45,7 @@ type WorkerConfig struct {
 	EgressUpstream    string
 	VCSProvider       string
 	VCSBaseURL        string
+	GitBaseURL        string
 	SandboxEndpoint   string
 	MetricsAddr       string
 	ValidateOnly      bool
@@ -71,6 +72,7 @@ func ParseFlags(args []string) (WorkerConfig, error) {
 	fs.StringVar(&cfg.EgressUpstream, "egress-upstream", "", "Upstream HTTP(S) base URL for LLM egress proxy")
 	fs.StringVar(&cfg.VCSProvider, "vcs-provider", "", "Optional VCS adapter (gitlab|github)")
 	fs.StringVar(&cfg.VCSBaseURL, "vcs-base-url", "", "VCS API base URL (required for gitlab)")
+	fs.StringVar(&cfg.GitBaseURL, "git-base-url", "", "Optional Git clone/push HTTP(S) base URL (defaults to vcs-base-url)")
 	fs.StringVar(&cfg.SandboxEndpoint, "sandbox-endpoint", "", "Optional remote zero-credential sandbox executor HTTP(S) URL")
 	fs.StringVar(&cfg.MetricsAddr, "metrics-addr", "", "Optional HTTP listen address for Prometheus /metrics and /healthz")
 	fs.BoolVar(&cfg.ValidateOnly, "validate-only", false, "Validate configuration and exit without connecting to Temporal")
@@ -115,6 +117,9 @@ func (c WorkerConfig) Validate() error {
 	if strings.TrimSpace(c.SandboxEndpoint) != "" && !isValidHTTPURL(c.SandboxEndpoint) {
 		return errors.New("sandbox-endpoint must be a valid HTTP(S) URL")
 	}
+	if strings.TrimSpace(c.GitBaseURL) != "" && !isValidHTTPURL(c.GitBaseURL) {
+		return errors.New("git-base-url must be a valid HTTP(S) URL")
+	}
 	return nil
 }
 
@@ -155,6 +160,7 @@ func run(ctx context.Context, args []string) error {
 
 	metricsReg := metrics.NewRegistry()
 	budgetStore := egress.NewNonceBudgetStore()
+	webhookResolver := webhook.NewMemoryWorkflowResolver()
 	acts := &activities.Activities{
 		Budget: budgetStore,
 		Control: policy.FileControlFlagsProvider{
@@ -167,6 +173,7 @@ func run(ctx context.Context, args []string) error {
 		OnAudit: func(rec activities.AuditRecord) {
 			metricsReg.IncRunOutcome(rec.Outcome)
 		},
+		OnDraftOpened: webhookResolver.Bind,
 	}
 	if policyStore != nil {
 		acts.Policy = policyStore
@@ -247,6 +254,23 @@ func run(ctx context.Context, args []string) error {
 		}()
 	}
 
+	gitBase := strings.TrimRight(strings.TrimSpace(cfg.GitBaseURL), "/")
+	if gitBase == "" {
+		gitBase = strings.TrimRight(strings.TrimSpace(cfg.VCSBaseURL), "/")
+	}
+	var (
+		repoURLFor   func(string) string
+		stageTarball storage.TarballStager
+		branchPusher inspector.BranchPusher
+	)
+	if gitBase != "" {
+		repoURLFor = func(repoPath string) string {
+			return gitBase + "/" + strings.TrimPrefix(strings.TrimSuffix(repoPath, ".git"), "/") + ".git"
+		}
+		stageTarball = storage.GitArchiveTarballStager(repoURLFor)
+		branchPusher = &inspector.LocalGitBranchPusher{RepoURLFor: repoURLFor}
+	}
+
 	if strings.TrimSpace(cfg.StorageDir) != "" {
 		baseURL := ""
 		if strings.TrimSpace(cfg.StorageAddr) != "" {
@@ -256,6 +280,7 @@ func run(ctx context.Context, args []string) error {
 			BaseURL:       baseURL,
 			RootDir:       cfg.StorageDir,
 			SigningSecret: os.Getenv("CONVERGE_STORAGE_SECRET"),
+			StageTarball:  stageTarball,
 		})
 		if err != nil {
 			return fmt.Errorf("init artifact storage: %w", err)
@@ -263,6 +288,7 @@ func run(ctx context.Context, args []string) error {
 		acts.Store = store
 		acts.Inspector = &inspector.PatchInspector{
 			Fetcher:             store,
+			Pusher:              branchPusher,
 			DiffRules:           inspector.DefaultDiffContentRules(),
 			BlockOnDiffRuleHits: true,
 		}
@@ -292,6 +318,7 @@ func run(ctx context.Context, args []string) error {
 			GitLabSecret:   os.Getenv("CONVERGE_GITLAB_WEBHOOK_SECRET"),
 			ConvergeSecret: os.Getenv("CONVERGE_WEBHOOK_SECRET"),
 			Signaler:       c,
+			Resolver:       webhookResolver,
 		})
 		startHTTP("webhook", cfg.WebhookAddr, router)
 	}

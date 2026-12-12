@@ -116,8 +116,9 @@ type Activities struct {
 	Digest     DigestReporter
 	Auditor    AuditArchiver
 	TraceSink  converge.TraceSink
-	Janitor    JanitorSweeper
-	OnAudit    func(rec AuditRecord)
+	Janitor       JanitorSweeper
+	OnAudit       func(rec AuditRecord)
+	OnDraftOpened func(repoPath, changeID, workflowID string)
 }
 
 // CheckControlFlags reads the global FACTORY_PAUSED / FACTORY_AUTOMERGE_PAUSED switches.
@@ -281,7 +282,19 @@ func (a *Activities) OpenDraftChange(ctx context.Context, req OpenDraftChangeReq
 	if err != nil {
 		return OpenDraftChangeResult{}, err
 	}
+	if a.OnDraftOpened != nil {
+		a.OnDraftOpened(req.RepoPath, id, safeActivityWorkflowID(ctx))
+	}
 	return OpenDraftChangeResult{ChangeID: id}, nil
+}
+
+func safeActivityWorkflowID(ctx context.Context) (wfID string) {
+	defer func() {
+		if recover() != nil {
+			wfID = ""
+		}
+	}()
+	return activity.GetInfo(ctx).WorkflowExecution.ID
 }
 
 // MarkChangeReadyRequest removes draft state and assigns human reviewers.

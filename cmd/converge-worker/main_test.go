@@ -90,6 +90,14 @@ func TestWorkerConfig_ParseFlagsAndValidate(t *testing.T) {
 	}).Validate(); err == nil {
 		t.Fatal("expected error for invalid sandbox-endpoint")
 	}
+	if err := (WorkerConfig{
+		TemporalAddress:   "localhost:7233",
+		TemporalNamespace: "default",
+		TaskQueue:         "q",
+		GitBaseURL:        "not-a-url",
+	}).Validate(); err == nil {
+		t.Fatal("expected error for invalid git-base-url")
+	}
 }
 
 func TestWorkerRun_ValidateOnly(t *testing.T) {

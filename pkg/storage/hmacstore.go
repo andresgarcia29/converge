@@ -35,6 +35,7 @@ type Config struct {
 	MaxUploadBytes int64
 	Now            func() time.Time
 	HTTPClient     *http.Client
+	StageTarball   TarballStager
 }
 
 // SignedLocalStore implements converge.ObjectStore, inspector.PatchFetcher, and http.Handler
@@ -47,6 +48,7 @@ type SignedLocalStore struct {
 	maxUploadBytes int64
 	now            func() time.Time
 	client         *http.Client
+	stageTarball   TarballStager
 }
 
 // NewSignedLocalStore initializes and validates a SignedLocalStore.
@@ -88,6 +90,7 @@ func NewSignedLocalStore(cfg Config) (*SignedLocalStore, error) {
 		maxUploadBytes: maxBytes,
 		now:            nowFn,
 		client:         hc,
+		stageTarball:   cfg.StageTarball,
 	}, nil
 }
 
@@ -107,6 +110,16 @@ func (s *SignedLocalStore) MintTarballDownloadURL(ctx context.Context, runID, re
 		return "", fmt.Errorf("invalid baseSHA: %w", err)
 	}
 	relPath := fmt.Sprintf("/tarballs/%s/%s.tar.gz", rID, sha)
+	diskPath := filepath.Join(s.rootDir, "tarballs", rID, sha+".tar.gz")
+	if _, err := os.Stat(diskPath); errors.Is(err, os.ErrNotExist) && s.stageTarball != nil {
+		data, err := s.stageTarball(ctx, rID, repoPath, sha)
+		if err != nil {
+			return "", fmt.Errorf("stage tarball: %w", err)
+		}
+		if err := s.PutTarball(rID, repoPath, sha, data); err != nil {
+			return "", fmt.Errorf("persist staged tarball: %w", err)
+		}
+	}
 	return s.signURL(http.MethodGet, relPath)
 }
 

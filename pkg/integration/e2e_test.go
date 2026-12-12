@@ -4,7 +4,12 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -25,6 +30,7 @@ import (
 	"github.com/divergedev/converge/pkg/sandbox"
 	"github.com/divergedev/converge/pkg/storage"
 	"github.com/divergedev/converge/pkg/vcs"
+	"github.com/divergedev/converge/pkg/webhook"
 	"github.com/divergedev/converge/pkg/workflows"
 	"github.com/stretchr/testify/mock"
 	"go.temporal.io/sdk/testsuite"
@@ -92,6 +98,10 @@ type e2eHarness struct {
 }
 
 func setupE2EHarness(t *testing.T, runID string) *e2eHarness {
+	return setupE2EHarnessOpts(t, runID, false, nil)
+}
+
+func setupE2EHarnessOpts(t *testing.T, runID string, autoStage bool, resolver *webhook.MemoryWorkflowResolver) *e2eHarness {
 	t.Helper()
 
 	tmp := t.TempDir()
@@ -113,9 +123,15 @@ func setupE2EHarness(t *testing.T, runID string) *e2eHarness {
 	mainSHA := mustGit(t, seedDir, "rev-parse", "HEAD")
 	mustGit(t, seedDir, "push", "origin", "HEAD:refs/heads/main")
 
+	var stager storage.TarballStager
+	if autoStage {
+		stager = storage.GitArchiveTarballStager(func(repoPath string) string { return bareDir })
+	}
+
 	store, err := storage.NewSignedLocalStore(storage.Config{
 		RootDir:       filepath.Join(tmp, "store"),
 		SigningSecret: "integration-store-secret",
+		StageTarball:  stager,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -123,9 +139,11 @@ func setupE2EHarness(t *testing.T, runID string) *e2eHarness {
 	storageSrv := httptest.NewServer(store)
 	store.SetBaseURL(storageSrv.URL)
 
-	if err := store.PutTarball(runID, "team/svc", mainSHA, makeRepoTarGz(t, seedFiles)); err != nil {
-		storageSrv.Close()
-		t.Fatal(err)
+	if !autoStage {
+		if err := store.PutTarball(runID, "team/svc", mainSHA, makeRepoTarGz(t, seedFiles)); err != nil {
+			storageSrv.Close()
+			t.Fatal(err)
+		}
 	}
 
 	h := &e2eHarness{
@@ -227,6 +245,11 @@ func setupE2EHarness(t *testing.T, runID string) *e2eHarness {
 		t.Fatal(err)
 	}
 
+	var draftCallback func(repoPath, changeID, workflowID string)
+	if resolver != nil {
+		draftCallback = resolver.Bind
+	}
+
 	budgetStore := egress.NewNonceBudgetStore()
 	acts := &activities.Activities{
 		VCS: rateVCS,
@@ -245,9 +268,10 @@ func setupE2EHarness(t *testing.T, runID string) *e2eHarness {
 			DiffRules:           inspector.DefaultDiffContentRules(),
 			BlockOnDiffRuleHits: true,
 		},
-		Poller:    gl,
-		Auditor:   audit.NewNDJSONArchiver(&h.auditBuf),
-		TraceSink: converge.NewNDJSONTraceSink(&h.traceBuf),
+		Poller:        gl,
+		Auditor:       audit.NewNDJSONArchiver(&h.auditBuf),
+		TraceSink:     converge.NewNDJSONTraceSink(&h.traceBuf),
+		OnDraftOpened: draftCallback,
 	}
 
 	var ts testsuite.WorkflowTestSuite
@@ -418,6 +442,119 @@ func TestIntegration_ProtectedPathForcesHumanReview(t *testing.T) {
 	}
 	if !ready || merges != 0 {
 		t.Fatalf("expected MarkChangeReady=true and zero AtomicMerge calls, got ready=%v merges=%d", ready, merges)
+	}
+
+	events, err := converge.ParseNDJSONTrace(&h.traceBuf)
+	if err != nil {
+		t.Fatalf("ParseNDJSONTrace failed: %v", err)
+	}
+	if err := converge.ValidateControlPlaneTrace(events); err != nil {
+		t.Fatalf("ValidateControlPlaneTrace failed: %v", err)
+	}
+	auditCount, err := audit.VerifyChain(&h.auditBuf)
+	if err != nil || auditCount != 1 {
+		t.Fatalf("expected 1 verified audit record, got count=%d err=%v", auditCount, err)
+	}
+}
+
+type envWebhookSignaler struct {
+	env *testsuite.TestWorkflowEnvironment
+}
+
+func (s envWebhookSignaler) SignalWorkflow(ctx context.Context, wfID, runID, signalName string, arg interface{}) error {
+	if wfID == "" {
+		return fmt.Errorf("empty workflowID")
+	}
+	s.env.SignalWorkflow(signalName, arg)
+	return nil
+}
+
+func signWebhookBody(secret string, body []byte) string {
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write(body)
+	return "sha256=" + hex.EncodeToString(mac.Sum(nil))
+}
+
+func TestIntegration_AutoStagedTarballAndWebhookRouterE2E(t *testing.T) {
+	resolver := webhook.NewMemoryWorkflowResolver()
+	h := setupE2EHarnessOpts(t, "e2e-webhook-1", true, resolver)
+	defer h.cleanup()
+
+	const (
+		gitlabSecret   = "gl-webhook-secret"
+		convergeSecret = "cv-webhook-secret"
+	)
+	router := webhook.NewRouter(webhook.RouterConfig{
+		GitLabSecret:   gitlabSecret,
+		ConvergeSecret: convergeSecret,
+		Signaler:       envWebhookSignaler{env: h.env},
+		Resolver:       resolver,
+	})
+
+	h.env.RegisterDelayedCallback(func() {
+		h.mu.Lock()
+		headSHA := h.pushedHeadSHA
+		h.mu.Unlock()
+		if headSHA == "" {
+			t.Fatal("expected pushedHeadSHA before webhook callback")
+		}
+
+		// Deliver CI result via signed GitLab Pipeline webhook resolved by MemoryWorkflowResolver.
+		ciBody, _ := json.Marshal(map[string]interface{}{
+			"object_kind": "pipeline",
+			"project":     map[string]string{"path_with_namespace": "team/svc"},
+			"object_attributes": map[string]string{
+				"status": "success",
+				"sha":    headSHA,
+			},
+			"merge_request": map[string]int64{"iid": 101},
+		})
+		ciReq := httptest.NewRequest(http.MethodPost, "/webhooks/gitlab", bytes.NewReader(ciBody))
+		ciReq.Header.Set("X-Gitlab-Token", gitlabSecret)
+		ciRec := httptest.NewRecorder()
+		router.ServeHTTP(ciRec, ciReq)
+		if ciRec.Code != http.StatusAccepted {
+			t.Fatalf("expected 202 from gitlab pipeline webhook, got %d (%s)", ciRec.Code, ciRec.Body.String())
+		}
+
+		// Resolve bound workflow ID directly and deliver independent judge approval via /webhooks/converge.
+		wfID, err := resolver.ResolveWorkflowID(t.Context(), "team/svc", "101")
+		if err != nil {
+			t.Fatalf("ResolveWorkflowID failed: %v", err)
+		}
+		reviewBody, _ := json.Marshal(map[string]interface{}{
+			"workflowId": wfID,
+			"signalType": workflows.SignalReviewVerdict,
+			"reviewVerdict": workflows.ReviewVerdictSignal{
+				Decision: converge.ReviewDecision{
+					Verdict:         converge.VerdictApproved,
+					ApprovedSHA:     headSHA,
+					AuthorActor:     "converge-bot",
+					ApproverActor:   "independent-judge",
+					MergeConfidence: 5,
+				},
+			},
+		})
+		revReq := httptest.NewRequest(http.MethodPost, "/webhooks/converge", bytes.NewReader(reviewBody))
+		revReq.Header.Set("X-Converge-Signature-256", signWebhookBody(convergeSecret, reviewBody))
+		revRec := httptest.NewRecorder()
+		router.ServeHTTP(revRec, revReq)
+		if revRec.Code != http.StatusAccepted {
+			t.Fatalf("expected 202 from converge webhook, got %d (%s)", revRec.Code, revRec.Body.String())
+		}
+	}, 2*time.Second)
+
+	h.env.ExecuteWorkflow(workflows.RepoTaskWorkflow, h.taskInput(`printf 'via-webhook\n' > hello.txt`))
+	if !h.env.IsWorkflowCompleted() || h.env.GetWorkflowError() != nil {
+		t.Fatalf("workflow completed=%v err=%v", h.env.IsWorkflowCompleted(), h.env.GetWorkflowError())
+	}
+
+	var res workflows.RepoTaskResult
+	if err := h.env.GetWorkflowResult(&res); err != nil {
+		t.Fatal(err)
+	}
+	if res.Outcome != "MERGED" || res.MergedBy != "bot" {
+		t.Fatalf("unexpected outcome: %+v", res)
 	}
 
 	events, err := converge.ParseNDJSONTrace(&h.traceBuf)

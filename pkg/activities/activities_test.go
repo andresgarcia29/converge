@@ -252,6 +252,7 @@ func TestActivities_EndToEndDelegation(t *testing.T) {
 	var traceBuf bytes.Buffer
 
 	var auditOutcomes []string
+	var openedDrafts []string
 	acts := &Activities{
 		VCS:       vcs,
 		Policy:    fakePolicy{},
@@ -266,6 +267,9 @@ func TestActivities_EndToEndDelegation(t *testing.T) {
 		Janitor:   janitor,
 		OnAudit: func(rec AuditRecord) {
 			auditOutcomes = append(auditOutcomes, rec.Outcome)
+		},
+		OnDraftOpened: func(repoPath, changeID, workflowID string) {
+			openedDrafts = append(openedDrafts, repoPath+"#"+changeID)
 		},
 	}
 
@@ -303,6 +307,9 @@ func TestActivities_EndToEndDelegation(t *testing.T) {
 	opened, err := acts.OpenDraftChange(ctx, OpenDraftChangeRequest{RepoPath: "team/app", Branch: "feat/1"})
 	if err != nil || opened.ChangeID != "chg-42" {
 		t.Fatalf("unexpected open result: %+v %v", opened, err)
+	}
+	if len(openedDrafts) != 1 || openedDrafts[0] != "team/app#chg-42" {
+		t.Fatalf("expected OnDraftOpened callback, got %v", openedDrafts)
 	}
 	if err := acts.MarkChangeReady(ctx, MarkChangeReadyRequest{RepoPath: "team/app", ChangeID: "chg-42"}); err != nil {
 		t.Fatal(err)

@@ -131,6 +131,9 @@ func ExtractTarGzSafe(r io.Reader, dstDir string, maxTotalBytes int64) error {
 		if err != nil {
 			return fmt.Errorf("read tar header: %w", err)
 		}
+		if hdr.Typeflag == tar.TypeXGlobalHeader || hdr.Typeflag == tar.TypeXHeader {
+			continue
+		}
 
 		name := strings.ReplaceAll(hdr.Name, `\`, `/`)
 		if strings.HasPrefix(name, "/") {

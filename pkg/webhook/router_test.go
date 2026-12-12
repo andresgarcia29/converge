@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/divergedev/converge/pkg/converge"
@@ -149,4 +150,35 @@ func TestRouter_GitLabAndConvergeAndMaxBody(t *testing.T) {
 	if recBig.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("expected 413 for oversized body, got %d", recBig.Code)
 	}
+}
+
+func TestMemoryWorkflowResolver_BindResolveUnbindAndRace(t *testing.T) {
+	res := NewMemoryWorkflowResolver()
+	ctx := t.Context()
+
+	if _, err := res.ResolveWorkflowID(ctx, "org/app", "12"); err == nil {
+		t.Fatal("expected error for unbound key")
+	}
+
+	res.Bind("org/app", "12", "wf-12")
+	got, err := res.ResolveWorkflowID(ctx, "org/app", "12")
+	if err != nil || got != "wf-12" {
+		t.Fatalf("expected wf-12, got %q err=%v", got, err)
+	}
+
+	res.Unbind("org/app", "12")
+	if _, err := res.ResolveWorkflowID(ctx, "org/app", "12"); err == nil {
+		t.Fatal("expected error after Unbind")
+	}
+
+	var wg sync.WaitGroup
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			res.Bind("org/app", "99", "wf-99")
+			_, _ = res.ResolveWorkflowID(ctx, "org/app", "99")
+		}(i)
+	}
+	wg.Wait()
 }
