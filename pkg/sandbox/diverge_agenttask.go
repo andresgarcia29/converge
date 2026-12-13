@@ -312,6 +312,9 @@ func (e *DivergeAgentTaskExecutor) Execute(ctx context.Context, req converge.San
 
 	statusCode, _, err := e.doK8sJSON(ctx, http.MethodPost, e.collectionURL(), cr, nil)
 	if err != nil && statusCode != http.StatusConflict {
+		if ctx.Err() != nil {
+			e.bestEffortDelete(e.itemURL(name))
+		}
 		return converge.SandboxResult{}, fmt.Errorf("create AgentTask %s: %w", name, err)
 	}
 
@@ -550,9 +553,13 @@ func (e *DivergeAgentTaskExecutor) buildManifest(name string, req converge.Sandb
 	cr.Spec.Repository.UploadPatchURL = req.UploadPatchURL
 	cr.Spec.Repository.UploadMetaURL = req.UploadMetaURL
 
-	usesTemplate := e.poolRef != "" || e.templateRef != ""
+	poolRef := strings.TrimSpace(req.PoolRef)
+	if poolRef == "" {
+		poolRef = e.poolRef
+	}
+	usesTemplate := poolRef != "" || e.templateRef != ""
 	cr.Spec.Sandbox.Provider = e.provider
-	cr.Spec.Sandbox.PoolRef = e.poolRef
+	cr.Spec.Sandbox.PoolRef = poolRef
 	cr.Spec.Sandbox.TemplateRef = e.templateRef
 	if !usesTemplate {
 		cr.Spec.Sandbox.Image = e.image

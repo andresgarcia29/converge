@@ -2,8 +2,11 @@ package client
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/divergedev/converge/pkg/converge"
@@ -96,6 +99,12 @@ func TestClient_WorkflowStartQueryAndAbort(t *testing.T) {
 	if _, err := c.StartJanitor(ctx, "", workflows.JanitorInput{}); err == nil {
 		t.Fatal("expected error for missing janitor runID")
 	}
+	if _, err := c.StartAbortChange(ctx, workflows.AbortChangeInput{ChangeID: "42"}); err == nil {
+		t.Fatal("expected error for missing AbortChangeInput RepoPath")
+	}
+	if _, err := c.StartAbortChange(ctx, workflows.AbortChangeInput{RepoPath: "org/app"}); err == nil {
+		t.Fatal("expected error for missing AbortChangeInput ChangeID")
+	}
 
 	run, err := c.StartRepoTask(ctx, workflows.RepoTaskInput{
 		Order:    converge.WorkOrder{RunID: "r1"},
@@ -120,15 +129,54 @@ func TestClient_WorkflowStartQueryAndAbort(t *testing.T) {
 		t.Fatalf("StartJanitor got run=%v err=%v", janRun, err)
 	}
 
-	if len(ft.execs) != 4 {
-		t.Fatalf("expected 4 workflow executions, got %d", len(ft.execs))
+	abortRun, err := c.StartAbortChange(ctx, workflows.AbortChangeInput{
+		Order:    converge.WorkOrder{RunID: "a1"},
+		RepoPath: "org/app",
+		ChangeID: "42",
+		Branch:   "converge/r1",
+		Reason:   "operator abort",
+		Actor:    "alice",
+	})
+	if err != nil || abortRun.GetID() != "converge-abort-a1" {
+		t.Fatalf("StartAbortChange got run=%v err=%v", abortRun, err)
+	}
+
+	abortFallbackRun, err := c.StartAbortChange(ctx, workflows.AbortChangeInput{
+		RepoPath: "org/app",
+		ChangeID: "99",
+	})
+	sum := sha256.Sum256([]byte("org/app\x0099"))
+	wantFallbackID := AbortChangeWorkflowID(hex.EncodeToString(sum[:8]))
+	if err != nil || abortFallbackRun.GetID() != wantFallbackID {
+		t.Fatalf("StartAbortChange fallback ID got run=%v want=%q err=%v", abortFallbackRun, wantFallbackID, err)
+	}
+
+	// Collision resistance: "org/a-b" + "1" vs "org-a/b" + "1" must produce distinct IDs.
+	rA, err := c.StartAbortChange(ctx, workflows.AbortChangeInput{RepoPath: "/org/a-b/", ChangeID: "1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rB, err := c.StartAbortChange(ctx, workflows.AbortChangeInput{RepoPath: "org-a/b", ChangeID: "1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rA.GetID() == rB.GetID() {
+		t.Fatalf("expected distinct hashed abort IDs, both got %q", rA.GetID())
+	}
+
+	if len(ft.execs) != 8 {
+		t.Fatalf("expected 8 workflow executions, got %d", len(ft.execs))
 	}
 	for _, ex := range ft.execs {
 		if ex.opts.TaskQueue != defaultTaskQueue {
 			t.Fatalf("expected task queue %q, got %q", defaultTaskQueue, ex.opts.TaskQueue)
 		}
-		if ex.opts.WorkflowIDReusePolicy != enums.WORKFLOW_ID_REUSE_POLICY_REJECT_DUPLICATE {
-			t.Fatalf("expected REJECT_DUPLICATE policy, got %v", ex.opts.WorkflowIDReusePolicy)
+		wantPolicy := enums.WORKFLOW_ID_REUSE_POLICY_REJECT_DUPLICATE
+		if strings.HasPrefix(ex.opts.ID, "converge-abort-") {
+			wantPolicy = enums.WORKFLOW_ID_REUSE_POLICY_ALLOW_DUPLICATE_FAILED_ONLY
+		}
+		if ex.opts.WorkflowIDReusePolicy != wantPolicy {
+			t.Fatalf("workflow %q reuse policy = %v, want %v", ex.opts.ID, ex.opts.WorkflowIDReusePolicy, wantPolicy)
 		}
 	}
 
