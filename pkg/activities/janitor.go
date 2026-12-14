@@ -38,6 +38,12 @@ type HealthAuditSweeper interface {
 	AuditHealth(ctx context.Context, req JanitorSweepRequest) (JanitorSweepResult, error)
 }
 
+// PreviewSweeper is an optional extension to JanitorSweeper that cleans up stale
+// ephemeral preview environments.
+type PreviewSweeper interface {
+	SweepStalePreviews(ctx context.Context, req JanitorSweepRequest) (JanitorSweepResult, error)
+}
+
 func (a *Activities) requireJanitor(op string) (JanitorSweeper, error) {
 	if a.Janitor == nil {
 		return nil, temporal.NewNonRetryableApplicationError(
@@ -93,6 +99,18 @@ func (a *Activities) SweepHealthAudit(ctx context.Context, req JanitorSweepReque
 	}
 	if hs, ok := j.(HealthAuditSweeper); ok {
 		return hs.AuditHealth(ctx, req)
+	}
+	return JanitorSweepResult{}, nil
+}
+
+// SweepStalePreviews cleans up expired ephemeral preview environments when supported by Janitor.
+func (a *Activities) SweepStalePreviews(ctx context.Context, req JanitorSweepRequest) (JanitorSweepResult, error) {
+	j, err := a.requireJanitor("SweepStalePreviews")
+	if err != nil {
+		return JanitorSweepResult{}, err
+	}
+	if ps, ok := j.(PreviewSweeper); ok {
+		return ps.SweepStalePreviews(ctx, req)
 	}
 	return JanitorSweepResult{}, nil
 }

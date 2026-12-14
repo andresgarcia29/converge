@@ -89,6 +89,8 @@ func TestCompositeSweeper_CallbacksAndNilDefaults(t *testing.T) {
 		empty.SweepOrphanSandboxes,
 		empty.SweepAbandonedChanges,
 		empty.SweepResolvedDigests,
+		empty.AuditHealth,
+		empty.SweepStalePreviews,
 	} {
 		res, err := fn(ctx, activities.JanitorSweepRequest{MaxAge: time.Hour})
 		if err != nil || res.Cleaned != 0 {
@@ -109,7 +111,11 @@ func TestCompositeSweeper_CallbacksAndNilDefaults(t *testing.T) {
 		ResolvedDigestsFn: func(ctx context.Context, req activities.JanitorSweepRequest) (activities.JanitorSweepResult, error) {
 			return activities.JanitorSweepResult{Scanned: 2, Cleaned: 2}, nil
 		},
+		StalePreviewsFn: func(ctx context.Context, req activities.JanitorSweepRequest) (activities.JanitorSweepResult, error) {
+			return activities.JanitorSweepResult{Scanned: 6, Cleaned: 4, Targets: []string{"preview-1"}}, nil
+		},
 	}
+	var _ activities.PreviewSweeper = sw
 	if r, err := sw.SweepOrphanDrafts(ctx, activities.JanitorSweepRequest{MaxAge: time.Hour}); err != nil || r.Cleaned != 3 {
 		t.Fatalf("unexpected drafts callback sweep: %+v err=%v", r, err)
 	}
@@ -121,5 +127,8 @@ func TestCompositeSweeper_CallbacksAndNilDefaults(t *testing.T) {
 	}
 	if r, err := sw.SweepResolvedDigests(ctx, activities.JanitorSweepRequest{}); err != nil || r.Cleaned != 2 {
 		t.Fatalf("unexpected digests sweep: %+v err=%v", r, err)
+	}
+	if r, err := sw.SweepStalePreviews(ctx, activities.JanitorSweepRequest{MaxAge: 4 * time.Hour}); err != nil || r.Cleaned != 4 || r.Scanned != 6 {
+		t.Fatalf("unexpected stale previews sweep: %+v err=%v", r, err)
 	}
 }

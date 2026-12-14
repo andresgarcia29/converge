@@ -5,6 +5,7 @@ import (
 	"math"
 	"path"
 	"sort"
+	"strings"
 	"time"
 
 	enumspb "go.temporal.io/api/enums/v1"
@@ -270,13 +271,15 @@ const DefaultFactoryRunConcurrency = 6
 
 // FactoryRunInput describes a dependency-ordered multi-repo ExecutionPlan run.
 type FactoryRunInput struct {
-	Order         converge.WorkOrder    `json:"order"`
-	EffectiveTier converge.AutonomyTier `json:"effectiveTier"`
-	Steps         []converge.RepoStep   `json:"steps"`
-	CodemodOnly   bool                  `json:"codemodOnly"`
-	Command       string                `json:"command,omitempty"`
-	Model         string                `json:"model,omitempty"`
-	Concurrency   int                   `json:"concurrency,omitempty"`
+	Order              converge.WorkOrder    `json:"order"`
+	EffectiveTier      converge.AutonomyTier `json:"effectiveTier"`
+	Steps              []converge.RepoStep   `json:"steps"`
+	CodemodOnly        bool                  `json:"codemodOnly"`
+	Command            string                `json:"command,omitempty"`
+	Model              string                `json:"model,omitempty"`
+	Concurrency        int                   `json:"concurrency,omitempty"`
+	TrainMode          string                `json:"trainMode,omitempty"`
+	StepPromptContexts map[string]string     `json:"stepPromptContexts,omitempty"`
 }
 
 // FactoryRunResult summarizes a DAG execution, including cancelled downstream steps if an upstream failed.
@@ -310,15 +313,25 @@ func FactoryRunWorkflow(ctx workflow.Context, in FactoryRunInput) (FactoryRunRes
 	})
 
 	repoOutcome := make(map[string]string, len(in.Steps))
+	repoChangeRef := make(map[string]string, len(in.Steps))
 	var results []RepoTaskResult
 	batchVersion := workflow.GetVersion(ctx, "factory-run-concurrency-batching", workflow.DefaultVersion, 1)
+	draftTrainVersion := workflow.GetVersion(ctx, "factory-run-draft-train", workflow.DefaultVersion, 1)
 
 	for _, level := range levels {
 		var runnable []converge.RepoStep
 		for _, step := range level {
 			blocked := false
 			for _, dep := range step.DependsOn {
-				if out := repoOutcome[dep]; out != "MERGED" {
+				out := repoOutcome[dep]
+				if draftTrainVersion == workflow.DefaultVersion {
+					if out != "MERGED" {
+						blocked = true
+						break
+					}
+					continue
+				}
+				if !isUpstreamStepSatisfied(in.TrainMode, out, repoChangeRef[dep]) {
 					blocked = true
 					break
 				}
@@ -381,13 +394,21 @@ func FactoryRunWorkflow(ctx workflow.Context, in FactoryRunInput) (FactoryRunRes
 					ParentClosePolicy: enumspb.PARENT_CLOSE_POLICY_REQUEST_CANCEL,
 				}
 				cCtx := workflow.WithChildOptions(ctx, cwo)
+				var dependsOnChanges []string
+				var extraPromptContext string
+				if draftTrainVersion != workflow.DefaultVersion {
+					dependsOnChanges = buildDependsOnChanges(step.DependsOn, repoChangeRef)
+					extraPromptContext = in.StepPromptContexts[step.RepoPath]
+				}
 				futures[i] = workflow.ExecuteChildWorkflow(cCtx, RepoTaskWorkflow, RepoTaskInput{
-					Order:         subOrder,
-					RepoPath:      step.RepoPath,
-					EffectiveTier: in.EffectiveTier,
-					CodemodOnly:   in.CodemodOnly,
-					Command:       in.Command,
-					Model:         in.Model,
+					Order:              subOrder,
+					RepoPath:           step.RepoPath,
+					EffectiveTier:      in.EffectiveTier,
+					CodemodOnly:        in.CodemodOnly,
+					Command:            in.Command,
+					Model:              in.Model,
+					DependsOnChanges:   dependsOnChanges,
+					ExtraPromptContext: extraPromptContext,
 				})
 			}
 
@@ -407,6 +428,13 @@ func FactoryRunWorkflow(ctx workflow.Context, in FactoryRunInput) (FactoryRunRes
 					continue
 				}
 				repoOutcome[repo] = r.Outcome
+				if changeID := strings.TrimSpace(r.ChangeID); changeID != "" {
+					if strings.Contains(changeID, "!") {
+						repoChangeRef[repo] = changeID
+					} else {
+						repoChangeRef[repo] = fmt.Sprintf("%s!%s", repo, changeID)
+					}
+				}
 				snap.Completed++
 				switch r.Outcome {
 				case "MERGED":
@@ -427,4 +455,29 @@ func FactoryRunWorkflow(ctx workflow.Context, in FactoryRunInput) (FactoryRunRes
 		Snapshot: snap,
 		Results:  results,
 	}, nil
+}
+
+func isUpstreamStepSatisfied(trainMode, outcome, changeRef string) bool {
+	if outcome == "MERGED" {
+		return true
+	}
+	if trainMode == "draft_train" && outcome == "ESCALATED" && changeRef != "" {
+		return true
+	}
+	return false
+}
+
+func buildDependsOnChanges(dependsOn []string, repoChangeRef map[string]string) []string {
+	if len(dependsOn) == 0 {
+		return nil
+	}
+	deps := append([]string(nil), dependsOn...)
+	sort.Strings(deps)
+	var refs []string
+	for _, dep := range deps {
+		if ref := repoChangeRef[dep]; ref != "" {
+			refs = append(refs, ref)
+		}
+	}
+	return refs
 }

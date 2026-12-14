@@ -25,6 +25,7 @@ type CompositeSweeper struct {
 	AbandonedChangesFn SweepFunc
 	ResolvedDigestsFn  SweepFunc
 	HealthAuditFn      SweepFunc
+	StalePreviewsFn    SweepFunc
 }
 
 // SweepOrphanDrafts delegates to DraftsFn when configured (e.g. S3/GCS storage),
@@ -99,6 +100,11 @@ func (s *CompositeSweeper) SweepResolvedDigests(ctx context.Context, req activit
 // AuditHealth delegates to HealthAuditFn when configured.
 func (s *CompositeSweeper) AuditHealth(ctx context.Context, req activities.JanitorSweepRequest) (activities.JanitorSweepResult, error) {
 	return runOptionalSweep(ctx, req, s.HealthAuditFn)
+}
+
+// SweepStalePreviews delegates to StalePreviewsFn when configured.
+func (s *CompositeSweeper) SweepStalePreviews(ctx context.Context, req activities.JanitorSweepRequest) (activities.JanitorSweepResult, error) {
+	return runOptionalSweep(ctx, req, s.StalePreviewsFn)
 }
 
 func runOptionalSweep(ctx context.Context, req activities.JanitorSweepRequest, fn SweepFunc) (activities.JanitorSweepResult, error) {

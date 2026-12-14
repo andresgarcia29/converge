@@ -9,6 +9,7 @@ import (
 	"github.com/divergedev/converge/pkg/activities"
 	"github.com/stretchr/testify/mock"
 	"go.temporal.io/sdk/testsuite"
+	"go.temporal.io/sdk/workflow"
 )
 
 func TestJanitorWorkflow_AllPassesSuccess(t *testing.T) {
@@ -97,4 +98,94 @@ func TestJanitorWorkflow_PartialFailureContinues(t *testing.T) {
 	if res.OrphanSandboxes.Cleaned != 3 || res.ResolvedDigests.Cleaned != 1 {
 		t.Fatalf("expected remaining passes to complete cleanly, got %+v", res)
 	}
+}
+
+func TestJanitorWorkflow_StalePreviewsDefaultAndCustomMaxAge(t *testing.T) {
+	t.Run("defaults PreviewMaxAge to 4h when unset", func(t *testing.T) {
+		var ts testsuite.WorkflowTestSuite
+		env := ts.NewTestWorkflowEnvironment()
+		acts := &activities.Activities{}
+
+		var gotReq activities.JanitorSweepRequest
+		env.OnActivity(acts.SweepStalePreviews, mock.Anything, mock.Anything).Return(
+			func(_ context.Context, req activities.JanitorSweepRequest) (activities.JanitorSweepResult, error) {
+				gotReq = req
+				return activities.JanitorSweepResult{Scanned: 5, Cleaned: 2, Targets: []string{"preview-1", "preview-2"}}, nil
+			},
+		)
+
+		env.ExecuteWorkflow(JanitorWorkflow, JanitorInput{
+			MaxAge:              24 * time.Hour,
+			RepoPrefixes:        []string{"org/"},
+			DryRun:              true,
+			EnableStalePreviews: true,
+		})
+		if err := env.GetWorkflowError(); err != nil {
+			t.Fatalf("unexpected workflow error: %v", err)
+		}
+
+		var res JanitorResult
+		if err := env.GetWorkflowResult(&res); err != nil {
+			t.Fatal(err)
+		}
+		if gotReq.MaxAge != 4*time.Hour || !gotReq.DryRun {
+			t.Fatalf("unexpected stale preview request: %+v", gotReq)
+		}
+		if res.StalePreviews.Cleaned != 2 || res.StalePreviews.Scanned != 5 {
+			t.Fatalf("unexpected stale previews result: %+v", res.StalePreviews)
+		}
+	})
+
+	t.Run("honors explicit PreviewMaxAge", func(t *testing.T) {
+		var ts testsuite.WorkflowTestSuite
+		env := ts.NewTestWorkflowEnvironment()
+		acts := &activities.Activities{}
+
+		var gotMaxAge time.Duration
+		env.OnActivity(acts.SweepStalePreviews, mock.Anything, mock.Anything).Return(
+			func(_ context.Context, req activities.JanitorSweepRequest) (activities.JanitorSweepResult, error) {
+				gotMaxAge = req.MaxAge
+				return activities.JanitorSweepResult{Scanned: 3, Cleaned: 1}, nil
+			},
+		)
+
+		env.ExecuteWorkflow(JanitorWorkflow, JanitorInput{
+			EnableStalePreviews: true,
+			PreviewMaxAge:       90 * time.Minute,
+		})
+		if err := env.GetWorkflowError(); err != nil {
+			t.Fatalf("unexpected workflow error: %v", err)
+		}
+
+		var res JanitorResult
+		if err := env.GetWorkflowResult(&res); err != nil {
+			t.Fatal(err)
+		}
+		if gotMaxAge != 90*time.Minute {
+			t.Fatalf("got MaxAge=%v, want 90m", gotMaxAge)
+		}
+		if res.StalePreviews.Cleaned != 1 {
+			t.Fatalf("unexpected stale previews result: %+v", res.StalePreviews)
+		}
+	})
+
+	t.Run("legacy GetVersion DefaultVersion skips stale_previews on replay", func(t *testing.T) {
+		var ts testsuite.WorkflowTestSuite
+		env := ts.NewTestWorkflowEnvironment()
+		env.OnGetVersion("janitor-stale-previews", workflow.DefaultVersion, 1).Return(workflow.DefaultVersion)
+
+		env.ExecuteWorkflow(JanitorWorkflow, JanitorInput{
+			EnableStalePreviews: true,
+		})
+		if err := env.GetWorkflowError(); err != nil {
+			t.Fatalf("unexpected workflow error: %v", err)
+		}
+		var res JanitorResult
+		if err := env.GetWorkflowResult(&res); err != nil {
+			t.Fatal(err)
+		}
+		if res.StalePreviews.Scanned != 0 || res.StalePreviews.Cleaned != 0 {
+			t.Fatalf("expected stale_previews skipped on DefaultVersion replay, got %+v", res.StalePreviews)
+		}
+	})
 }
