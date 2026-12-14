@@ -1046,3 +1046,73 @@ func TestBuildSandboxCommand_CodemodOnlySkipsProse(t *testing.T) {
 		t.Fatalf("codemodOnly buildSandboxCommand modified command: %q", got)
 	}
 }
+
+func TestBuildAttemptCommand_ExtraPromptContext(t *testing.T) {
+	in := RepoTaskInput{
+		Command:            "make test",
+		FixInstructions:    "fix unit test",
+		ExtraPromptContext: "  Upstream MR org/contracts!42 updated schema.  ",
+	}
+
+	got1 := buildAttemptCommand(in, "compile error", 1)
+	for _, want := range []string{
+		"make test",
+		"# Fix instructions:\nfix unit test",
+		"# Additional context:\nUpstream MR org/contracts!42 updated schema.",
+		"# Prior CI failure diagnostic:\ncompile error",
+	} {
+		if !strings.Contains(got1, want) {
+			t.Fatalf("attempt 1 command missing %q:\n%s", want, got1)
+		}
+	}
+
+	got2 := buildAttemptCommand(in, "still failing", 2)
+	if strings.Contains(got2, "# Fix instructions:") {
+		t.Fatalf("attempt 2 should omit Fix instructions, got:\n%s", got2)
+	}
+	if !strings.Contains(got2, "# Additional context:\nUpstream MR org/contracts!42 updated schema.") {
+		t.Fatalf("attempt 2 should keep Additional context, got:\n%s", got2)
+	}
+
+	in.CodemodOnly = true
+	if gotCodemod := buildAttemptCommand(in, "compile error", 1); gotCodemod != "make test" {
+		t.Fatalf("codemodOnly should not modify command, got: %q", gotCodemod)
+	}
+}
+
+func TestFormatProofDescription_DependsOnAndAdditionalProofs(t *testing.T) {
+	body := FormatProofDescription(RepoTaskInput{
+		Order: converge.WorkOrder{
+			RunID:         "r-train-1",
+			IntentSummary: "Propagate schema update",
+		},
+		DependsOnChanges: []string{" org/contracts!42 ", "", "org/lib!7"},
+		AdditionalProofs: []converge.CriterionProof{
+			{CriterionID: "out-of-band-guard", ProofKind: "override", Status: converge.ProofNotProven, Summary: "duplicate should be ignored"},
+			{CriterionID: "downstream-contract-check", ProofKind: "test", Status: converge.ProofProven, Summary: "contract tests pass"},
+			{CriterionID: "manual-smoke-test", ProofKind: "manual", Status: converge.ProofNotProven, Summary: "requires staging check"},
+		},
+	}, converge.ProofBundle{
+		Results: []converge.CriterionProof{
+			{CriterionID: "out-of-band-guard", ProofKind: "ci", Status: converge.ProofProven},
+		},
+	})
+
+	for _, want := range []string{
+		"- **Depends-On:** org/contracts!42",
+		"- **Depends-On:** org/lib!7",
+		"- [x] `out-of-band-guard` (ci)",
+		"- [x] `downstream-contract-check` (test) — contract tests pass",
+		"- [ ] `manual-smoke-test` (manual) — requires staging check",
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("expected %q in formatted body:\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, "duplicate should be ignored") {
+		t.Fatalf("expected duplicate CriterionID in AdditionalProofs to be skipped:\n%s", body)
+	}
+	if strings.Count(body, "`out-of-band-guard`") != 1 {
+		t.Fatalf("expected out-of-band-guard to appear exactly once:\n%s", body)
+	}
+}

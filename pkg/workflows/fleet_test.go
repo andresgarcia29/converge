@@ -3,6 +3,7 @@ package workflows
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"sync"
 	"testing"
@@ -219,5 +220,198 @@ func TestFactoryRunWorkflow_CapsConcurrency(t *testing.T) {
 	})
 	t.Run("legacy GetVersion DefaultVersion preserves launch-all replay across 8 repos", func(t *testing.T) {
 		runCase(t, 8, 3, []int{8}, true)
+	})
+}
+
+func TestFactoryRunWorkflow_DraftTrainMode(t *testing.T) {
+	t.Run("draft_train launches downstream when upstream escalates with ChangeID and propagates deps and prompt context", func(t *testing.T) {
+		var ts testsuite.WorkflowTestSuite
+		env := ts.NewTestWorkflowEnvironment()
+		acts := &activities.Activities{}
+		env.RegisterActivity(acts)
+		env.RegisterWorkflow(RepoTaskWorkflow)
+
+		var gotDownstreamInput RepoTaskInput
+		var downstreamLaunched bool
+
+		env.OnWorkflow(RepoTaskWorkflow, mock.Anything, mock.MatchedBy(func(in RepoTaskInput) bool {
+			return in.RepoPath == "org/upstream"
+		})).Return(RepoTaskResult{
+			RunID:    "train-1/org/upstream",
+			RepoPath: "org/upstream",
+			Outcome:  "ESCALATED",
+			ChangeID: "42",
+			Reason:   "human_review_required",
+		}, nil)
+
+		env.OnWorkflow(RepoTaskWorkflow, mock.Anything, mock.MatchedBy(func(in RepoTaskInput) bool {
+			return in.RepoPath == "org/other-upstream"
+		})).Return(RepoTaskResult{
+			RunID:    "train-1/org/other-upstream",
+			RepoPath: "org/other-upstream",
+			Outcome:  "MERGED",
+			ChangeID: "org/other-upstream!99",
+		}, nil)
+
+		env.OnWorkflow(RepoTaskWorkflow, mock.Anything, mock.MatchedBy(func(in RepoTaskInput) bool {
+			return in.RepoPath == "org/downstream"
+		})).Return(func(_ workflow.Context, in RepoTaskInput) (RepoTaskResult, error) {
+			downstreamLaunched = true
+			gotDownstreamInput = in
+			return RepoTaskResult{
+				RunID:    in.Order.RunID,
+				RepoPath: in.RepoPath,
+				Outcome:  "MERGED",
+				ChangeID: "105",
+			}, nil
+		})
+
+		env.ExecuteWorkflow(FactoryRunWorkflow, FactoryRunInput{
+			Order:         converge.WorkOrder{RunID: "train-1"},
+			EffectiveTier: converge.AutonomyTier2MultiRepo,
+			TrainMode:     "draft_train",
+			Steps: []converge.RepoStep{
+				{RepoPath: "org/upstream"},
+				{RepoPath: "org/other-upstream"},
+				{RepoPath: "org/downstream", DependsOn: []string{"org/upstream", "org/other-upstream"}},
+			},
+			StepPromptContexts: map[string]string{
+				"org/downstream": "Use contract updates from upstream MRs",
+			},
+		})
+		if err := env.GetWorkflowError(); err != nil {
+			t.Fatal(err)
+		}
+		var res FactoryRunResult
+		if err := env.GetWorkflowResult(&res); err != nil {
+			t.Fatal(err)
+		}
+		if !downstreamLaunched {
+			t.Fatal("expected downstream step to launch in draft_train mode")
+		}
+		wantDeps := []string{"org/other-upstream!99", "org/upstream!42"}
+		if !slices.Equal(gotDownstreamInput.DependsOnChanges, wantDeps) {
+			t.Fatalf("DependsOnChanges = %v, want %v", gotDownstreamInput.DependsOnChanges, wantDeps)
+		}
+		if gotDownstreamInput.ExtraPromptContext != "Use contract updates from upstream MRs" {
+			t.Fatalf("ExtraPromptContext = %q, want prompt context", gotDownstreamInput.ExtraPromptContext)
+		}
+		if res.Snapshot.Escalated != 1 || res.Snapshot.Merged != 2 || res.Snapshot.Cancelled != 0 {
+			t.Fatalf("unexpected snapshot: %+v", res.Snapshot)
+		}
+	})
+
+	t.Run("draft_train cancels downstream when upstream escalates without ChangeID", func(t *testing.T) {
+		var ts testsuite.WorkflowTestSuite
+		env := ts.NewTestWorkflowEnvironment()
+		acts := &activities.Activities{}
+		env.RegisterActivity(acts)
+		env.RegisterWorkflow(RepoTaskWorkflow)
+
+		env.OnWorkflow(RepoTaskWorkflow, mock.Anything, mock.MatchedBy(func(in RepoTaskInput) bool {
+			return in.RepoPath == "org/upstream"
+		})).Return(RepoTaskResult{
+			RunID:    "train-2/org/upstream",
+			RepoPath: "org/upstream",
+			Outcome:  "ESCALATED",
+			ChangeID: "",
+			Reason:   "human_review_required",
+		}, nil)
+
+		env.ExecuteWorkflow(FactoryRunWorkflow, FactoryRunInput{
+			Order:         converge.WorkOrder{RunID: "train-2"},
+			EffectiveTier: converge.AutonomyTier2MultiRepo,
+			TrainMode:     "draft_train",
+			Steps: []converge.RepoStep{
+				{RepoPath: "org/upstream"},
+				{RepoPath: "org/downstream", DependsOn: []string{"org/upstream"}},
+			},
+		})
+		if err := env.GetWorkflowError(); err != nil {
+			t.Fatal(err)
+		}
+		var res FactoryRunResult
+		if err := env.GetWorkflowResult(&res); err != nil {
+			t.Fatal(err)
+		}
+		if res.Snapshot.Escalated != 1 || res.Snapshot.Cancelled != 1 {
+			t.Fatalf("expected 1 escalated + 1 cancelled downstream, got %+v", res.Snapshot)
+		}
+	})
+
+	t.Run("draft_train cancels downstream when upstream fails", func(t *testing.T) {
+		var ts testsuite.WorkflowTestSuite
+		env := ts.NewTestWorkflowEnvironment()
+		acts := &activities.Activities{}
+		env.RegisterActivity(acts)
+		env.RegisterWorkflow(RepoTaskWorkflow)
+
+		env.OnWorkflow(RepoTaskWorkflow, mock.Anything, mock.MatchedBy(func(in RepoTaskInput) bool {
+			return in.RepoPath == "org/upstream"
+		})).Return(RepoTaskResult{
+			RunID:    "train-3/org/upstream",
+			RepoPath: "org/upstream",
+			Outcome:  "FAILED",
+			ChangeID: "42",
+			Reason:   "ci_failed",
+		}, nil)
+
+		env.ExecuteWorkflow(FactoryRunWorkflow, FactoryRunInput{
+			Order:         converge.WorkOrder{RunID: "train-3"},
+			EffectiveTier: converge.AutonomyTier2MultiRepo,
+			TrainMode:     "draft_train",
+			Steps: []converge.RepoStep{
+				{RepoPath: "org/upstream"},
+				{RepoPath: "org/downstream", DependsOn: []string{"org/upstream"}},
+			},
+		})
+		if err := env.GetWorkflowError(); err != nil {
+			t.Fatal(err)
+		}
+		var res FactoryRunResult
+		if err := env.GetWorkflowResult(&res); err != nil {
+			t.Fatal(err)
+		}
+		if res.Snapshot.Failed != 1 || res.Snapshot.Cancelled != 1 {
+			t.Fatalf("expected 1 failed + 1 cancelled downstream, got %+v", res.Snapshot)
+		}
+	})
+
+	t.Run("strict_merge cancels downstream when upstream escalates even with ChangeID", func(t *testing.T) {
+		var ts testsuite.WorkflowTestSuite
+		env := ts.NewTestWorkflowEnvironment()
+		acts := &activities.Activities{}
+		env.RegisterActivity(acts)
+		env.RegisterWorkflow(RepoTaskWorkflow)
+
+		env.OnWorkflow(RepoTaskWorkflow, mock.Anything, mock.MatchedBy(func(in RepoTaskInput) bool {
+			return in.RepoPath == "org/upstream"
+		})).Return(RepoTaskResult{
+			RunID:    "train-4/org/upstream",
+			RepoPath: "org/upstream",
+			Outcome:  "ESCALATED",
+			ChangeID: "42",
+			Reason:   "human_review_required",
+		}, nil)
+
+		env.ExecuteWorkflow(FactoryRunWorkflow, FactoryRunInput{
+			Order:         converge.WorkOrder{RunID: "train-4"},
+			EffectiveTier: converge.AutonomyTier2MultiRepo,
+			TrainMode:     "strict_merge",
+			Steps: []converge.RepoStep{
+				{RepoPath: "org/upstream"},
+				{RepoPath: "org/downstream", DependsOn: []string{"org/upstream"}},
+			},
+		})
+		if err := env.GetWorkflowError(); err != nil {
+			t.Fatal(err)
+		}
+		var res FactoryRunResult
+		if err := env.GetWorkflowResult(&res); err != nil {
+			t.Fatal(err)
+		}
+		if res.Snapshot.Escalated != 1 || res.Snapshot.Cancelled != 1 {
+			t.Fatalf("expected strict_merge to cancel downstream on ESCALATED, got %+v", res.Snapshot)
+		}
 	})
 }

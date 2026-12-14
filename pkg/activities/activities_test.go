@@ -151,6 +151,15 @@ func (f *fakeJanitor) SweepResolvedDigests(ctx context.Context, req JanitorSweep
 	return JanitorSweepResult{Scanned: 4, Cleaned: 2}, nil
 }
 
+type fakePreviewJanitor struct {
+	fakeJanitor
+}
+
+func (f *fakePreviewJanitor) SweepStalePreviews(ctx context.Context, req JanitorSweepRequest) (JanitorSweepResult, error) {
+	f.calls = append(f.calls, "previews")
+	return JanitorSweepResult{Scanned: 3, Cleaned: 2, Targets: []string{"preview-1"}}, nil
+}
+
 func assertErrConfig(t *testing.T, err error) {
 	t.Helper()
 	if err == nil {
@@ -193,6 +202,8 @@ func TestActivities_MissingRequiredConfigAndNilOptionalDefaults(t *testing.T) {
 	_, err = empty.SweepAbandonedChanges(ctx, JanitorSweepRequest{})
 	assertErrConfig(t, err)
 	_, err = empty.SweepResolvedDigests(ctx, JanitorSweepRequest{})
+	assertErrConfig(t, err)
+	_, err = empty.SweepStalePreviews(ctx, JanitorSweepRequest{})
 	assertErrConfig(t, err)
 
 	// Optional dependencies must degrade cleanly as zero-cost no-ops.
@@ -449,7 +460,16 @@ func TestActivities_EndToEndDelegation(t *testing.T) {
 	if _, err := acts.SweepResolvedDigests(ctx, JanitorSweepRequest{MaxAge: time.Hour}); err != nil {
 		t.Fatal(err)
 	}
+	if r, err := acts.SweepStalePreviews(ctx, JanitorSweepRequest{MaxAge: 4 * time.Hour}); err != nil || r.Cleaned != 0 {
+		t.Fatalf("expected empty no-op when Janitor does not implement PreviewSweeper, got %+v err=%v", r, err)
+	}
 	if len(janitor.calls) != 4 {
 		t.Fatalf("expected 4 janitor passes, got %v", janitor.calls)
+	}
+
+	previewJanitor := &fakePreviewJanitor{}
+	acts.Janitor = previewJanitor
+	if r, err := acts.SweepStalePreviews(ctx, JanitorSweepRequest{MaxAge: 4 * time.Hour}); err != nil || r.Cleaned != 2 {
+		t.Fatalf("expected delegated SweepStalePreviews result, got %+v err=%v", r, err)
 	}
 }

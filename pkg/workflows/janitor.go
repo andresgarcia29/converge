@@ -18,6 +18,8 @@ type JanitorInput struct {
 	EnableAbandonedChanges bool          `json:"enableAbandonedChanges"`
 	EnableResolvedDigests  bool          `json:"enableResolvedDigests"`
 	EnableHealthAudit      bool          `json:"enableHealthAudit,omitempty"`
+	EnableStalePreviews    bool          `json:"enableStalePreviews,omitempty"`
+	PreviewMaxAge          time.Duration `json:"previewMaxAge,omitempty"`
 }
 
 // JanitorResult aggregates sweep counts and per-pass non-fatal errors across janitor passes.
@@ -27,6 +29,7 @@ type JanitorResult struct {
 	AbandonedChanges activities.JanitorSweepResult `json:"abandonedChanges"`
 	ResolvedDigests  activities.JanitorSweepResult `json:"resolvedDigests"`
 	HealthAudit      activities.JanitorSweepResult `json:"healthAudit"`
+	StalePreviews    activities.JanitorSweepResult `json:"stalePreviews"`
 	PassErrors       map[string]string             `json:"passErrors,omitempty"`
 }
 
@@ -62,10 +65,22 @@ func JanitorWorkflow(ctx workflow.Context, in JanitorInput) (JanitorResult, erro
 		PassErrors: make(map[string]string),
 	}
 
+	previewVer := workflow.GetVersion(ctx, "janitor-stale-previews", workflow.DefaultVersion, 1)
+	previewMaxAge := in.PreviewMaxAge
+	if previewMaxAge <= 0 {
+		previewMaxAge = 4 * time.Hour
+	}
+	previewReq := activities.JanitorSweepRequest{
+		MaxAge:       previewMaxAge,
+		RepoPrefixes: in.RepoPrefixes,
+		DryRun:       in.DryRun,
+	}
+
 	type sweepPass struct {
 		name    string
 		enabled bool
 		fn      interface{}
+		req     activities.JanitorSweepRequest
 		target  *activities.JanitorSweepResult
 	}
 	passes := []sweepPass{
@@ -73,31 +88,43 @@ func JanitorWorkflow(ctx workflow.Context, in JanitorInput) (JanitorResult, erro
 			name:    "orphan_drafts",
 			enabled: in.EnableOrphanDrafts,
 			fn:      acts.SweepOrphanDrafts,
+			req:     req,
 			target:  &res.OrphanDrafts,
 		},
 		{
 			name:    "orphan_sandboxes",
 			enabled: in.EnableOrphanSandboxes,
 			fn:      acts.SweepOrphanSandboxes,
+			req:     req,
 			target:  &res.OrphanSandboxes,
 		},
 		{
 			name:    "abandoned_changes",
 			enabled: in.EnableAbandonedChanges,
 			fn:      acts.SweepAbandonedChanges,
+			req:     req,
 			target:  &res.AbandonedChanges,
 		},
 		{
 			name:    "resolved_digests",
 			enabled: in.EnableResolvedDigests,
 			fn:      acts.SweepResolvedDigests,
+			req:     req,
 			target:  &res.ResolvedDigests,
 		},
 		{
 			name:    "health_audit",
 			enabled: in.EnableHealthAudit,
 			fn:      acts.SweepHealthAudit,
+			req:     req,
 			target:  &res.HealthAudit,
+		},
+		{
+			name:    "stale_previews",
+			enabled: previewVer != workflow.DefaultVersion && in.EnableStalePreviews,
+			fn:      acts.SweepStalePreviews,
+			req:     previewReq,
+			target:  &res.StalePreviews,
 		},
 	}
 
@@ -106,7 +133,7 @@ func JanitorWorkflow(ctx workflow.Context, in JanitorInput) (JanitorResult, erro
 			continue
 		}
 		var out activities.JanitorSweepResult
-		if err := workflow.ExecuteActivity(actCtx, pass.fn, req).Get(ctx, &out); err != nil {
+		if err := workflow.ExecuteActivity(actCtx, pass.fn, pass.req).Get(ctx, &out); err != nil {
 			res.PassErrors[pass.name] = err.Error()
 			continue
 		}

@@ -36,9 +36,12 @@ type RepoTaskInput struct {
 	ExistingBranch   string                `json:"existingBranch,omitempty"`
 	ExpectedHeadSHA  string                `json:"expectedHeadSha,omitempty"`
 	SandboxPoolRef   string                `json:"sandboxPoolRef,omitempty"`
-	FixInstructions  string                `json:"fixInstructions,omitempty"`
-	FixActor         string                `json:"fixActor,omitempty"`
-	NotProvenNotes   []string              `json:"notProvenNotes,omitempty"`
+	FixInstructions    string                    `json:"fixInstructions,omitempty"`
+	FixActor           string                    `json:"fixActor,omitempty"`
+	NotProvenNotes     []string                  `json:"notProvenNotes,omitempty"`
+	DependsOnChanges   []string                  `json:"dependsOnChanges,omitempty"`
+	ExtraPromptContext string                    `json:"extraPromptContext,omitempty"`
+	AdditionalProofs   []converge.CriterionProof `json:"additionalProofs,omitempty"`
 }
 
 // RepoTaskResult captures the terminal outcome of RepoTaskWorkflow.
@@ -367,7 +370,7 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 			Driver:         in.Order.Driver,
 			Model:          in.Model,
 			PoolRef:        in.SandboxPoolRef,
-			Command:        buildSandboxCommand(in.Command, in.FixInstructions, lastDiagnostic, attempt, in.CodemodOnly),
+			Command:        buildAttemptCommand(in, lastDiagnostic, attempt),
 		})
 
 		var (
@@ -869,33 +872,43 @@ func startBuildAction(attempt int) string {
 	return "RetryBuild"
 }
 
-func buildSandboxCommand(baseCmd, fixInstructions, priorDiag string, attempt int, codemodOnly bool) string {
-	if codemodOnly {
-		return baseCmd
+func buildAttemptCommand(in RepoTaskInput, priorDiag string, attempt int) string {
+	if in.CodemodOnly {
+		return in.Command
 	}
-	hasFix := attempt == 1 && strings.TrimSpace(fixInstructions) != ""
+	hasFix := attempt == 1 && strings.TrimSpace(in.FixInstructions) != ""
+	hasExtra := strings.TrimSpace(in.ExtraPromptContext) != ""
 	hasDiag := strings.TrimSpace(priorDiag) != ""
-	if !hasFix && !hasDiag {
-		return baseCmd
+	if !hasFix && !hasExtra && !hasDiag {
+		return in.Command
 	}
-	cmd := strings.TrimSpace(baseCmd)
-	if hasFix {
-		fixBlock := "# Fix instructions:\n" + strings.TrimSpace(fixInstructions)
+	cmd := strings.TrimSpace(in.Command)
+	appendBlock := func(header, content string) {
+		block := header + "\n" + strings.TrimSpace(content)
 		if cmd != "" {
-			cmd += "\n" + fixBlock
+			cmd += "\n" + block
 		} else {
-			cmd = fixBlock
+			cmd = block
 		}
+	}
+	if hasFix {
+		appendBlock("# Fix instructions:", in.FixInstructions)
+	}
+	if hasExtra {
+		appendBlock("# Additional context:", in.ExtraPromptContext)
 	}
 	if hasDiag {
-		diagBlock := "# Prior CI failure diagnostic:\n" + strings.TrimSpace(priorDiag)
-		if cmd != "" {
-			cmd += "\n" + diagBlock
-		} else {
-			cmd = diagBlock
-		}
+		appendBlock("# Prior CI failure diagnostic:", priorDiag)
 	}
 	return cmd
+}
+
+func buildSandboxCommand(baseCmd, fixInstructions, priorDiag string, attempt int, codemodOnly bool) string {
+	return buildAttemptCommand(RepoTaskInput{
+		Command:         baseCmd,
+		FixInstructions: fixInstructions,
+		CodemodOnly:     codemodOnly,
+	}, priorDiag, attempt)
 }
 
 // FormatProofDescription renders a structured markdown description containing Intent,
@@ -930,10 +943,17 @@ func FormatProofDescription(in RepoTaskInput, proof converge.ProofBundle) string
 	if fix := strings.TrimSpace(in.FixInstructions); fix != "" {
 		fmt.Fprintf(&b, "- **Fix Instructions:** %s\n", fix)
 	}
+	for _, dep := range in.DependsOnChanges {
+		if trimmed := strings.TrimSpace(dep); trimmed != "" {
+			fmt.Fprintf(&b, "- **Depends-On:** %s\n", trimmed)
+		}
+	}
+
+	mergedResults := mergeCriterionProofs(proof.Results, in.AdditionalProofs)
 
 	b.WriteString("\n## Proven\n\n")
 	provenCount := 0
-	for _, r := range proof.Results {
+	for _, r := range mergedResults {
 		if r.Status != converge.ProofProven {
 			continue
 		}
@@ -946,7 +966,7 @@ func FormatProofDescription(in RepoTaskInput, proof converge.ProofBundle) string
 
 	b.WriteString("\n## Not proven\n\n")
 	notProvenCount := 0
-	for _, r := range proof.Results {
+	for _, r := range mergedResults {
 		if r.Status == converge.ProofProven {
 			continue
 		}
@@ -970,6 +990,31 @@ func FormatProofDescription(in RepoTaskInput, proof converge.ProofBundle) string
 	}
 
 	return b.String()
+}
+
+func mergeCriterionProofs(primary, additional []converge.CriterionProof) []converge.CriterionProof {
+	if len(additional) == 0 {
+		return primary
+	}
+	merged := make([]converge.CriterionProof, 0, len(primary)+len(additional))
+	seen := make(map[string]bool, len(primary)+len(additional))
+	for _, r := range primary {
+		merged = append(merged, r)
+		if id := strings.TrimSpace(r.CriterionID); id != "" {
+			seen[id] = true
+		}
+	}
+	for _, r := range additional {
+		id := strings.TrimSpace(r.CriterionID)
+		if id != "" && seen[id] {
+			continue
+		}
+		if id != "" {
+			seen[id] = true
+		}
+		merged = append(merged, r)
+	}
+	return merged
 }
 
 func writeProofBullet(b *strings.Builder, checked bool, r converge.CriterionProof) {
