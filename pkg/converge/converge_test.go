@@ -1,7 +1,9 @@
 package converge
 
 import (
+	"context"
 	"regexp"
+	"slices"
 	"testing"
 )
 
@@ -185,5 +187,66 @@ func TestCheckDiffContent(t *testing.T) {
 	cleanDiff := []byte("+++ b/README.md\n+replace nothing\n")
 	if got := CheckDiffContent(cleanDiff, rules); len(got) != 0 {
 		t.Fatalf("did not expect README.md match, got %+v", got)
+	}
+}
+
+func TestNormalizeAutoMergeDenialReason(t *testing.T) {
+	exact := []string{
+		"effective_tier_not_tier0",
+		"high_assurance_excluded",
+		"auto_merge_disabled_by_policy",
+		"min_confidence_unconfigured",
+		"llm_edits_require_human_review",
+		"touched_protected_paths",
+		"missing_proof_results",
+		"review_not_approved",
+		"self_approval_forbidden",
+		"review_diff_truncated",
+		"sha_mismatch_across_change_ci_or_review",
+		"main_branch_drifted",
+	}
+	for _, r := range exact {
+		got, ok := NormalizeAutoMergeDenialReason(" " + r + " ")
+		if !ok || got != r {
+			t.Fatalf("NormalizeAutoMergeDenialReason(%q) = (%q, %v), want (%q, true)", r, got, ok, r)
+		}
+	}
+
+	prefixCases := []struct {
+		in   string
+		want string
+	}{
+		{"unproven_criterion:c1", "unproven_criterion"},
+		{"confidence_below_threshold:3<5", "confidence_below_threshold"},
+		{"atomic_merge_failed:409 Conflict", "atomic_merge_failed"},
+	}
+	for _, tc := range prefixCases {
+		got, ok := NormalizeAutoMergeDenialReason(tc.in)
+		if !ok || got != tc.want {
+			t.Fatalf("NormalizeAutoMergeDenialReason(%q) = (%q, %v), want (%q, true)", tc.in, got, ok, tc.want)
+		}
+	}
+
+	for _, nonDenial := range []string{"", "allowed", "auto_merge_paused", "human_review_required", "unknown_reason"} {
+		if got, ok := NormalizeAutoMergeDenialReason(nonDenial); ok || got != "" {
+			t.Fatalf("NormalizeAutoMergeDenialReason(%q) = (%q, %v), want (\"\", false)", nonDenial, got, ok)
+		}
+	}
+}
+
+func TestSandboxHeartbeatContext(t *testing.T) {
+	// Nil callback / missing callback must be safe no-ops.
+	RecordSandboxPhase(nil, "Pending") //nolint:staticcheck // intentionally verifies nil-context safety
+	RecordSandboxPhase(WithSandboxHeartbeat(t.Context(), nil), "Pending")
+
+	var phases []string
+	ctx := WithSandboxHeartbeat(context.Background(), func(phase string) {
+		phases = append(phases, phase)
+	})
+	RecordSandboxPhase(ctx, "   ")
+	RecordSandboxPhase(ctx, " Pending ")
+	RecordSandboxPhase(ctx, "Active")
+	if !slices.Equal(phases, []string{"Pending", "Active"}) {
+		t.Fatalf("recorded phases = %v, want [Pending Active]", phases)
 	}
 }

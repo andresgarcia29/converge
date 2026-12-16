@@ -16,6 +16,8 @@ jobs:
           go-version-file: go.mod
           cache: true
       - uses: bufbuild/buf-setup-action@v1
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
       - name: Install protoc plugins
         run: |
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"

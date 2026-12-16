@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -472,4 +474,142 @@ func TestActivities_EndToEndDelegation(t *testing.T) {
 	if r, err := acts.SweepStalePreviews(ctx, JanitorSweepRequest{MaxAge: 4 * time.Hour}); err != nil || r.Cleaned != 2 {
 		t.Fatalf("expected delegated SweepStalePreviews result, got %+v err=%v", r, err)
 	}
+}
+
+type phaseReportingSandbox struct {
+	phase  string
+	delay  time.Duration
+	res    converge.SandboxResult
+	err    error
+}
+
+func (p phaseReportingSandbox) Execute(ctx context.Context, _ converge.SandboxRequest) (converge.SandboxResult, error) {
+	converge.RecordSandboxPhase(ctx, p.phase)
+	if p.delay > 0 {
+		time.Sleep(p.delay)
+	}
+	return p.res, p.err
+}
+
+type failingJanitor struct {
+	fakePreviewJanitor
+}
+
+func (f *failingJanitor) SweepOrphanDrafts(context.Context, JanitorSweepRequest) (JanitorSweepResult, error) {
+	return JanitorSweepResult{Scanned: 1}, errors.New("boom")
+}
+
+func TestActivities_ObservabilityCallbacksAndPhaseHeartbeats(t *testing.T) {
+	t.Run("OnAutoMergeDenial filters escalated denials only", func(t *testing.T) {
+		var denials []string
+		acts := &Activities{
+			OnAutoMergeDenial: func(reason string) {
+				denials = append(denials, reason)
+			},
+		}
+		ctx := t.Context()
+		_ = acts.RecordAudit(ctx, AuditRecord{Outcome: "MERGED", Reason: "main_branch_drifted"})
+		_ = acts.RecordAudit(ctx, AuditRecord{Outcome: "ESCALATED", Reason: "auto_merge_paused"})
+		_ = acts.RecordAudit(ctx, AuditRecord{Outcome: "ESCALATED", Reason: "confidence_below_threshold:2<5"})
+		_ = acts.RecordAudit(ctx, AuditRecord{Outcome: "ESCALATED", Reason: "main_branch_drifted"})
+		if !slices.Equal(denials, []string{"confidence_below_threshold", "main_branch_drifted"}) {
+			t.Fatalf("denials = %v, want [confidence_below_threshold main_branch_drifted]", denials)
+		}
+	})
+
+	t.Run("ExecuteSandbox propagates phase heartbeat and OnSandboxComplete", func(t *testing.T) {
+		var ts testsuite.WorkflowTestSuite
+		env := ts.NewTestWorkflowEnvironment()
+
+		var mu sync.Mutex
+		var hbDetails []string
+		env.SetOnActivityHeartbeatListener(func(_ *activity.Info, details converter.EncodedValues) {
+			var s string
+			if err := details.Get(&s); err == nil {
+				mu.Lock()
+				hbDetails = append(hbDetails, s)
+				mu.Unlock()
+			}
+		})
+
+		var completed []error
+		acts := &Activities{
+			Sandbox: phaseReportingSandbox{
+				phase: "Running",
+				delay: 80 * time.Millisecond,
+				res:   converge.SandboxResult{ExitCode: 0, DurationMS: 80},
+			},
+			SandboxHeartbeatInterval: 10 * time.Millisecond,
+			OnSandboxComplete: func(_ converge.SandboxResult, err error) {
+				completed = append(completed, err)
+			},
+		}
+		env.RegisterActivity(acts)
+		wf := func(ctx workflow.Context) (converge.SandboxResult, error) {
+			actCtx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
+				StartToCloseTimeout: 5 * time.Second,
+				HeartbeatTimeout:    35 * time.Millisecond,
+			})
+			var res converge.SandboxResult
+			err := workflow.ExecuteActivity(actCtx, acts.ExecuteSandbox, converge.SandboxRequest{RunID: "r-hb", RepoPath: "team/app"}).Get(ctx, &res)
+			return res, err
+		}
+		env.ExecuteWorkflow(wf)
+		if !env.IsWorkflowCompleted() {
+			t.Fatal("expected workflow to complete")
+		}
+		if err := env.GetWorkflowError(); err != nil {
+			t.Fatalf("ExecuteSandbox failed: %v", err)
+		}
+		mu.Lock()
+		gotHB := append([]string(nil), hbDetails...)
+		mu.Unlock()
+		foundPhase := false
+		for _, msg := range gotHB {
+			if strings.Contains(msg, "(Running)") {
+				foundPhase = true
+				break
+			}
+		}
+		if !foundPhase {
+			t.Fatalf("expected heartbeat detail containing (Running), got %v", gotHB)
+		}
+		if len(completed) != 1 || completed[0] != nil {
+			t.Fatalf("OnSandboxComplete = %v, want [nil]", completed)
+		}
+
+		// Non-zero exit code & executor error must also trigger OnSandboxComplete with error.
+		errActs := &Activities{
+			Sandbox: fakeSandbox{exitCode: 3},
+			OnSandboxComplete: func(_ converge.SandboxResult, err error) {
+				completed = append(completed, err)
+			},
+		}
+		errEnv := ts.NewTestActivityEnvironment()
+		errEnv.RegisterActivity(errActs)
+		_, _ = errEnv.ExecuteActivity(errActs.ExecuteSandbox, converge.SandboxRequest{RunID: "r-fail", RepoPath: "team/app"})
+		if len(completed) != 2 || completed[1] == nil || !strings.Contains(completed[1].Error(), "code 3") {
+			t.Fatalf("expected non-zero exit error in OnSandboxComplete, got %v", completed)
+		}
+	})
+
+	t.Run("OnJanitorSweep records success and error", func(t *testing.T) {
+		var sweeps []string
+		acts := &Activities{
+			Janitor: &failingJanitor{},
+			OnJanitorSweep: func(sweep string, res JanitorSweepResult, err error) {
+				status := "ok"
+				if err != nil {
+					status = "error"
+				}
+				sweeps = append(sweeps, sweep+":"+status)
+			},
+		}
+		ctx := t.Context()
+		_, _ = acts.SweepOrphanDrafts(ctx, JanitorSweepRequest{})
+		_, _ = acts.SweepStalePreviews(ctx, JanitorSweepRequest{})
+		if !slices.Equal(sweeps, []string{"orphan_drafts:error", "stale_previews:ok"}) {
+			t.Fatalf("sweeps = %v, want [orphan_drafts:error stale_previews:ok]", sweeps)
+		}
+	})
 }

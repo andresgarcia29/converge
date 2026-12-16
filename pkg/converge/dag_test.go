@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -94,5 +95,35 @@ func TestNDJSONTraceSink(t *testing.T) {
 	}
 	if decoded.Action != "StartBuild" || decoded.Attempt != 1 {
 		t.Fatalf("unexpected decoded event: %+v", decoded)
+	}
+}
+
+func TestSlogTraceSink(t *testing.T) {
+	var nilSink *SlogTraceSink
+	if err := nilSink.Record(context.Background(), TraceEvent{RunID: "r0"}); err != nil {
+		t.Fatalf("nil SlogTraceSink.Record() error = %v", err)
+	}
+
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&buf, nil))
+	sink := NewSlogTraceSink(logger)
+	ev := TraceEvent{
+		RunID:    "run-slog",
+		Action:   "BeginAutoMerge",
+		State:    "MERGING",
+		Repo:     "team-a/svc",
+		Attempt:  2,
+		Epoch:    4,
+		Metadata: map[string]string{"sha": "abc123"},
+	}
+	if err := sink.Record(context.Background(), ev); err != nil {
+		t.Fatalf("SlogTraceSink.Record() error = %v", err)
+	}
+	var logged map[string]interface{}
+	if err := json.Unmarshal(bytes.TrimSpace(buf.Bytes()), &logged); err != nil {
+		t.Fatalf("invalid slog JSON %q: %v", buf.String(), err)
+	}
+	if logged["msg"] != "converge.trace" || logged["run_id"] != "run-slog" || logged["action"] != "BeginAutoMerge" {
+		t.Fatalf("unexpected slog record: %v", logged)
 	}
 }

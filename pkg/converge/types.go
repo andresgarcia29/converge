@@ -1,6 +1,9 @@
 package converge
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 // AutonomyTier classifies the blast radius and autonomy fence for a WorkOrder.
 type AutonomyTier int
@@ -175,4 +178,35 @@ func EvaluateAutoMerge(in AutoMergeInput) MergeDecision {
 		return MergeDecision{Reason: "main_branch_drifted"}
 	}
 	return MergeDecision{Allowed: true, Reason: "allowed"}
+}
+
+// NormalizeAutoMergeDenialReason validates and normalizes EvaluateAutoMerge denial reasons
+// into bounded-cardinality metric labels.
+func NormalizeAutoMergeDenialReason(reason string) (string, bool) {
+	r := strings.TrimSpace(reason)
+	switch r {
+	case "effective_tier_not_tier0",
+		"high_assurance_excluded",
+		"auto_merge_disabled_by_policy",
+		"min_confidence_unconfigured",
+		"llm_edits_require_human_review",
+		"touched_protected_paths",
+		"missing_proof_results",
+		"review_not_approved",
+		"self_approval_forbidden",
+		"review_diff_truncated",
+		"sha_mismatch_across_change_ci_or_review",
+		"main_branch_drifted":
+		return r, true
+	}
+	switch {
+	case strings.HasPrefix(r, "unproven_criterion:"):
+		return "unproven_criterion", true
+	case strings.HasPrefix(r, "confidence_below_threshold:"):
+		return "confidence_below_threshold", true
+	case strings.HasPrefix(r, "atomic_merge_failed:"):
+		return "atomic_merge_failed", true
+	default:
+		return "", false
+	}
 }
