@@ -492,6 +492,13 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 			return RepoTaskResult{}, err
 		}
 		if inspect.EmptyDiff {
+			if attempt > 1 && snap.ChangeID != "" &&
+				workflow.GetVersion(ctx, "repo-task-empty-diff-after-red-ci", workflow.DefaultVersion, 1) != workflow.DefaultVersion {
+				if lastFailureDigest == "" {
+					lastFailureDigest = "repair_empty_diff"
+				}
+				break
+			}
 			res = RepoTaskResult{RunID: in.Order.RunID, RepoPath: in.RepoPath, Outcome: "NOOP", Attempts: attempt, Reason: "empty_diff"}
 			return res, nil
 		}
@@ -552,92 +559,116 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 		var ciDiag, failDigest string
 		aborted := false
 		abortMsg := ""
+		ciRetriedThisAttempt := false
+		useTransientCIRetry := workflow.GetVersion(ctx, "repo-task-transient-ci-retry", workflow.DefaultVersion, 1) != workflow.DefaultVersion
 
-		verifyDeadlineCtx, cancelVerifyDeadline := workflow.WithCancel(ctx)
-		verifyDeadlineTimer := workflow.NewTimer(verifyDeadlineCtx, verifyTimeout)
+		for {
+			ciFinished = false
+			ciPassed = false
+			hasReview = false
+			ciDiag = ""
+			failDigest = ""
 
-		for (!ciFinished || (ciPassed && !hasReview)) && !aborted {
-			pollCtx, cancelPoll := workflow.WithCancel(ctx)
-			pollTimer := workflow.NewTimer(pollCtx, pollInterval)
+			verifyDeadlineCtx, cancelVerifyDeadline := workflow.WithCancel(ctx)
+			verifyDeadlineTimer := workflow.NewTimer(verifyDeadlineCtx, verifyTimeout)
 
-			sel := workflow.NewSelector(ctx)
-			sel.AddReceive(ciCh, func(c workflow.ReceiveChannel, _ bool) {
-				var sig CIResultSignal
-				c.Receive(ctx, &sig)
-				cancelPoll()
-				if sig.HeadSHA == "" || sig.HeadSHA == snap.HeadSHA {
-					ciFinished = true
-					ciPassed = sig.Passed
-					if sig.SourceSHA != "" {
-						ciSourceSHA = sig.SourceSHA
-					} else {
-						ciSourceSHA = snap.HeadSHA
-					}
-					ciDiag = sig.Diagnostic
-					failDigest = sig.FailureDigest
-				}
-			})
-			sel.AddReceive(reviewCh, func(c workflow.ReceiveChannel, _ bool) {
-				var sig ReviewVerdictSignal
-				c.Receive(ctx, &sig)
-				cancelPoll()
-				if sig.Decision.ApprovedSHA == "" || sig.Decision.ApprovedSHA == snap.HeadSHA {
-					reviewDecision = sig.Decision
-					if reviewDecision.ApprovedSHA == "" {
-						reviewDecision.ApprovedSHA = snap.HeadSHA
-					}
-					hasReview = true
-				}
-			})
-			sel.AddReceive(abortCh, func(c workflow.ReceiveChannel, _ bool) {
-				var sig AbortSignal
-				c.Receive(ctx, &sig)
-				cancelPoll()
-				aborted = true
-				abortMsg = sig.Reason
-			})
-			sel.AddFuture(pollTimer, func(f workflow.Future) {
-				if f.Get(ctx, nil) != nil {
-					return
-				}
-				var polled activities.ChangeStatusResult
-				if err := workflow.ExecuteActivity(shortCtx, actRef.PollChangeStatus, activities.PollChangeStatusRequest{
-					RepoPath: in.RepoPath,
-					ChangeID: snap.ChangeID,
-				}).Get(ctx, &polled); err == nil {
-					if polled.CIFinished {
+			for (!ciFinished || (ciPassed && !hasReview)) && !aborted {
+				pollCtx, cancelPoll := workflow.WithCancel(ctx)
+				pollTimer := workflow.NewTimer(pollCtx, pollInterval)
+
+				sel := workflow.NewSelector(ctx)
+				sel.AddReceive(ciCh, func(c workflow.ReceiveChannel, _ bool) {
+					var sig CIResultSignal
+					c.Receive(ctx, &sig)
+					cancelPoll()
+					if sig.HeadSHA == "" || sig.HeadSHA == snap.HeadSHA {
 						ciFinished = true
-						ciPassed = polled.CIGreen
-						ciDiag = polled.CIDiagnostic
-						failDigest = polled.CIFailureDigest
-						if polled.LiveMergeState.CISourceSHA != "" {
-							ciSourceSHA = polled.LiveMergeState.CISourceSHA
+						ciPassed = sig.Passed
+						if sig.SourceSHA != "" {
+							ciSourceSHA = sig.SourceSHA
 						} else {
 							ciSourceSHA = snap.HeadSHA
 						}
+						ciDiag = sig.Diagnostic
+						failDigest = sig.FailureDigest
 					}
-					if polled.HasReviewDecision {
-						reviewDecision = polled.Review
+				})
+				sel.AddReceive(reviewCh, func(c workflow.ReceiveChannel, _ bool) {
+					var sig ReviewVerdictSignal
+					c.Receive(ctx, &sig)
+					cancelPoll()
+					if sig.Decision.ApprovedSHA == "" || sig.Decision.ApprovedSHA == snap.HeadSHA {
+						reviewDecision = sig.Decision
+						if reviewDecision.ApprovedSHA == "" {
+							reviewDecision.ApprovedSHA = snap.HeadSHA
+						}
 						hasReview = true
 					}
-				}
-			})
-			sel.AddFuture(verifyDeadlineTimer, func(f workflow.Future) {
-				if f.Get(ctx, nil) == nil {
+				})
+				sel.AddReceive(abortCh, func(c workflow.ReceiveChannel, _ bool) {
+					var sig AbortSignal
+					c.Receive(ctx, &sig)
 					cancelPoll()
 					aborted = true
-					abortMsg = "verification_timeout"
-				}
-			})
-			sel.AddReceive(ctx.Done(), func(c workflow.ReceiveChannel, _ bool) {
-				c.Receive(ctx, nil)
-				cancelPoll()
-				aborted = true
-				abortMsg = "workflow_cancelled"
-			})
-			sel.Select(ctx)
+					abortMsg = sig.Reason
+				})
+				sel.AddFuture(pollTimer, func(f workflow.Future) {
+					if f.Get(ctx, nil) != nil {
+						return
+					}
+					var polled activities.ChangeStatusResult
+					if err := workflow.ExecuteActivity(shortCtx, actRef.PollChangeStatus, activities.PollChangeStatusRequest{
+						RepoPath: in.RepoPath,
+						ChangeID: snap.ChangeID,
+					}).Get(ctx, &polled); err == nil {
+						if polled.CIFinished {
+							ciFinished = true
+							ciPassed = polled.CIGreen
+							ciDiag = polled.CIDiagnostic
+							failDigest = polled.CIFailureDigest
+							if polled.LiveMergeState.CISourceSHA != "" {
+								ciSourceSHA = polled.LiveMergeState.CISourceSHA
+							} else {
+								ciSourceSHA = snap.HeadSHA
+							}
+						}
+						if polled.HasReviewDecision {
+							reviewDecision = polled.Review
+							hasReview = true
+						}
+					}
+				})
+				sel.AddFuture(verifyDeadlineTimer, func(f workflow.Future) {
+					if f.Get(ctx, nil) == nil {
+						cancelPoll()
+						aborted = true
+						abortMsg = "verification_timeout"
+					}
+				})
+				sel.AddReceive(ctx.Done(), func(c workflow.ReceiveChannel, _ bool) {
+					c.Receive(ctx, nil)
+					cancelPoll()
+					aborted = true
+					abortMsg = "workflow_cancelled"
+				})
+				sel.Select(ctx)
+			}
+			cancelVerifyDeadline()
+
+			if aborted || ciPassed || !useTransientCIRetry || ciRetriedThisAttempt {
+				break
+			}
+			var retried bool
+			retryErr := workflow.ExecuteActivity(shortCtx, actRef.TryRetryTransientCI, activities.RetryTransientCIRequest{
+				RepoPath: in.RepoPath,
+				ChangeID: snap.ChangeID,
+				HeadSHA:  snap.HeadSHA,
+			}).Get(ctx, &retried)
+			if retryErr != nil || !retried {
+				break
+			}
+			ciRetriedThisAttempt = true
 		}
-		cancelVerifyDeadline()
 
 		if aborted {
 			traceCtx := shortCtx

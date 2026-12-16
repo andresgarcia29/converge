@@ -63,6 +63,11 @@ type ChangeStatusResult struct {
 	Review            converge.ReviewDecision `json:"review"`
 }
 
+// TransientCIRetrier detects transient CI runner/clone failures and retries failed jobs once.
+type TransientCIRetrier interface {
+	RetryTransientCI(ctx context.Context, repoPath, changeID, headSHA string) (bool, error)
+}
+
 // ChangeStatusPoller queries VCS + judge status for fallback polling when webhooks lag.
 type ChangeStatusPoller interface {
 	PollChangeStatus(ctx context.Context, repoPath, changeID string) (ChangeStatusResult, error)
@@ -132,6 +137,7 @@ type Activities struct {
 	Control                  ControlFlagsProvider
 	Inspector                DiffInspector
 	Poller                   ChangeStatusPoller
+	CIRetrier                TransientCIRetrier
 	Digest                   DigestReporter
 	Auditor                  AuditArchiver
 	LeaseEnsurer             LeaseEnsurer
@@ -413,6 +419,35 @@ func (a *Activities) PollChangeStatus(ctx context.Context, req PollChangeStatusR
 		return ChangeStatusResult{}, nil
 	}
 	return a.Poller.PollChangeStatus(ctx, req.RepoPath, req.ChangeID)
+}
+
+// RetryTransientCIRequest identifies a change whose failed pipeline should be checked
+// for transient infrastructure/clone failures.
+type RetryTransientCIRequest struct {
+	RepoPath string `json:"repoPath"`
+	ChangeID string `json:"changeId"`
+	HeadSHA  string `json:"headSha,omitempty"`
+}
+
+// TryRetryTransientCI retries a failed CI pipeline in place when all failed non-optional
+// jobs match known transient infrastructure or remote-clone failures and have not already
+// been retried in that pipeline.
+func (a *Activities) TryRetryTransientCI(ctx context.Context, req RetryTransientCIRequest) (bool, error) {
+	retrier := a.CIRetrier
+	if retrier == nil && a.Poller != nil {
+		if r, ok := a.Poller.(TransientCIRetrier); ok {
+			retrier = r
+		}
+	}
+	if retrier == nil && a.VCS != nil {
+		if r, ok := a.VCS.(TransientCIRetrier); ok {
+			retrier = r
+		}
+	}
+	if retrier == nil {
+		return false, nil
+	}
+	return retrier.RetryTransientCI(ctx, req.RepoPath, req.ChangeID, req.HeadSHA)
 }
 
 // GetLiveMergeState fetches live change head, CI source SHA, and default branch HEAD.
