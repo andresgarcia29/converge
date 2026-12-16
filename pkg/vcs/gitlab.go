@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -363,6 +364,183 @@ func (g *GitLabProvider) hasSuccessfulCodeReviewStatus(ctx context.Context, repo
 	for _, st := range statuses {
 		name := strings.TrimSpace(st.Name)
 		if isCodeReviewCheckName(name) && strings.EqualFold(strings.TrimSpace(st.Status), "success") {
+			return true
+		}
+	}
+	return false
+}
+
+const (
+	maxJobTraceFetchBytes   = 1 << 20
+	tailJobTraceInspectSize = 16 << 10
+)
+
+type gitlabPipelineJob struct {
+	ID            int64  `json:"id"`
+	Name          string `json:"name"`
+	Status        string `json:"status"`
+	AllowFailure  bool   `json:"allow_failure"`
+	FailureReason string `json:"failure_reason"`
+}
+
+// RetryTransientCI retries failed jobs in the MR's latest failed pipeline once when all
+// non-optional failures match transient runner or git-clone errors and no external review
+// commit status failed.
+func (g *GitLabProvider) RetryTransientCI(ctx context.Context, repoPath, changeID, headSHA string) (bool, error) {
+	trimmedRepo := strings.TrimSpace(repoPath)
+	trimmedChange := strings.TrimSpace(changeID)
+	if trimmedRepo == "" || trimmedChange == "" {
+		return false, nil
+	}
+
+	mrEndpoint := g.projectAPI(trimmedRepo, "/merge_requests/"+url.PathEscape(trimmedChange))
+	var mr gitlabMRResp
+	if err := doJSONRequest(ctx, g.client, "gitlab", http.MethodGet, mrEndpoint, g.headers(), nil, &mr); err != nil {
+		return false, err
+	}
+	if mr.HeadPipeline == nil || strings.ToLower(strings.TrimSpace(mr.HeadPipeline.Status)) != "failed" {
+		return false, nil
+	}
+	trimmedHead := strings.TrimSpace(headSHA)
+	if trimmedHead != "" && strings.TrimSpace(mr.SHA) != "" && strings.TrimSpace(mr.SHA) != trimmedHead {
+		return false, nil
+	}
+
+	jobsEndpoint := g.projectAPI(trimmedRepo, fmt.Sprintf("/pipelines/%d/jobs?per_page=100&include_retried=true", mr.HeadPipeline.ID))
+	var allJobs []gitlabPipelineJob
+	if err := doJSONRequest(ctx, g.client, "gitlab", http.MethodGet, jobsEndpoint, g.headers(), nil, &allJobs); err != nil {
+		return false, err
+	}
+
+	jobNames := make(map[string]struct{}, len(allJobs))
+	jobAttempts := make(map[string]int, len(allJobs))
+	latestByName := make(map[string]gitlabPipelineJob, len(allJobs))
+	for _, job := range allJobs {
+		name := strings.TrimSpace(job.Name)
+		if name == "" {
+			continue
+		}
+		jobNames[name] = struct{}{}
+		jobAttempts[name]++
+		if prev, ok := latestByName[name]; !ok || job.ID > prev.ID {
+			latestByName[name] = job
+		}
+	}
+
+	if trimmedSHA := strings.TrimSpace(mr.SHA); trimmedSHA != "" {
+		statusEndpoint := g.projectAPI(trimmedRepo, "/repository/commits/"+url.PathEscape(trimmedSHA)+"/statuses?per_page=100")
+		var statuses []struct {
+			Name   string `json:"name"`
+			Status string `json:"status"`
+		}
+		if err := doJSONRequest(ctx, g.client, "gitlab", http.MethodGet, statusEndpoint, g.headers(), nil, &statuses); err == nil {
+			for _, st := range statuses {
+				name := strings.TrimSpace(st.Name)
+				if _, isPipelineJob := jobNames[name]; isPipelineJob {
+					continue
+				}
+				lowerStatus := strings.ToLower(strings.TrimSpace(st.Status))
+				if lowerStatus == "failed" || lowerStatus == "canceled" {
+					return false, nil
+				}
+			}
+		}
+	}
+
+	var toRetry []gitlabPipelineJob
+	for _, job := range latestByName {
+		if job.AllowFailure || strings.ToLower(strings.TrimSpace(job.Status)) != "failed" {
+			continue
+		}
+		if jobAttempts[strings.TrimSpace(job.Name)] > 1 {
+			return false, nil
+		}
+		if isTransientGitLabFailureReason(job.FailureReason) {
+			toRetry = append(toRetry, job)
+			continue
+		}
+		trace, err := g.fetchJobTraceTail(ctx, trimmedRepo, job.ID)
+		if err != nil || !isTransientJobTrace(trace) {
+			return false, nil
+		}
+		toRetry = append(toRetry, job)
+	}
+	if len(toRetry) == 0 {
+		return false, nil
+	}
+
+	sort.Slice(toRetry, func(i, j int) bool {
+		return toRetry[i].ID < toRetry[j].ID
+	})
+	for _, job := range toRetry {
+		retryEndpoint := g.projectAPI(trimmedRepo, fmt.Sprintf("/jobs/%d/retry", job.ID))
+		if err := doJSONRequest(ctx, g.client, "gitlab", http.MethodPost, retryEndpoint, g.headers(), nil, nil); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+func (g *GitLabProvider) fetchJobTraceTail(ctx context.Context, repoPath string, jobID int64) (string, error) {
+	endpoint := g.projectAPI(repoPath, fmt.Sprintf("/jobs/%d/trace", jobID))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return "", err
+	}
+	for k, v := range g.headers() {
+		req.Header.Set(k, v)
+	}
+	resp, err := g.client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxJobTraceFetchBytes))
+	if err != nil {
+		return "", err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", &APIError{Provider: "gitlab", StatusCode: resp.StatusCode, Message: strings.TrimSpace(string(raw))}
+	}
+	if len(raw) > tailJobTraceInspectSize {
+		raw = raw[len(raw)-tailJobTraceInspectSize:]
+	}
+	return string(raw), nil
+}
+
+func isTransientGitLabFailureReason(reason string) bool {
+	switch strings.ToLower(strings.TrimSpace(reason)) {
+	case "runner_system_failure",
+		"stuck_or_timeout_failure",
+		"api_failure",
+		"scheduler_failure",
+		"data_integrity_failure",
+		"stale_schedule":
+		return true
+	default:
+		return false
+	}
+}
+
+func isTransientJobTrace(trace string) bool {
+	lower := strings.ToLower(trace)
+	for _, needle := range []string{
+		"fatal: reference is not a tree:",
+		"could not clone ",
+		"could not read from remote repository",
+		"tls handshake timeout",
+		"i/o timeout",
+		"connection reset by peer",
+		"temporary failure in name resolution",
+		"502 bad gateway",
+		"503 service unavailable",
+		"504 gateway timeout",
+		"eai_again",
+		"etimedout",
+		"econnreset",
+	} {
+		if strings.Contains(lower, needle) {
 			return true
 		}
 	}

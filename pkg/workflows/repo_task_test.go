@@ -75,6 +75,7 @@ func registerBaseActivities(env *testsuite.TestWorkflowEnvironment, acts *activi
 		LiveMainHeadSHA: mainLiveSHA,
 	}, nil).Maybe()
 	env.OnActivity(acts.AtomicMerge, mock.Anything, mock.Anything).Return(nil).Maybe()
+	env.OnActivity(acts.TryRetryTransientCI, mock.Anything, mock.Anything).Return(false, nil).Maybe()
 	env.OnActivity(acts.RecordAudit, mock.Anything, mock.Anything).Return(nil)
 }
 
@@ -1115,4 +1116,213 @@ func TestFormatProofDescription_DependsOnAndAdditionalProofs(t *testing.T) {
 	if strings.Count(body, "`out-of-band-guard`") != 1 {
 		t.Fatalf("expected out-of-band-guard to appear exactly once:\n%s", body)
 	}
+}
+
+func TestRepoTaskWorkflow_TransientCIRetrySkipsRepairAttempt(t *testing.T) {
+	var ts testsuite.WorkflowTestSuite
+	env := ts.NewTestWorkflowEnvironment()
+	acts := &activities.Activities{}
+	env.RegisterActivity(acts)
+	wireLeaseGrantCallbacks(env)
+
+	sandboxCalls := 0
+	retryCalls := 0
+	pollCalls := 0
+
+	env.OnActivity(acts.CheckControlFlags, mock.Anything).Return(activities.ControlFlags{}, nil)
+	env.OnActivity(acts.ResolveRepoPolicy, mock.Anything, mock.Anything).Return(converge.RepoPolicy{
+		RepoPath:       "team-a/payments-api",
+		AllowAutoMerge: true,
+		MinConfidence:  5,
+	}, nil)
+	env.OnActivity(acts.CreateTaskBudget, mock.Anything, mock.Anything).Return(nil).Maybe()
+	env.OnActivity(acts.DeleteTaskBudget, mock.Anything, mock.Anything).Return(nil).Maybe()
+	env.OnActivity(acts.PrepareWorkspace, mock.Anything, mock.Anything).Return(activities.PrepareWorkspaceResult{
+		MainBaseSHA:    "main1",
+		BaseSHA:        "main1",
+		TarballURL:     "https://storage.example/tarball",
+		UploadPatchURL: "https://storage.example/patch",
+		UploadMetaURL:  "https://storage.example/meta",
+	}, nil)
+	env.OnActivity(acts.ExecuteSandbox, mock.Anything, mock.Anything).Return(
+		func(_ context.Context, _ converge.SandboxRequest) (converge.SandboxResult, error) {
+			sandboxCalls++
+			return converge.SandboxResult{
+				ExitCode: 0,
+				PatchURI: "https://storage.example/patch",
+				MetaURI:  "https://storage.example/meta",
+			}, nil
+		},
+	)
+	env.OnActivity(acts.InspectDiffAndPush, mock.Anything, mock.Anything).Return(activities.DiffInspectAndPushResult{
+		HeadSHA:           "head2",
+		ChangedFilesCount: 2,
+	}, nil)
+	env.OnActivity(acts.OpenDraftChange, mock.Anything, mock.Anything).Return(activities.OpenDraftChangeResult{
+		ChangeID: "42",
+	}, nil)
+	env.OnActivity(acts.TryRetryTransientCI, mock.Anything, mock.Anything).Return(
+		func(_ context.Context, req activities.RetryTransientCIRequest) (bool, error) {
+			retryCalls++
+			return req.ChangeID == "42", nil
+		},
+	)
+	env.OnActivity(acts.PollChangeStatus, mock.Anything, mock.Anything).Return(
+		func(_ context.Context, _ activities.PollChangeStatusRequest) (activities.ChangeStatusResult, error) {
+			pollCalls++
+			if pollCalls == 1 {
+				return activities.ChangeStatusResult{
+					CIFinished:      true,
+					CIGreen:         false,
+					CIDiagnostic:    "failed checks: node-typecheck (failed)",
+					CIFailureDigest: "hash-flake",
+				}, nil
+			}
+			return activities.ChangeStatusResult{
+				CIFinished:        true,
+				CIGreen:           true,
+				LiveMergeState:    converge.MergeState{ChangeHeadSHA: "head2", CISourceSHA: "head2", LiveMainHeadSHA: "main1"},
+				HasReviewDecision: true,
+				Review: converge.ReviewDecision{
+					Verdict:         converge.VerdictApproved,
+					ApprovedSHA:     "head2",
+					AuthorActor:     "converge-bot",
+					ApproverActor:   "reviewer-bot",
+					MergeConfidence: 5,
+				},
+			}, nil
+		},
+	)
+	env.OnActivity(acts.GetLiveMergeState, mock.Anything, mock.Anything).Return(converge.MergeState{
+		ChangeHeadSHA:   "head2",
+		CISourceSHA:     "head2",
+		LiveMainHeadSHA: "main1",
+	}, nil)
+	env.OnActivity(acts.AtomicMerge, mock.Anything, mock.Anything).Return(nil)
+	env.OnActivity(acts.RecordAudit, mock.Anything, mock.Anything).Return(nil)
+
+	in := baseTier0Order()
+	in.PollInterval = 2 * time.Second
+	env.ExecuteWorkflow(RepoTaskWorkflow, in)
+	if err := env.GetWorkflowError(); err != nil {
+		t.Fatal(err)
+	}
+	var res RepoTaskResult
+	if err := env.GetWorkflowResult(&res); err != nil {
+		t.Fatal(err)
+	}
+	if res.Outcome != "MERGED" || res.Attempts != 1 || sandboxCalls != 1 || retryCalls != 1 {
+		t.Fatalf("expected MERGED in 1 attempt with 1 retry and 1 sandbox run, got res=%+v sandboxCalls=%d retryCalls=%d", res, sandboxCalls, retryCalls)
+	}
+}
+
+func TestRepoTaskWorkflow_EmptyDiffAfterRedCI_DoesNotReturnNOOP(t *testing.T) {
+	setup := func(t *testing.T) (*testsuite.TestWorkflowEnvironment, *activities.Activities) {
+		t.Helper()
+		var ts testsuite.WorkflowTestSuite
+		env := ts.NewTestWorkflowEnvironment()
+		acts := &activities.Activities{}
+		env.RegisterActivity(acts)
+		wireLeaseGrantCallbacks(env)
+
+		env.OnActivity(acts.CheckControlFlags, mock.Anything).Return(activities.ControlFlags{}, nil)
+		env.OnActivity(acts.ResolveRepoPolicy, mock.Anything, mock.Anything).Return(converge.RepoPolicy{
+			RepoPath:       "team-a/payments-api",
+			AllowAutoMerge: true,
+			MinConfidence:  5,
+		}, nil)
+		env.OnActivity(acts.CreateTaskBudget, mock.Anything, mock.Anything).Return(nil).Maybe()
+		env.OnActivity(acts.DeleteTaskBudget, mock.Anything, mock.Anything).Return(nil).Maybe()
+		env.OnActivity(acts.PrepareWorkspace, mock.Anything, mock.Anything).Return(activities.PrepareWorkspaceResult{
+			MainBaseSHA:    "main1",
+			BaseSHA:        "main1",
+			TarballURL:     "https://storage.example/tarball",
+			UploadPatchURL: "https://storage.example/patch",
+			UploadMetaURL:  "https://storage.example/meta",
+		}, nil)
+		env.OnActivity(acts.ExecuteSandbox, mock.Anything, mock.Anything).Return(converge.SandboxResult{
+			ExitCode: 0,
+			PatchURI: "https://storage.example/patch",
+			MetaURI:  "https://storage.example/meta",
+		}, nil)
+		inspectCalls := 0
+		env.OnActivity(acts.InspectDiffAndPush, mock.Anything, mock.Anything).Return(
+			func(_ context.Context, _ activities.DiffInspectAndPushRequest) (activities.DiffInspectAndPushResult, error) {
+				inspectCalls++
+				if inspectCalls == 1 {
+					return activities.DiffInspectAndPushResult{HeadSHA: "head2", ChangedFilesCount: 1}, nil
+				}
+				return activities.DiffInspectAndPushResult{EmptyDiff: true}, nil
+			},
+		)
+		env.OnActivity(acts.OpenDraftChange, mock.Anything, mock.Anything).Return(activities.OpenDraftChangeResult{
+			ChangeID: "42",
+		}, nil)
+		env.OnActivity(acts.GetLiveMergeState, mock.Anything, mock.Anything).Return(converge.MergeState{
+			ChangeHeadSHA:   "head2",
+			CISourceSHA:     "head2",
+			LiveMainHeadSHA: "main1",
+		}, nil).Maybe()
+		env.OnActivity(acts.TryRetryTransientCI, mock.Anything, mock.Anything).Return(false, nil)
+		env.OnActivity(acts.PollChangeStatus, mock.Anything, mock.Anything).Return(activities.ChangeStatusResult{
+			CIFinished:      true,
+			CIGreen:         false,
+			CIDiagnostic:    "failed checks: go-test (failed)",
+			CIFailureDigest: "hash-test-fail",
+		}, nil)
+		env.OnActivity(acts.RecordAudit, mock.Anything, mock.Anything).Return(nil)
+		return env, acts
+	}
+
+	t.Run("tier0 closes draft MR and returns FAILED", func(t *testing.T) {
+		env, acts := setup(t)
+		closed := false
+		env.OnActivity(acts.CloseChangeAndCleanup, mock.Anything, mock.Anything).Return(
+			func(_ context.Context, _ activities.CloseChangeRequest) error {
+				closed = true
+				return nil
+			},
+		)
+
+		in := baseTier0Order()
+		in.PollInterval = 2 * time.Second
+		env.ExecuteWorkflow(RepoTaskWorkflow, in)
+		if err := env.GetWorkflowError(); err != nil {
+			t.Fatal(err)
+		}
+		var res RepoTaskResult
+		if err := env.GetWorkflowResult(&res); err != nil {
+			t.Fatal(err)
+		}
+		if res.Outcome != "FAILED" || res.Reason != "ci_failed:hash-test-fail" || !closed {
+			t.Fatalf("expected FAILED with closed MR, got res=%+v closed=%v", res, closed)
+		}
+	})
+
+	t.Run("tier1 escalates MR with ci_failed_human_takeover", func(t *testing.T) {
+		env, acts := setup(t)
+		ready := false
+		env.OnActivity(acts.MarkChangeReady, mock.Anything, mock.Anything).Return(
+			func(_ context.Context, _ activities.MarkChangeReadyRequest) error {
+				ready = true
+				return nil
+			},
+		)
+
+		in := baseTier0Order()
+		in.Order.Tier = converge.AutonomyTier1Scoped
+		in.EffectiveTier = converge.AutonomyTier1Scoped
+		in.PollInterval = 2 * time.Second
+		env.ExecuteWorkflow(RepoTaskWorkflow, in)
+		if err := env.GetWorkflowError(); err != nil {
+			t.Fatal(err)
+		}
+		var res RepoTaskResult
+		if err := env.GetWorkflowResult(&res); err != nil {
+			t.Fatal(err)
+		}
+		if res.Outcome != "ESCALATED" || res.Reason != "ci_failed_human_takeover" || !ready {
+			t.Fatalf("expected ESCALATED ci_failed_human_takeover with ready MR, got res=%+v ready=%v", res, ready)
+		}
+	})
 }
