@@ -4,29 +4,56 @@ import (
 	"fmt"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
-// Registry maintains thread-safe counters exported in Prometheus text exposition format.
+var sandboxDurationBounds = []float64{10, 30, 60, 120, 300, 600, 1200, 1800}
+
+// Registry maintains thread-safe counters, gauges, and histograms exported in Prometheus text exposition format.
 type Registry struct {
-	mu               sync.Mutex
-	runOutcomes      map[string]int64
-	autoMergeDenials map[string]int64
-	vcsRequests      map[string]int64
-	egressRequests   map[string]int64
-	llmTokens        map[string]int64
+	Now func() time.Time
+
+	mu                     sync.Mutex
+	runOutcomes            map[string]int64
+	autoMergeDenials       map[string]int64
+	vcsRequests            map[string]int64
+	egressRequests         map[string]int64
+	llmTokens              map[string]int64
+	sandboxRuns            map[string]int64
+	sandboxDurationBuckets []int64
+	sandboxDurationSum     float64
+	sandboxDurationCount   int64
+	janitorSweeps          map[string]int64
+	janitorCleaned         map[string]int64
+	janitorLastSuccess     map[string]float64
+	previewActions         map[string]int64
 }
 
 // NewRegistry creates an initialized Prometheus metrics Registry.
 func NewRegistry() *Registry {
 	return &Registry{
-		runOutcomes:      make(map[string]int64),
-		autoMergeDenials: make(map[string]int64),
-		vcsRequests:      make(map[string]int64),
-		egressRequests:   make(map[string]int64),
-		llmTokens:        make(map[string]int64),
+		runOutcomes:            make(map[string]int64),
+		autoMergeDenials:       make(map[string]int64),
+		vcsRequests:            make(map[string]int64),
+		egressRequests:         make(map[string]int64),
+		llmTokens:              make(map[string]int64),
+		sandboxRuns:            make(map[string]int64),
+		sandboxDurationBuckets: make([]int64, len(sandboxDurationBounds)),
+		janitorSweeps:          make(map[string]int64),
+		janitorCleaned:         make(map[string]int64),
+		janitorLastSuccess:     make(map[string]float64),
+		previewActions:         make(map[string]int64),
 	}
+}
+
+func (r *Registry) currentTime() time.Time {
+	if r.Now != nil {
+		return r.Now()
+	}
+	return time.Now()
 }
 
 // IncRunOutcome increments converge_runs_total{outcome="..."}.
@@ -68,7 +95,56 @@ func (r *Registry) AddTokens(kind string, count int64) {
 	r.llmTokens[kind] += count
 }
 
-// Render returns deterministic Prometheus text exposition output for all recorded counters.
+// IncSandboxRun increments converge_sandbox_runs_total{outcome="..."}.
+func (r *Registry) IncSandboxRun(outcome string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.sandboxRuns[outcome]++
+}
+
+// ObserveSandboxDuration records a sandbox execution duration in converge_sandbox_duration_seconds.
+func (r *Registry) ObserveSandboxDuration(seconds float64) {
+	if seconds < 0 {
+		seconds = 0
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.sandboxDurationBuckets) != len(sandboxDurationBounds) {
+		r.sandboxDurationBuckets = make([]int64, len(sandboxDurationBounds))
+	}
+	for i, bound := range sandboxDurationBounds {
+		if seconds <= bound {
+			r.sandboxDurationBuckets[i]++
+		}
+	}
+	r.sandboxDurationSum += seconds
+	r.sandboxDurationCount++
+}
+
+// IncJanitorSweep records a janitor sweep execution, cleaned object count, and last-success timestamp.
+func (r *Registry) IncJanitorSweep(sweep, outcome string, cleaned int) {
+	now := r.currentTime().UTC()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	key := sweep + "\x00" + outcome
+	r.janitorSweeps[key]++
+	if cleaned > 0 {
+		r.janitorCleaned[sweep] += int64(cleaned)
+	}
+	if outcome == "ok" {
+		r.janitorLastSuccess[sweep] = float64(now.Unix())
+	}
+}
+
+// IncPreviewAction increments converge_preview_actions_total{action="...",outcome="..."}.
+func (r *Registry) IncPreviewAction(action, outcome string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	key := action + "\x00" + outcome
+	r.previewActions[key]++
+}
+
+// Render returns deterministic Prometheus text exposition output for all recorded metrics.
 func (r *Registry) Render() string {
 	r.mu.Lock()
 	runSnap := copyMap(r.runOutcomes)
@@ -76,6 +152,14 @@ func (r *Registry) Render() string {
 	vcsSnap := copyMap(r.vcsRequests)
 	egressSnap := copyMap(r.egressRequests)
 	tokenSnap := copyMap(r.llmTokens)
+	sandboxRunSnap := copyMap(r.sandboxRuns)
+	durBucketsSnap := append([]int64(nil), r.sandboxDurationBuckets...)
+	durSumSnap := r.sandboxDurationSum
+	durCountSnap := r.sandboxDurationCount
+	janitorSweepSnap := copyMap(r.janitorSweeps)
+	janitorCleanedSnap := copyMap(r.janitorCleaned)
+	janitorLastSuccessSnap := copyFloatMap(r.janitorLastSuccess)
+	previewActionSnap := copyMap(r.previewActions)
 	r.mu.Unlock()
 
 	var b strings.Builder
@@ -84,6 +168,12 @@ func (r *Registry) Render() string {
 	writeCounterTwoLabels(&b, "converge_vcs_requests_total", "VCS API requests partitioned by provider and status.", "provider", "status", vcsSnap)
 	writeCounterSingleLabel(&b, "converge_egress_requests_total", "Egress proxy requests partitioned by HTTP/gate status.", "status", egressSnap)
 	writeCounterSingleLabel(&b, "converge_llm_tokens_total", "LLM tokens observed across builder telemetry.", "kind", tokenSnap)
+	writeCounterSingleLabel(&b, "converge_sandbox_runs_total", "Sandbox execution outcomes partitioned by outcome.", "outcome", sandboxRunSnap)
+	writeHistogram(&b, "converge_sandbox_duration_seconds", "Sandbox execution duration in seconds.", sandboxDurationBounds, durBucketsSnap, durSumSnap, durCountSnap)
+	writeCounterTwoLabels(&b, "converge_janitor_sweeps_total", "Janitor sweep runs partitioned by sweep and outcome.", "sweep", "outcome", janitorSweepSnap)
+	writeCounterSingleLabel(&b, "converge_janitor_cleaned_total", "Items cleaned by janitor sweeps partitioned by sweep.", "sweep", janitorCleanedSnap)
+	writeGaugeSingleLabel(&b, "converge_janitor_last_success_timestamp_seconds", "Unix timestamp of last successful janitor sweep partitioned by sweep.", "sweep", janitorLastSuccessSnap)
+	writeCounterTwoLabels(&b, "converge_preview_actions_total", "Ephemeral preview actions partitioned by action and outcome.", "action", "outcome", previewActionSnap)
 	return b.String()
 }
 
@@ -100,6 +190,14 @@ func (r *Registry) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 
 func copyMap(src map[string]int64) map[string]int64 {
 	dst := make(map[string]int64, len(src))
+	for k, v := range src {
+		dst[k] = v
+	}
+	return dst
+}
+
+func copyFloatMap(src map[string]float64) map[string]float64 {
+	dst := make(map[string]float64, len(src))
 	for k, v := range src {
 		dst[k] = v
 	}
@@ -123,6 +221,37 @@ func writeCounterTwoLabels(b *strings.Builder, name, help, key1, key2 string, da
 		v1, v2, _ := strings.Cut(k, "\x00")
 		fmt.Fprintf(b, "%s{%s=\"%s\",%s=\"%s\"} %d\n", name, key1, escapeLabelValue(v1), key2, escapeLabelValue(v2), data[k])
 	}
+}
+
+func writeGaugeSingleLabel(b *strings.Builder, name, help, labelKey string, data map[string]float64) {
+	fmt.Fprintf(b, "# HELP %s %s\n", name, help)
+	fmt.Fprintf(b, "# TYPE %s gauge\n", name)
+	keys := make([]string, 0, len(data))
+	for k := range data {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		fmt.Fprintf(b, "%s{%s=\"%s\"} %s\n", name, labelKey, escapeLabelValue(k), strconv.FormatFloat(data[k], 'f', -1, 64))
+	}
+}
+
+func writeHistogram(b *strings.Builder, name, help string, bounds []float64, buckets []int64, sum float64, count int64) {
+	fmt.Fprintf(b, "# HELP %s %s\n", name, help)
+	fmt.Fprintf(b, "# TYPE %s histogram\n", name)
+	if count == 0 {
+		return
+	}
+	for i, bound := range bounds {
+		var c int64
+		if i < len(buckets) {
+			c = buckets[i]
+		}
+		fmt.Fprintf(b, "%s_bucket{le=\"%s\"} %d\n", name, strconv.FormatFloat(bound, 'g', -1, 64), c)
+	}
+	fmt.Fprintf(b, "%s_bucket{le=\"+Inf\"} %d\n", name, count)
+	fmt.Fprintf(b, "%s_sum %s\n", name, strconv.FormatFloat(sum, 'f', -1, 64))
+	fmt.Fprintf(b, "%s_count %d\n", name, count)
 }
 
 func sortedKeys(m map[string]int64) []string {

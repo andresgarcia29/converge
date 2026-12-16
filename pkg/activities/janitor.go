@@ -55,13 +55,21 @@ func (a *Activities) requireJanitor(op string) (JanitorSweeper, error) {
 	return a.Janitor, nil
 }
 
+func (a *Activities) recordJanitorSweep(sweep string, res JanitorSweepResult, err error) {
+	if a.OnJanitorSweep != nil {
+		a.OnJanitorSweep(sweep, res, err)
+	}
+}
+
 // SweepOrphanDrafts removes stale temporary feature branches or scratch drafts left behind by failed runs.
 func (a *Activities) SweepOrphanDrafts(ctx context.Context, req JanitorSweepRequest) (JanitorSweepResult, error) {
 	j, err := a.requireJanitor("SweepOrphanDrafts")
 	if err != nil {
 		return JanitorSweepResult{}, err
 	}
-	return j.SweepOrphanDrafts(ctx, req)
+	res, err := j.SweepOrphanDrafts(ctx, req)
+	a.recordJanitorSweep("orphan_drafts", res, err)
+	return res, err
 }
 
 // SweepOrphanSandboxes terminates and reclaims sandbox runs whose parent workflows no longer exist.
@@ -70,7 +78,9 @@ func (a *Activities) SweepOrphanSandboxes(ctx context.Context, req JanitorSweepR
 	if err != nil {
 		return JanitorSweepResult{}, err
 	}
-	return j.SweepOrphanSandboxes(ctx, req)
+	res, err := j.SweepOrphanSandboxes(ctx, req)
+	a.recordJanitorSweep("orphan_sandboxes", res, err)
+	return res, err
 }
 
 // SweepAbandonedChanges closes stale bot-authored draft changes after the configured inactivity TTL.
@@ -79,7 +89,9 @@ func (a *Activities) SweepAbandonedChanges(ctx context.Context, req JanitorSweep
 	if err != nil {
 		return JanitorSweepResult{}, err
 	}
-	return j.SweepAbandonedChanges(ctx, req)
+	res, err := j.SweepAbandonedChanges(ctx, req)
+	a.recordJanitorSweep("abandoned_changes", res, err)
+	return res, err
 }
 
 // SweepResolvedDigests closes resolved fleet digest threads whose constituent changes have settled.
@@ -88,7 +100,9 @@ func (a *Activities) SweepResolvedDigests(ctx context.Context, req JanitorSweepR
 	if err != nil {
 		return JanitorSweepResult{}, err
 	}
-	return j.SweepResolvedDigests(ctx, req)
+	res, err := j.SweepResolvedDigests(ctx, req)
+	a.recordJanitorSweep("resolved_digests", res, err)
+	return res, err
 }
 
 // SweepHealthAudit checks enrolled group webhooks and bot token expiration when supported by Janitor.
@@ -98,9 +112,13 @@ func (a *Activities) SweepHealthAudit(ctx context.Context, req JanitorSweepReque
 		return JanitorSweepResult{}, err
 	}
 	if hs, ok := j.(HealthAuditSweeper); ok {
-		return hs.AuditHealth(ctx, req)
+		res, err := hs.AuditHealth(ctx, req)
+		a.recordJanitorSweep("health_audit", res, err)
+		return res, err
 	}
-	return JanitorSweepResult{}, nil
+	res := JanitorSweepResult{}
+	a.recordJanitorSweep("health_audit", res, nil)
+	return res, nil
 }
 
 // SweepStalePreviews cleans up expired ephemeral preview environments when supported by Janitor.
@@ -110,7 +128,11 @@ func (a *Activities) SweepStalePreviews(ctx context.Context, req JanitorSweepReq
 		return JanitorSweepResult{}, err
 	}
 	if ps, ok := j.(PreviewSweeper); ok {
-		return ps.SweepStalePreviews(ctx, req)
+		res, err := ps.SweepStalePreviews(ctx, req)
+		a.recordJanitorSweep("stale_previews", res, err)
+		return res, err
 	}
-	return JanitorSweepResult{}, nil
+	res := JanitorSweepResult{}
+	a.recordJanitorSweep("stale_previews", res, nil)
+	return res, nil
 }

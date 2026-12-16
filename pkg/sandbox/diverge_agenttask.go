@@ -340,6 +340,7 @@ func (e *DivergeAgentTaskExecutor) watchLoop(ctx context.Context, name string, r
 				e.bestEffortDelete(objectURL)
 				return converge.SandboxResult{DurationMS: e.now().Sub(started).Milliseconds()}, ctx.Err()
 			}
+			converge.RecordSandboxPhase(ctx, "Watching")
 			if e.onHeartbeat != nil {
 				e.onHeartbeat("Watching")
 			}
@@ -406,8 +407,11 @@ func (e *DivergeAgentTaskExecutor) watchOnce(ctx context.Context, name, resource
 		if ev.Type == "ERROR" {
 			return converge.SandboxResult{}, lastRV, false, errWatchUnsupported
 		}
-		if e.onHeartbeat != nil && ev.Object.Status.Phase != "" {
-			e.onHeartbeat(ev.Object.Status.Phase)
+		if ev.Object.Status.Phase != "" {
+			converge.RecordSandboxPhase(ctx, ev.Object.Status.Phase)
+			if e.onHeartbeat != nil {
+				e.onHeartbeat(ev.Object.Status.Phase)
+			}
 		}
 		if res, done, termErr := e.evaluateTerminalState(name, &ev.Object, req, started); done {
 			return res, lastRV, true, termErr
@@ -427,8 +431,11 @@ func (e *DivergeAgentTaskExecutor) pollLoop(ctx context.Context, name string, re
 			return converge.SandboxResult{DurationMS: e.now().Sub(started).Milliseconds()}, fmt.Errorf("poll AgentTask %s: %w", name, err)
 		}
 
-		if e.onHeartbeat != nil && cur.Status.Phase != "" {
-			e.onHeartbeat(cur.Status.Phase)
+		if cur.Status.Phase != "" {
+			converge.RecordSandboxPhase(ctx, cur.Status.Phase)
+			if e.onHeartbeat != nil {
+				e.onHeartbeat(cur.Status.Phase)
+			}
 		}
 		if res, done, termErr := e.evaluateTerminalState(name, &cur, req, started); done {
 			return res, termErr

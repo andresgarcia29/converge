@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"go.temporal.io/sdk/activity"
@@ -139,6 +140,9 @@ type Activities struct {
 	TraceSink                converge.TraceSink
 	Janitor                  JanitorSweeper
 	OnAudit                  func(rec AuditRecord)
+	OnAutoMergeDenial        func(reason string)
+	OnSandboxComplete        func(res converge.SandboxResult, err error)
+	OnJanitorSweep           func(sweep string, res JanitorSweepResult, err error)
 	OnDraftOpened            func(repoPath, changeID, workflowID string)
 	SandboxHeartbeatInterval time.Duration
 }
@@ -283,6 +287,11 @@ func (a *Activities) ExecuteSandbox(ctx context.Context, req converge.SandboxReq
 		return converge.SandboxResult{}, temporal.NewNonRetryableApplicationError("sandbox executor not configured", "ERR_CONFIG", nil)
 	}
 	safeRecordHeartbeat(ctx, fmt.Sprintf("starting sandbox for %s", req.RepoPath))
+	var lastPhase atomic.Value
+	execCtx := converge.WithSandboxHeartbeat(ctx, func(phase string) {
+		lastPhase.Store(phase)
+		safeRecordHeartbeat(ctx, fmt.Sprintf("running sandbox for %s (%s)", req.RepoPath, phase))
+	})
 	interval := a.SandboxHeartbeatInterval
 	if interval <= 0 {
 		interval = defaultSandboxHeartbeatInterval
@@ -300,18 +309,27 @@ func (a *Activities) ExecuteSandbox(ctx context.Context, req converge.SandboxReq
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				safeRecordHeartbeat(ctx, fmt.Sprintf("running sandbox for %s", req.RepoPath))
+				phase, _ := lastPhase.Load().(string)
+				if phase != "" {
+					safeRecordHeartbeat(ctx, fmt.Sprintf("running sandbox for %s (%s)", req.RepoPath, phase))
+				} else {
+					safeRecordHeartbeat(ctx, fmt.Sprintf("running sandbox for %s", req.RepoPath))
+				}
 			}
 		}
 	}()
-	res, err := a.Sandbox.Execute(ctx, req)
+	res, err := a.Sandbox.Execute(execCtx, req)
 	close(stopHB)
 	<-hbDone
-	if err != nil {
-		return res, err
+	finalErr := err
+	if finalErr == nil && res.ExitCode != 0 {
+		finalErr = fmt.Errorf("sandbox exited with code %d", res.ExitCode)
 	}
-	if res.ExitCode != 0 {
-		return res, fmt.Errorf("sandbox exited with code %d", res.ExitCode)
+	if a.OnSandboxComplete != nil {
+		a.OnSandboxComplete(res, finalErr)
+	}
+	if finalErr != nil {
+		return res, finalErr
 	}
 	return res, nil
 }
@@ -483,6 +501,11 @@ func (a *Activities) RecordAudit(ctx context.Context, rec AuditRecord) error {
 	}
 	if a.OnAudit != nil {
 		a.OnAudit(rec)
+	}
+	if a.OnAutoMergeDenial != nil && rec.Outcome == "ESCALATED" {
+		if reason, ok := converge.NormalizeAutoMergeDenialReason(rec.Reason); ok {
+			a.OnAutoMergeDenial(reason)
+		}
 	}
 	return nil
 }

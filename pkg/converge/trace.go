@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"sync"
 	"time"
 )
@@ -50,4 +51,34 @@ func (s *NDJSONTraceSink) Record(_ context.Context, ev TraceEvent) error {
 	defer s.mu.Unlock()
 	_, err = s.w.Write(append(b, '\n'))
 	return err
+}
+
+// SlogTraceSink writes control-plane transition events as structured slog records.
+type SlogTraceSink struct {
+	logger *slog.Logger
+}
+
+// NewSlogTraceSink returns a SlogTraceSink backed by logger.
+func NewSlogTraceSink(logger *slog.Logger) *SlogTraceSink {
+	return &SlogTraceSink{logger: logger}
+}
+
+// Record logs ev with structured control-plane attributes.
+func (s *SlogTraceSink) Record(ctx context.Context, ev TraceEvent) error {
+	if s == nil || s.logger == nil {
+		return nil
+	}
+	attrs := []any{
+		"run_id", ev.RunID,
+		"action", ev.Action,
+		"state", ev.State,
+		"repo", ev.Repo,
+		"attempt", ev.Attempt,
+		"epoch", ev.Epoch,
+	}
+	if len(ev.Metadata) > 0 {
+		attrs = append(attrs, "metadata", ev.Metadata)
+	}
+	s.logger.InfoContext(ctx, "converge.trace", attrs...)
+	return nil
 }

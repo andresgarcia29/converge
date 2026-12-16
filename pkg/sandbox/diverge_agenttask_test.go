@@ -796,3 +796,46 @@ func TestDivergeAgentTaskExecutor_ExplicitPreviewGuard(t *testing.T) {
 		}
 	})
 }
+
+func TestDivergeAgentTaskExecutor_ContextHeartbeatPhasePropagation(t *testing.T) {
+	var pollCount atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/agenttasks"):
+			w.WriteHeader(http.StatusCreated)
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/agenttasks/converge-"):
+			n := pollCount.Add(1)
+			phase := "Pending"
+			if n == 2 {
+				phase = "Active"
+			} else if n >= 3 {
+				phase = "Completed"
+			}
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"status": map[string]interface{}{"phase": phase},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	exec, err := NewDivergeAgentTaskExecutor(DivergeAgentTaskConfig{
+		APIServerURL: srv.URL,
+		PollInterval: time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var ctxPhases []string
+	ctx := converge.WithSandboxHeartbeat(t.Context(), func(phase string) {
+		ctxPhases = append(ctxPhases, phase)
+	})
+	if _, err := exec.Execute(ctx, converge.SandboxRequest{RunID: "ctx-hb-1", Command: "test"}); err != nil {
+		t.Fatalf("Execute() error = %v", err)
+	}
+	if !slices.Equal(ctxPhases, []string{"Pending", "Active", "Completed"}) {
+		t.Fatalf("ctxPhases = %v, want [Pending Active Completed]", ctxPhases)
+	}
+}

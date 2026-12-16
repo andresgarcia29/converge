@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestRegistry_MetricsAndHTTP(t *testing.T) {
@@ -50,6 +51,44 @@ func TestRegistry_MetricsAndHTTP(t *testing.T) {
 		`converge_egress_requests_total{status="200"} 10`,
 		`converge_llm_tokens_total{kind="input"} 1500`,
 		`converge_llm_tokens_total{kind="cache_read"} 1200`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("missing line %q in metrics output:\n%s", want, body)
+		}
+	}
+}
+
+func TestRegistry_SandboxJanitorAndPreviewMetrics(t *testing.T) {
+	now := time.Unix(1700000000, 0).UTC()
+	reg := NewRegistry()
+	reg.Now = func() time.Time { return now }
+
+	reg.IncSandboxRun("ok")
+	reg.IncSandboxRun("failed")
+	reg.ObserveSandboxDuration(-5)
+	reg.ObserveSandboxDuration(25)
+	reg.ObserveSandboxDuration(2000)
+
+	reg.IncJanitorSweep("stale_previews", "ok", 3)
+	now = now.Add(time.Minute)
+	reg.IncJanitorSweep("stale_previews", "error", 0)
+	reg.IncPreviewAction("ensure", "quota_exceeded")
+
+	body := reg.Render()
+	for _, want := range []string{
+		`converge_sandbox_runs_total{outcome="ok"} 1`,
+		`converge_sandbox_runs_total{outcome="failed"} 1`,
+		`converge_sandbox_duration_seconds_bucket{le="10"} 1`,
+		`converge_sandbox_duration_seconds_bucket{le="30"} 2`,
+		`converge_sandbox_duration_seconds_bucket{le="1800"} 2`,
+		`converge_sandbox_duration_seconds_bucket{le="+Inf"} 3`,
+		`converge_sandbox_duration_seconds_sum 2025`,
+		`converge_sandbox_duration_seconds_count 3`,
+		`converge_janitor_sweeps_total{sweep="stale_previews",outcome="ok"} 1`,
+		`converge_janitor_sweeps_total{sweep="stale_previews",outcome="error"} 1`,
+		`converge_janitor_cleaned_total{sweep="stale_previews"} 3`,
+		`converge_janitor_last_success_timestamp_seconds{sweep="stale_previews"} 1700000000`,
+		`converge_preview_actions_total{action="ensure",outcome="quota_exceeded"} 1`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("missing line %q in metrics output:\n%s", want, body)
