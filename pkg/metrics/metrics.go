@@ -123,7 +123,6 @@ func (r *Registry) ObserveSandboxDuration(seconds float64) {
 
 // IncJanitorSweep records a janitor sweep execution, cleaned object count, and last-success timestamp.
 func (r *Registry) IncJanitorSweep(sweep, outcome string, cleaned int) {
-	now := r.currentTime().UTC()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	key := sweep + "\x00" + outcome
@@ -132,7 +131,9 @@ func (r *Registry) IncJanitorSweep(sweep, outcome string, cleaned int) {
 		r.janitorCleaned[sweep] += int64(cleaned)
 	}
 	if outcome == "ok" {
-		r.janitorLastSuccess[sweep] = float64(now.Unix())
+		if ts := float64(r.currentTime().UTC().Unix()); ts > r.janitorLastSuccess[sweep] {
+			r.janitorLastSuccess[sweep] = ts
+		}
 	}
 }
 

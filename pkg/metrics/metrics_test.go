@@ -70,7 +70,9 @@ func TestRegistry_SandboxJanitorAndPreviewMetrics(t *testing.T) {
 	reg.ObserveSandboxDuration(2000)
 
 	reg.IncJanitorSweep("stale_previews", "ok", 3)
-	now = now.Add(time.Minute)
+	now = now.Add(-10 * time.Second)
+	reg.IncJanitorSweep("stale_previews", "ok", 0)
+	now = now.Add(70 * time.Second)
 	reg.IncJanitorSweep("stale_previews", "error", 0)
 	reg.IncPreviewAction("ensure", "quota_exceeded")
 
@@ -84,7 +86,7 @@ func TestRegistry_SandboxJanitorAndPreviewMetrics(t *testing.T) {
 		`converge_sandbox_duration_seconds_bucket{le="+Inf"} 3`,
 		`converge_sandbox_duration_seconds_sum 2025`,
 		`converge_sandbox_duration_seconds_count 3`,
-		`converge_janitor_sweeps_total{sweep="stale_previews",outcome="ok"} 1`,
+		`converge_janitor_sweeps_total{sweep="stale_previews",outcome="ok"} 2`,
 		`converge_janitor_sweeps_total{sweep="stale_previews",outcome="error"} 1`,
 		`converge_janitor_cleaned_total{sweep="stale_previews"} 3`,
 		`converge_janitor_last_success_timestamp_seconds{sweep="stale_previews"} 1700000000`,

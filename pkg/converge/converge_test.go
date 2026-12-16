@@ -236,7 +236,7 @@ func TestNormalizeAutoMergeDenialReason(t *testing.T) {
 
 func TestSandboxHeartbeatContext(t *testing.T) {
 	// Nil callback / missing callback must be safe no-ops.
-	RecordSandboxPhase(nil, "Pending")
+	RecordSandboxPhase(nil, "Pending") //nolint:staticcheck // intentionally verifies nil-context safety
 	RecordSandboxPhase(WithSandboxHeartbeat(t.Context(), nil), "Pending")
 
 	var phases []string
