@@ -13,7 +13,9 @@ import (
 	convergev1 "github.com/divergedev/converge/gen/converge/v1"
 	"github.com/divergedev/converge/gen/converge/v1/convergev1connect"
 	"github.com/divergedev/converge/pkg/activities"
+	"github.com/divergedev/converge/pkg/auth"
 	"github.com/divergedev/converge/pkg/converge"
+	"github.com/divergedev/converge/pkg/residency"
 	"github.com/divergedev/converge/pkg/workflows"
 	"github.com/protocgen/proto2mcp/pkg/mcpruntime"
 	sdkclient "go.temporal.io/sdk/client"
@@ -464,8 +466,8 @@ func TestProto2MCP_RegisterConvergeServiceTools(t *testing.T) {
 	srv.RegisterMCP(reg, "mcp-secret")
 
 	tools := reg.Tools()
-	if len(tools) != 6 {
-		t.Fatalf("expected 6 MCP tools from ConvergeService, got %d", len(tools))
+	if len(tools) != 40 {
+		t.Fatalf("expected 40 MCP tools from ConvergeService, got %d", len(tools))
 	}
 	for _, tool := range tools {
 		var schema map[string]any
@@ -599,8 +601,8 @@ func TestMCPHTTPHandler_AuthInitializeListAndCall(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = resp.Body.Close()
-	if listOut.Error != nil || len(listOut.Result.Tools) != 6 {
-		t.Fatalf("expected 6 tools, got err=%+v len=%d", listOut.Error, len(listOut.Result.Tools))
+	if listOut.Error != nil || len(listOut.Result.Tools) != 40 {
+		t.Fatalf("expected 40 tools, got err=%+v len=%d", listOut.Error, len(listOut.Result.Tools))
 	}
 	seenTools := make(map[string]bool, len(listOut.Result.Tools))
 	for i, tool := range listOut.Result.Tools {
@@ -674,5 +676,585 @@ func TestMCPHTTPHandler_AuthInitializeListAndCall(t *testing.T) {
 	_ = resp.Body.Close()
 	if parseOut.Error == nil || parseOut.Error.Code != -32700 {
 		t.Fatalf("expected -32700 for malformed JSON, got %+v", parseOut)
+	}
+}
+
+type stubDirectory struct {
+	scopes map[string]auth.RepoScope
+	enrich func(auth.Principal) auth.Principal
+}
+
+func (d stubDirectory) Enrich(_ context.Context, p auth.Principal) (auth.Principal, error) {
+	if d.enrich != nil {
+		return d.enrich(p), nil
+	}
+	return p, nil
+}
+
+func (d stubDirectory) ResolveRepoScope(_ context.Context, repoPath string) (auth.RepoScope, error) {
+	if s, ok := d.scopes[repoPath]; ok {
+		return s, nil
+	}
+	return auth.RepoScope{RepoPath: repoPath}, nil
+}
+
+func TestServer_SSO_Identity_MCP_OBO_ActorInjection_AndResidency(t *testing.T) {
+	gwAuth, err := auth.NewGatewayHeaderAuthenticator(auth.GatewayHeaderConfig{
+		HMACSecret:        "gw-hmac-secret",
+		SessionRefreshURL: "https://auth.example.com/refresh",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	chain := &auth.ChainAuthenticator{
+		Authenticators: []auth.Authenticator{
+			gwAuth,
+			auth.NewStaticTokenAuthenticator("svc-tok"),
+		},
+	}
+	polEng, err := auth.NewPolicyEngine(auth.DefaultPolicy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	resCfg, err := residency.LoadConfig([]byte(`
+mode: sovereign_cell
+cell_region: eu
+allowed_cloud_regions: ["europe-west4"]
+auth:
+  require_principal_region_claim: true
+  allowed_principal_regions: ["eu"]
+repos:
+  allowed_data_regions: ["eu"]
+  require_explicit_repo_region: true
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctrl := &spyAborterController{}
+	srv := NewServer(Config{
+		Authenticator: chain,
+		Directory: stubDirectory{
+			scopes: map[string]auth.RepoScope{
+				"acme/service": {RepoPath: "acme/service", Team: "platform", DataRegion: "eu"},
+				"acme/eu-svc":  {RepoPath: "acme/eu-svc", Team: "platform", DataRegion: "eu"},
+				"acme/us-svc":  {RepoPath: "acme/us-svc", Team: "platform", DataRegion: "us"},
+			},
+			enrich: func(p auth.Principal) auth.Principal {
+				if p.ID == "alice@example.com" {
+					p.ScopedRoles = map[string]string{"team:platform": "lead"}
+				}
+				return p
+			},
+		},
+		Authorizer:          polEng,
+		Residency:           resCfg,
+		ConfirmationBaseURL: "https://factory.eu.example.com",
+		Controller:          ctrl,
+		ControlFlags:        stubControlFlagsProvider{},
+	})
+
+	mux := http.NewServeMux()
+	srv.Register(mux)
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	client := convergev1connect.NewConvergeServiceClient(ts.Client(), ts.URL)
+	ctx := t.Context()
+
+	setGW := func(h http.Header, email, groups, regions string) {
+		tsStr := time.Now().UTC().Format(time.RFC3339)
+		h.Set("X-Auth-Request-Email", email)
+		h.Set("X-Auth-Request-Groups", groups)
+		h.Set("X-Auth-Request-Regions", regions)
+		h.Set("X-Converge-Proxy-Timestamp", tsStr)
+		h.Set("X-Converge-Proxy-Signature", auth.SignGatewayHeaders("gw-hmac-secret", auth.GatewaySignedHeaders{
+			Timestamp: tsStr,
+			Email:     email,
+			Groups:    groups,
+			Regions:   regions,
+		}))
+		h.Set("Sec-Fetch-Site", "same-origin")
+		h.Set("X-Verified-Principal", "spoofed-admin")
+	}
+
+	// 1. GetCallerIdentity returns enriched SSO identity, cellRegion, and capabilities.
+	idReq := connect.NewRequest(&convergev1.GetCallerIdentityRequest{})
+	setGW(idReq.Header(), "alice@example.com", "security-auditor", "eu")
+	idResp, err := client.GetCallerIdentity(ctx, idReq)
+	if err != nil {
+		t.Fatalf("GetCallerIdentity failed: %v", err)
+	}
+	idMsg := idResp.Msg.GetIdentity()
+	if idMsg.GetId() != "alice@example.com" || idMsg.GetCellRegion() != "eu" || !idMsg.GetCapabilities().GetCanExplainAuthz() || !idMsg.GetCapabilities().GetInteractiveWebSession() {
+		t.Fatalf("unexpected CallerIdentity: %+v", idMsg)
+	}
+
+	// 2. ExplainAuthz returns evaluation trace for authorized auditor.
+	expReq := connect.NewRequest(&convergev1.ExplainAuthzRequest{
+		Action:   string(auth.ActionFleetRollout),
+		RepoPath: "acme/eu-svc",
+	})
+	setGW(expReq.Header(), "alice@example.com", "security-auditor", "eu")
+	expResp, err := client.ExplainAuthz(ctx, expReq)
+	if err != nil {
+		t.Fatalf("ExplainAuthz failed: %v", err)
+	}
+	if expResp.Msg.GetAllowed() || len(expResp.Msg.GetEvaluationTrace()) == 0 {
+		t.Fatalf("unexpected ExplainAuthzResponse: %+v", expResp.Msg)
+	}
+
+	// 3. Verified Principal.ID overrides client-supplied Actor on AbortTask and AbortChange.
+	abortReq := connect.NewRequest(&convergev1.AbortTaskRequest{
+		WorkflowId: "wf-1",
+		Reason:     "manual_stop",
+		Actor:      "spoofed-client-actor",
+	})
+	setGW(abortReq.Header(), "alice@example.com", "lead", "eu")
+	if _, err := client.AbortTask(ctx, abortReq); err != nil {
+		t.Fatalf("AbortTask failed: %v", err)
+	}
+	if ctrl.abortActor != "alice@example.com" {
+		t.Fatalf("expected verified Principal.ID actor, got %q", ctrl.abortActor)
+	}
+
+	acReq := connect.NewRequest(&convergev1.AbortChangeRequest{
+		Spec: &convergev1.AbortChangeSpec{
+			RepoPath: "acme/eu-svc",
+			ChangeId: "42",
+			Actor:    "spoofed-client-actor",
+		},
+	})
+	setGW(acReq.Header(), "alice@example.com", "lead", "eu")
+	if _, err := client.AbortChange(ctx, acReq); err != nil {
+		t.Fatalf("AbortChange failed: %v", err)
+	}
+	if ctrl.lastAbortChange == nil || ctrl.lastAbortChange.Actor != "alice@example.com" {
+		t.Fatalf("expected verified Principal.ID on AbortChange, got %+v", ctrl.lastAbortChange)
+	}
+
+	// 4. Out-of-region principal and out-of-region repo are rejected.
+	usUserReq := connect.NewRequest(&convergev1.GetCallerIdentityRequest{})
+	setGW(usUserReq.Header(), "bob@example.com", "viewer", "us")
+	if _, err := client.GetCallerIdentity(ctx, usUserReq); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("expected CodePermissionDenied for US principal in EU cell, got %v", err)
+	}
+
+	usRepoReq := connect.NewRequest(&convergev1.SubmitWorkOrderRequest{
+		Spec: &convergev1.SubmitWorkOrderRequest_Task{
+			Task: &convergev1.RepoTaskSpec{
+				Order:    &convergev1.WorkOrder{RunId: "r-us", Team: "platform"},
+				RepoPath: "acme/us-svc",
+			},
+		},
+	})
+	setGW(usRepoReq.Header(), "alice@example.com", "lead", "eu")
+	if _, err := client.SubmitWorkOrder(ctx, usRepoReq); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("expected CodePermissionDenied for us-svc in EU cell, got %v", err)
+	}
+
+	// 5. MCP stamps ChannelAgentOBO + DelegatedByAgent="mcp", blocking critical gate fleet:rollout.
+	mcpBody := `{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"` + convergev1.ConvergeService_SubmitWorkOrderName + `","arguments":{"fleet":{"order":{"run_id":"fleet-obo","team":"platform","data_region":"eu"}}}}}`
+	mcpHTTPReq, _ := http.NewRequestWithContext(ctx, http.MethodPost, ts.URL+"/mcp", bytes.NewBufferString(mcpBody))
+	mcpHTTPReq.Header.Set("Content-Type", "application/json")
+	setGW(mcpHTTPReq.Header, "alice@example.com", "platform-admin", "eu")
+	mcpResp, err := ts.Client().Do(mcpHTTPReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = mcpResp.Body.Close() }()
+	var mcpOut struct {
+		Result *mcpToolCallResultPayload `json:"result"`
+		Error  *mcpRPCError              `json:"error"`
+	}
+	if err := json.NewDecoder(mcpResp.Body).Decode(&mcpOut); err != nil {
+		t.Fatal(err)
+	}
+	if mcpOut.Error == nil && (mcpOut.Result == nil || !mcpOut.Result.IsError) {
+		t.Fatalf("expected MCP AGENT_OBO fleet:rollout to be rejected, got %+v", mcpOut)
+	}
+}
+
+type taskStateController struct {
+	spyAborterController
+	states   map[string]workflows.TaskStateSnapshot
+	queryErr error
+}
+
+func (c *taskStateController) QueryTaskState(ctx context.Context, workflowID string) (workflows.TaskStateSnapshot, error) {
+	if c.queryErr != nil {
+		return workflows.TaskStateSnapshot{}, c.queryErr
+	}
+	if snap, ok := c.states[workflowID]; ok {
+		return snap, nil
+	}
+	return c.spyAborterController.QueryTaskState(ctx, workflowID)
+}
+
+func TestServer_AbortTask_ScopedRepoAuthz(t *testing.T) {
+	gwAuth, err := auth.NewGatewayHeaderAuthenticator(auth.GatewayHeaderConfig{
+		HMACSecret: "abort-hmac-secret",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	polEng, err := auth.NewPolicyEngine(auth.DefaultPolicy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctrl := &taskStateController{
+		states: map[string]workflows.TaskStateSnapshot{
+			"wf-platform": {RunID: "wf-platform", RepoPath: "acme/platform-svc", State: "VERIFYING"},
+			"wf-octane":   {RunID: "wf-octane", RepoPath: "acme/octane-svc", State: "VERIFYING"},
+		},
+	}
+	srv := NewServer(Config{
+		Authenticator: gwAuth,
+		Directory: stubDirectory{
+			scopes: map[string]auth.RepoScope{
+				"acme/platform-svc": {RepoPath: "acme/platform-svc", Team: "platform", DataRegion: "us"},
+				"acme/octane-svc":   {RepoPath: "acme/octane-svc", Team: "octane", DataRegion: "us"},
+			},
+			enrich: func(p auth.Principal) auth.Principal {
+				// Pod-scoped engineer only (zero GlobalRoles).
+				p.GlobalRoles = nil
+				p.ScopedRoles = map[string]string{"team:platform": "engineer"}
+				return p
+			},
+		},
+		Authorizer: polEng,
+		Controller: ctrl,
+	})
+
+	mux := http.NewServeMux()
+	srv.Register(mux)
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	client := convergev1connect.NewConvergeServiceClient(ts.Client(), ts.URL)
+	ctx := t.Context()
+
+	signGW := func(h http.Header) {
+		tsStr := time.Now().UTC().Format(time.RFC3339)
+		h.Set("X-Auth-Request-Email", "eng@example.com")
+		h.Set("X-Auth-Request-Groups", "")
+		h.Set("X-Converge-Proxy-Timestamp", tsStr)
+		h.Set("X-Converge-Proxy-Signature", auth.SignGatewayHeaders("abort-hmac-secret", auth.GatewaySignedHeaders{
+			Timestamp: tsStr,
+			Email:     "eng@example.com",
+		}))
+		h.Set("Sec-Fetch-Site", "same-origin")
+	}
+
+	// Allowed on platform repo workflow.
+	okReq := connect.NewRequest(&convergev1.AbortTaskRequest{WorkflowId: "wf-platform", Reason: "stop"})
+	signGW(okReq.Header())
+	if resp, err := client.AbortTask(ctx, okReq); err != nil || !resp.Msg.GetSignaled() {
+		t.Fatalf("expected pod-scoped engineer to AbortTask on platform repo, got resp=%+v err=%v", resp, err)
+	}
+
+	// Denied on octane repo workflow.
+	denyReq := connect.NewRequest(&convergev1.AbortTaskRequest{WorkflowId: "wf-octane", Reason: "stop"})
+	signGW(denyReq.Header())
+	if _, err := client.AbortTask(ctx, denyReq); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("expected CodePermissionDenied for octane repo workflow, got %v", err)
+	}
+
+	// Fail closed when QueryTaskState fails and caller is pod-scoped.
+	ctrl.queryErr = context.DeadlineExceeded
+	failReq := connect.NewRequest(&convergev1.AbortTaskRequest{WorkflowId: "wf-unknown", Reason: "stop"})
+	signGW(failReq.Header())
+	if _, err := client.AbortTask(ctx, failReq); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("expected CodePermissionDenied when QueryTaskState fails for pod-scoped caller, got %v", err)
+	}
+}
+
+func TestServer_MultiRepo_FactoryAndFleet_TargetReposEnrichment(t *testing.T) {
+	gwAuth, err := auth.NewGatewayHeaderAuthenticator(auth.GatewayHeaderConfig{
+		HMACSecret: "multi-hmac-secret",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	polEng, err := auth.NewPolicyEngine(auth.DefaultPolicy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	resCfg, err := residency.LoadConfig([]byte(`
+mode: sovereign_cell
+cell_region: eu
+allowed_cloud_regions: ["europe-west4"]
+auth:
+  require_principal_region_claim: true
+  allowed_principal_regions: ["eu"]
+repos:
+  allowed_data_regions: ["eu"]
+  require_explicit_repo_region: true
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctrl := &spyAborterController{}
+	srv := NewServer(Config{
+		Authenticator: gwAuth,
+		Directory: stubDirectory{
+			scopes: map[string]auth.RepoScope{
+				"acme/plat-a":     {RepoPath: "acme/plat-a", Team: "platform", DataRegion: "eu"},
+				"acme/plat-b":     {RepoPath: "acme/plat-b", Team: "platform", DataRegion: "eu"},
+				"acme/octane-a":   {RepoPath: "acme/octane-a", Team: "octane", DataRegion: "eu"},
+				"acme/plat-us":    {RepoPath: "acme/plat-us", Team: "platform", DataRegion: "us"},
+				"acme/plat-tier3": {RepoPath: "acme/plat-tier3", Team: "platform", DataRegion: "eu", TierFloor: converge.AutonomyTier3HighAssurance},
+			},
+			enrich: func(p auth.Principal) auth.Principal {
+				if p.ID == "eng@example.com" {
+					p.GlobalRoles = nil
+					p.ScopedRoles = map[string]string{"team:platform": "engineer"}
+				}
+				return p
+			},
+		},
+		Authorizer: polEng,
+		Residency:  resCfg,
+		Controller: ctrl,
+	})
+
+	mux := http.NewServeMux()
+	srv.Register(mux)
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	client := convergev1connect.NewConvergeServiceClient(ts.Client(), ts.URL)
+	ctx := t.Context()
+
+	signGW := func(h http.Header, email, groups string) {
+		tsStr := time.Now().UTC().Format(time.RFC3339)
+		h.Set("X-Auth-Request-Email", email)
+		h.Set("X-Auth-Request-Groups", groups)
+		h.Set("X-Auth-Request-Regions", "eu")
+		h.Set("X-Converge-Proxy-Timestamp", tsStr)
+		h.Set("X-Converge-Proxy-Signature", auth.SignGatewayHeaders("multi-hmac-secret", auth.GatewaySignedHeaders{
+			Timestamp: tsStr,
+			Email:     email,
+			Groups:    groups,
+			Regions:   "eu",
+		}))
+		h.Set("Sec-Fetch-Site", "same-origin")
+	}
+
+	// 1. Factory run where all steps belong to platform in EU succeeds for platform engineer.
+	okFac := connect.NewRequest(&convergev1.SubmitWorkOrderRequest{
+		Spec: &convergev1.SubmitWorkOrderRequest_Factory{
+			Factory: &convergev1.FactoryRunSpec{
+				Order: &convergev1.WorkOrder{RunId: "fac-ok", Team: "platform"},
+				Plan: &convergev1.ExecutionPlan{
+					EffectiveTier: convergev1.AutonomyTier_AUTONOMY_TIER_2_MULTI_REPO,
+					Dag: []*convergev1.RepoStep{
+						{RepoPath: "acme/plat-a"},
+						{RepoPath: "acme/plat-b"},
+					},
+				},
+			},
+		},
+	})
+	signGW(okFac.Header(), "eng@example.com", "")
+	if _, err := client.SubmitWorkOrder(ctx, okFac); err != nil {
+		t.Fatalf("expected FactoryRun across platform EU repos to succeed, got %v", err)
+	}
+
+	// 2. Factory run sneaking an octane repo (even with Order.Team="platform") is denied.
+	badTeamFac := connect.NewRequest(&convergev1.SubmitWorkOrderRequest{
+		Spec: &convergev1.SubmitWorkOrderRequest_Factory{
+			Factory: &convergev1.FactoryRunSpec{
+				Order: &convergev1.WorkOrder{RunId: "fac-bad-team", Team: "platform"},
+				Plan: &convergev1.ExecutionPlan{
+					EffectiveTier: convergev1.AutonomyTier_AUTONOMY_TIER_2_MULTI_REPO,
+					Dag: []*convergev1.RepoStep{
+						{RepoPath: "acme/plat-a"},
+						{RepoPath: "acme/octane-a"},
+					},
+				},
+			},
+		},
+	})
+	signGW(badTeamFac.Header(), "eng@example.com", "")
+	if _, err := client.SubmitWorkOrder(ctx, badTeamFac); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("expected CodePermissionDenied when factory step touches octane repo, got %v", err)
+	}
+
+	// 3. Factory run touching a TierFloor=Tier3 repo exceeds engineer's max_tier (Tier2).
+	badTierFac := connect.NewRequest(&convergev1.SubmitWorkOrderRequest{
+		Spec: &convergev1.SubmitWorkOrderRequest_Factory{
+			Factory: &convergev1.FactoryRunSpec{
+				Order: &convergev1.WorkOrder{RunId: "fac-bad-tier", Team: "platform"},
+				Plan: &convergev1.ExecutionPlan{
+					EffectiveTier: convergev1.AutonomyTier_AUTONOMY_TIER_1_SCOPED,
+					Dag: []*convergev1.RepoStep{
+						{RepoPath: "acme/plat-a"},
+						{RepoPath: "acme/plat-tier3"},
+					},
+				},
+			},
+		},
+	})
+	signGW(badTierFac.Header(), "eng@example.com", "")
+	if _, err := client.SubmitWorkOrder(ctx, badTierFac); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("expected CodePermissionDenied when factory step has TierFloor=Tier3 for engineer, got %v", err)
+	}
+
+	// 4. Fleet rollout touching a US-pinned repo in EU cell is denied even for platform-admin.
+	badRegionFleet := connect.NewRequest(&convergev1.SubmitWorkOrderRequest{
+		Spec: &convergev1.SubmitWorkOrderRequest_Fleet{
+			Fleet: &convergev1.FleetRolloutSpec{
+				Order: &convergev1.WorkOrder{
+					RunId:       "fleet-bad-region",
+					Team:        "platform",
+					TargetRepos: []string{"acme/plat-a", "acme/plat-us"},
+				},
+			},
+		},
+	})
+	signGW(badRegionFleet.Header(), "admin@example.com", "platform-admin")
+	if _, err := client.SubmitWorkOrder(ctx, badRegionFleet); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("expected CodePermissionDenied when fleet TargetRepos includes US repo in EU cell, got %v", err)
+	}
+
+	// 5. Legacy /api/v1/workorders also enforces per-repo TargetRepos scope for factory.
+	legacyBody, _ := json.Marshal(SubmitRequest{
+		Kind: "factory",
+		Factory: &workflows.FactoryRunInput{
+			Order:         converge.WorkOrder{RunID: "legacy-fac", Team: "platform"},
+			EffectiveTier: converge.AutonomyTier2MultiRepo,
+			Steps: []converge.RepoStep{
+				{RepoPath: "acme/plat-a"},
+				{RepoPath: "acme/octane-a"},
+			},
+		},
+	})
+	legacyReq, _ := http.NewRequestWithContext(ctx, http.MethodPost, ts.URL+"/api/v1/workorders", bytes.NewReader(legacyBody))
+	signGW(legacyReq.Header, "eng@example.com", "")
+	legacyResp, err := ts.Client().Do(legacyReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = legacyResp.Body.Close()
+	if legacyResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 Forbidden on legacy factory targeting octane repo, got %d", legacyResp.StatusCode)
+	}
+}
+
+func TestServer_GatewaySSO_CSRF_And_Read404Masking(t *testing.T) {
+	gwAuth, err := auth.NewGatewayHeaderAuthenticator(auth.GatewayHeaderConfig{
+		HMACSecret: "csrf-hmac-secret",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	polEng, err := auth.NewPolicyEngine(auth.DefaultPolicy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	resCfg, err := residency.LoadConfig([]byte(`
+mode: sovereign_cell
+cell_region: eu
+allowed_cloud_regions: ["europe-west4"]
+auth:
+  require_principal_region_claim: true
+  allowed_principal_regions: ["eu"]
+repos:
+  allowed_data_regions: ["eu"]
+  require_explicit_repo_region: true
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctrl := &taskStateController{
+		states: map[string]workflows.TaskStateSnapshot{
+			"wf-hosp-b":       {RunID: "wf-hosp-b", RepoPath: "acme/hosp-b-svc", State: "VERIFYING"},
+			"wf-octane-prd":   {RunID: "wf-octane-prd", RepoPath: "acme/octane-prd", State: "VERIFYING"},
+			"wf-us-region":    {RunID: "wf-us-region", RepoPath: "acme/us-svc", State: "VERIFYING"},
+			"wf-plat-allowed": {RunID: "wf-plat-allowed", RepoPath: "acme/plat-svc", State: "VERIFYING"},
+		},
+	}
+
+	srv := NewServer(Config{
+		Authenticator: gwAuth,
+		Directory: stubDirectory{
+			scopes: map[string]auth.RepoScope{
+				"acme/hosp-b-svc": {RepoPath: "acme/hosp-b-svc", Team: "platform", TenantID: "hosp-b", DataRegion: "eu"},
+				"acme/octane-prd": {RepoPath: "acme/octane-prd", Team: "octane", Environment: "prd", DataRegion: "eu"},
+				"acme/us-svc":     {RepoPath: "acme/us-svc", Team: "platform", DataRegion: "us"},
+				"acme/plat-svc":   {RepoPath: "acme/plat-svc", Team: "platform", TenantID: "hosp-a", DataRegion: "eu"},
+			},
+			enrich: func(p auth.Principal) auth.Principal {
+				p.GlobalRoles = nil
+				p.ScopedRoles = map[string]string{
+					"team:platform": "engineer",
+					"tenant:hosp-a": "viewer",
+				}
+				return p
+			},
+		},
+		Authorizer:     polEng,
+		Residency:      resCfg,
+		AllowedOrigins: []string{"https://factory.eu.example.com"},
+		Controller:     ctrl,
+	})
+
+	mux := http.NewServeMux()
+	srv.Register(mux)
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	client := convergev1connect.NewConvergeServiceClient(ts.Client(), ts.URL)
+	ctx := t.Context()
+
+	setGWNoOrigin := func(h http.Header) {
+		tsStr := time.Now().UTC().Format(time.RFC3339)
+		h.Set("X-Auth-Request-Email", "eng@example.com")
+		h.Set("X-Auth-Request-Regions", "eu")
+		h.Set("X-Converge-Proxy-Timestamp", tsStr)
+		h.Set("X-Converge-Proxy-Signature", auth.SignGatewayHeaders("csrf-hmac-secret", auth.GatewaySignedHeaders{
+			Timestamp: tsStr,
+			Email:     "eng@example.com",
+			Regions:   "eu",
+		}))
+	}
+
+	// C1: Mutating gateway-sso request without Origin/Sec-Fetch-Site is rejected with CSRF failure.
+	csrfMissing := connect.NewRequest(&convergev1.AbortTaskRequest{WorkflowId: "wf-plat-allowed", Reason: "stop"})
+	setGWNoOrigin(csrfMissing.Header())
+	if _, err := client.AbortTask(ctx, csrfMissing); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("expected CodePermissionDenied (CSRF) when Origin/Sec-Fetch-Site missing on gateway-sso, got %v", err)
+	}
+
+	// C1: Cross-site gateway-sso request is rejected.
+	csrfCross := connect.NewRequest(&convergev1.AbortTaskRequest{WorkflowId: "wf-plat-allowed", Reason: "stop"})
+	setGWNoOrigin(csrfCross.Header())
+	csrfCross.Header().Set("Origin", "https://evil.example.com")
+	csrfCross.Header().Set("Sec-Fetch-Site", "cross-site")
+	if _, err := client.AbortTask(ctx, csrfCross); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("expected CodePermissionDenied (CSRF) on cross-site gateway-sso, got %v", err)
+	}
+
+	// H2: Cross-tenant, restricted-visibility, and cross-region GetTaskStatus reads are masked as 404 (CodeNotFound).
+	for _, wfID := range []string{"wf-hosp-b", "wf-octane-prd", "wf-us-region"} {
+		readReq := connect.NewRequest(&convergev1.GetTaskStatusRequest{WorkflowId: wfID})
+		setGWNoOrigin(readReq.Header())
+		readReq.Header().Set("Origin", "https://factory.eu.example.com")
+		readReq.Header().Set("Sec-Fetch-Site", "same-origin")
+		if _, err := client.GetTaskStatus(ctx, readReq); connect.CodeOf(err) != connect.CodeNotFound {
+			t.Fatalf("GetTaskStatus(%s): expected CodeNotFound (404 masking), got %v", wfID, err)
+		}
+	}
+
+	// Authorized GetTaskStatus on tenant:hosp-a succeeds.
+	okRead := connect.NewRequest(&convergev1.GetTaskStatusRequest{WorkflowId: "wf-plat-allowed"})
+	setGWNoOrigin(okRead.Header())
+	okRead.Header().Set("Origin", "https://factory.eu.example.com")
+	okRead.Header().Set("Sec-Fetch-Site", "same-origin")
+	if resp, err := client.GetTaskStatus(ctx, okRead); err != nil || resp.Msg.GetSnapshot().GetRunId() != "wf-plat-allowed" {
+		t.Fatalf("expected authorized GetTaskStatus to succeed, got resp=%+v err=%v", resp, err)
 	}
 }

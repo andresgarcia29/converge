@@ -15,12 +15,46 @@ type ConvergeServiceMCPHandler interface {
 	AbortTask(ctx context.Context, req *AbortTaskRequest) (*AbortTaskResponse, error)
 	GetControlFlags(ctx context.Context, req *GetControlFlagsRequest) (*GetControlFlagsResponse, error)
 	AbortChange(ctx context.Context, req *AbortChangeRequest) (*AbortChangeResponse, error)
+	GetCallerIdentity(ctx context.Context, req *GetCallerIdentityRequest) (*GetCallerIdentityResponse, error)
+	ExplainAuthz(ctx context.Context, req *ExplainAuthzRequest) (*ExplainAuthzResponse, error)
+	ListRuns(ctx context.Context, req *ListRunsRequest) (*ListRunsResponse, error)
+	GetRunDetail(ctx context.Context, req *GetRunDetailRequest) (*GetRunDetailResponse, error)
+	ListActionInbox(ctx context.Context, req *ListActionInboxRequest) (*ListActionInboxResponse, error)
+	ListLeases(ctx context.Context, req *ListLeasesRequest) (*ListLeasesResponse, error)
+	ListCatalogRepos(ctx context.Context, req *ListCatalogReposRequest) (*ListCatalogReposResponse, error)
+	GetFactorySummary(ctx context.Context, req *GetFactorySummaryRequest) (*GetFactorySummaryResponse, error)
+	GetRunDiff(ctx context.Context, req *GetRunDiffRequest) (*GetRunDiffResponse, error)
+	GetRunArtifact(ctx context.Context, req *GetRunArtifactRequest) (*GetRunArtifactResponse, error)
+	SetControlFlags(ctx context.Context, req *SetControlFlagsRequest) (*SetControlFlagsResponse, error)
+	ResetCanaryCircuit(ctx context.Context, req *ResetCanaryCircuitRequest) (*ResetCanaryCircuitResponse, error)
+	VerifyAuditChain(ctx context.Context, req *VerifyAuditChainRequest) (*VerifyAuditChainResponse, error)
+	RedactMissionContent(ctx context.Context, req *RedactMissionContentRequest) (*RedactMissionContentResponse, error)
+	CreateMission(ctx context.Context, req *CreateMissionRequest) (*CreateMissionResponse, error)
+	ListMissions(ctx context.Context, req *ListMissionsRequest) (*ListMissionsResponse, error)
+	GetMissionDetail(ctx context.Context, req *GetMissionDetailRequest) (*GetMissionDetailResponse, error)
+	AttachMissionSource(ctx context.Context, req *AttachMissionSourceRequest) (*AttachMissionSourceResponse, error)
+	SendMissionChat(ctx context.Context, req *SendMissionChatRequest) (*SendMissionChatResponse, error)
+	AnswerClarification(ctx context.Context, req *AnswerClarificationRequest) (*AnswerClarificationResponse, error)
+	MarkMissionReady(ctx context.Context, req *MarkMissionReadyRequest) (*MarkMissionReadyResponse, error)
+	ApprovePlan(ctx context.Context, req *ApprovePlanRequest) (*ApprovePlanResponse, error)
+	RevisePlan(ctx context.Context, req *RevisePlanRequest) (*RevisePlanResponse, error)
+	PreviewWorkOrder(ctx context.Context, req *PreviewWorkOrderRequest) (*PreviewWorkOrderResponse, error)
+	CreateReviewThread(ctx context.Context, req *CreateReviewThreadRequest) (*CreateReviewThreadResponse, error)
+	SteerTask(ctx context.Context, req *SteerTaskRequest) (*SteerTaskResponse, error)
+	ControlRollout(ctx context.Context, req *ControlRolloutRequest) (*ControlRolloutResponse, error)
+	ApproveAndMerge(ctx context.Context, req *ApproveAndMergeRequest) (*ApproveAndMergeResponse, error)
+	ListTemplates(ctx context.Context, req *ListTemplatesRequest) (*ListTemplatesResponse, error)
+	SaveTemplate(ctx context.Context, req *SaveTemplateRequest) (*SaveTemplateResponse, error)
+	ProposeFactoryRule(ctx context.Context, req *ProposeFactoryRuleRequest) (*ProposeFactoryRuleResponse, error)
+	EscalateRun(ctx context.Context, req *EscalateRunRequest) (*EscalateRunResponse, error)
+	ListConnectedOAuth(ctx context.Context, req *ListConnectedOAuthRequest) (*ListConnectedOAuthResponse, error)
+	RevokeConnectedOAuth(ctx context.Context, req *RevokeConnectedOAuthRequest) (*RevokeConnectedOAuthResponse, error)
 }
 
 const ConvergeService_SubmitWorkOrderName = "ConvergeService_SubmitWorkOrder"
 const ConvergeService_SubmitWorkOrderDescription = ""
 
-var ConvergeService_SubmitWorkOrderSchema = []byte("{\"type\":\"object\",\"properties\":{\"factory\":{\"additionalProperties\":false,\"description\":\"(mutually exclusive with: task, fleet)\",\"properties\":{\"codemodOnly\":{\"type\":\"boolean\"},\"command\":{\"type\":\"string\"},\"concurrency\":{\"type\":\"integer\"},\"model\":{\"type\":\"string\"},\"order\":{\"additionalProperties\":false,\"properties\":{\"allowAutoMerge\":{\"type\":\"boolean\"},\"budgetCentsUsd\":{\"type\":\"integer\"},\"driver\":{\"type\":\"string\"},\"intentSummary\":{\"type\":\"string\"},\"kind\":{\"enum\":[\"WORK_ORDER_KIND_UNSPECIFIED\",\"WORK_ORDER_KIND_CVE_FIX\",\"WORK_ORDER_KIND_DEPENDENCY_FIX\",\"WORK_ORDER_KIND_FLEET_BUMP\",\"WORK_ORDER_KIND_TICKET\",\"WORK_ORDER_KIND_CONTRACT_PROPAGATION\"],\"type\":\"string\"},\"maxRepairAttempts\":{\"type\":\"integer\"},\"priority\":{\"enum\":[\"PRIORITY_UNSPECIFIED\",\"PRIORITY_P0_SECURITY\",\"PRIORITY_P1_FLEET\",\"PRIORITY_P2_PRODUCT\"],\"type\":\"string\"},\"runId\":{\"type\":\"string\"},\"sourceRef\":{\"type\":\"string\"},\"targetRepos\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"team\":{\"type\":\"string\"},\"tier\":{\"enum\":[\"AUTONOMY_TIER_UNSPECIFIED\",\"AUTONOMY_TIER_0_AUTOMATED\",\"AUTONOMY_TIER_1_SCOPED\",\"AUTONOMY_TIER_2_MULTI_REPO\",\"AUTONOMY_TIER_3_HIGH_ASSURANCE\"],\"type\":\"string\"}},\"title\":\"WorkOrder\",\"type\":\"object\"},\"plan\":{\"additionalProperties\":false,\"properties\":{\"criteria\":{\"items\":{\"additionalProperties\":false,\"properties\":{\"description\":{\"type\":\"string\"},\"id\":{\"type\":\"string\"},\"requiredProofKinds\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"title\":\"AcceptanceCriterion\",\"type\":\"object\"},\"type\":\"array\"},\"dag\":{\"items\":{\"additionalProperties\":false,\"properties\":{\"dependsOn\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"repoPath\":{\"type\":\"string\"},\"requiredProofKinds\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"title\":\"RepoStep\",\"type\":\"object\"},\"type\":\"array\"},\"effectiveTier\":{\"enum\":[\"AUTONOMY_TIER_UNSPECIFIED\",\"AUTONOMY_TIER_0_AUTOMATED\",\"AUTONOMY_TIER_1_SCOPED\",\"AUTONOMY_TIER_2_MULTI_REPO\",\"AUTONOMY_TIER_3_HIGH_ASSURANCE\"],\"type\":\"string\"},\"requiresHumanPlanAck\":{\"type\":\"boolean\"}},\"title\":\"ExecutionPlan\",\"type\":\"object\"}},\"title\":\"FactoryRunSpec\",\"type\":\"object\"},\"fleet\":{\"additionalProperties\":false,\"description\":\"(mutually exclusive with: task, factory)\",\"properties\":{\"codemodOnly\":{\"type\":\"boolean\"},\"command\":{\"type\":\"string\"},\"concurrency\":{\"type\":\"integer\"},\"maxOpenHumanReviews\":{\"type\":\"integer\"},\"maxWaveFailPercent\":{\"type\":\"integer\"},\"model\":{\"type\":\"string\"},\"order\":{\"additionalProperties\":false,\"properties\":{\"allowAutoMerge\":{\"type\":\"boolean\"},\"budgetCentsUsd\":{\"type\":\"integer\"},\"driver\":{\"type\":\"string\"},\"intentSummary\":{\"type\":\"string\"},\"kind\":{\"enum\":[\"WORK_ORDER_KIND_UNSPECIFIED\",\"WORK_ORDER_KIND_CVE_FIX\",\"WORK_ORDER_KIND_DEPENDENCY_FIX\",\"WORK_ORDER_KIND_FLEET_BUMP\",\"WORK_ORDER_KIND_TICKET\",\"WORK_ORDER_KIND_CONTRACT_PROPAGATION\"],\"type\":\"string\"},\"maxRepairAttempts\":{\"type\":\"integer\"},\"priority\":{\"enum\":[\"PRIORITY_UNSPECIFIED\",\"PRIORITY_P0_SECURITY\",\"PRIORITY_P1_FLEET\",\"PRIORITY_P2_PRODUCT\"],\"type\":\"string\"},\"runId\":{\"type\":\"string\"},\"sourceRef\":{\"type\":\"string\"},\"targetRepos\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"team\":{\"type\":\"string\"},\"tier\":{\"enum\":[\"AUTONOMY_TIER_UNSPECIFIED\",\"AUTONOMY_TIER_0_AUTOMATED\",\"AUTONOMY_TIER_1_SCOPED\",\"AUTONOMY_TIER_2_MULTI_REPO\",\"AUTONOMY_TIER_3_HIGH_ASSURANCE\"],\"type\":\"string\"}},\"title\":\"WorkOrder\",\"type\":\"object\"}},\"title\":\"FleetRolloutSpec\",\"type\":\"object\"},\"options\":{\"additionalProperties\":{\"type\":\"string\"},\"type\":\"object\"},\"task\":{\"additionalProperties\":false,\"description\":\"(mutually exclusive with: fleet, factory)\",\"properties\":{\"codemodOnly\":{\"type\":\"boolean\"},\"command\":{\"type\":\"string\"},\"effectiveTier\":{\"enum\":[\"AUTONOMY_TIER_UNSPECIFIED\",\"AUTONOMY_TIER_0_AUTOMATED\",\"AUTONOMY_TIER_1_SCOPED\",\"AUTONOMY_TIER_2_MULTI_REPO\",\"AUTONOMY_TIER_3_HIGH_ASSURANCE\"],\"type\":\"string\"},\"existingBranch\":{\"type\":\"string\"},\"existingChangeId\":{\"type\":\"string\"},\"expectedHeadSha\":{\"type\":\"string\"},\"fixActor\":{\"type\":\"string\"},\"fixInstructions\":{\"type\":\"string\"},\"leaseWaitTimeout\":{\"description\":\"Duration (e.g., \\\"1.5s\\\")\",\"format\":\"duration\",\"title\":\"Duration\",\"type\":\"string\"},\"leaseWorkflowId\":{\"type\":\"string\"},\"model\":{\"type\":\"string\"},\"notProvenNotes\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"order\":{\"additionalProperties\":false,\"properties\":{\"allowAutoMerge\":{\"type\":\"boolean\"},\"budgetCentsUsd\":{\"type\":\"integer\"},\"driver\":{\"type\":\"string\"},\"intentSummary\":{\"type\":\"string\"},\"kind\":{\"enum\":[\"WORK_ORDER_KIND_UNSPECIFIED\",\"WORK_ORDER_KIND_CVE_FIX\",\"WORK_ORDER_KIND_DEPENDENCY_FIX\",\"WORK_ORDER_KIND_FLEET_BUMP\",\"WORK_ORDER_KIND_TICKET\",\"WORK_ORDER_KIND_CONTRACT_PROPAGATION\"],\"type\":\"string\"},\"maxRepairAttempts\":{\"type\":\"integer\"},\"priority\":{\"enum\":[\"PRIORITY_UNSPECIFIED\",\"PRIORITY_P0_SECURITY\",\"PRIORITY_P1_FLEET\",\"PRIORITY_P2_PRODUCT\"],\"type\":\"string\"},\"runId\":{\"type\":\"string\"},\"sourceRef\":{\"type\":\"string\"},\"targetRepos\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"team\":{\"type\":\"string\"},\"tier\":{\"enum\":[\"AUTONOMY_TIER_UNSPECIFIED\",\"AUTONOMY_TIER_0_AUTOMATED\",\"AUTONOMY_TIER_1_SCOPED\",\"AUTONOMY_TIER_2_MULTI_REPO\",\"AUTONOMY_TIER_3_HIGH_ASSURANCE\"],\"type\":\"string\"}},\"title\":\"WorkOrder\",\"type\":\"object\"},\"pollInterval\":{\"description\":\"Duration (e.g., \\\"1.5s\\\")\",\"format\":\"duration\",\"title\":\"Duration\",\"type\":\"string\"},\"repoPath\":{\"type\":\"string\"},\"reviewerIds\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"sandboxPoolRef\":{\"type\":\"string\"},\"verifyTimeout\":{\"description\":\"Duration (e.g., \\\"1.5s\\\")\",\"format\":\"duration\",\"title\":\"Duration\",\"type\":\"string\"}},\"title\":\"RepoTaskSpec\",\"type\":\"object\"}},\"additionalProperties\":false}")
+var ConvergeService_SubmitWorkOrderSchema = []byte("{\"type\":\"object\",\"properties\":{\"factory\":{\"additionalProperties\":false,\"description\":\"(mutually exclusive with: task, fleet)\",\"properties\":{\"codemodOnly\":{\"type\":\"boolean\"},\"command\":{\"type\":\"string\"},\"concurrency\":{\"type\":\"integer\"},\"model\":{\"type\":\"string\"},\"order\":{\"additionalProperties\":false,\"properties\":{\"allowAutoMerge\":{\"type\":\"boolean\"},\"budgetCentsUsd\":{\"type\":\"integer\"},\"dataRegion\":{\"type\":\"string\"},\"driver\":{\"type\":\"string\"},\"environment\":{\"type\":\"string\"},\"intentSummary\":{\"type\":\"string\"},\"kind\":{\"enum\":[\"WORK_ORDER_KIND_UNSPECIFIED\",\"WORK_ORDER_KIND_CVE_FIX\",\"WORK_ORDER_KIND_DEPENDENCY_FIX\",\"WORK_ORDER_KIND_FLEET_BUMP\",\"WORK_ORDER_KIND_TICKET\",\"WORK_ORDER_KIND_CONTRACT_PROPAGATION\"],\"type\":\"string\"},\"maxRepairAttempts\":{\"type\":\"integer\"},\"missionId\":{\"type\":\"string\"},\"priority\":{\"enum\":[\"PRIORITY_UNSPECIFIED\",\"PRIORITY_P0_SECURITY\",\"PRIORITY_P1_FLEET\",\"PRIORITY_P2_PRODUCT\"],\"type\":\"string\"},\"runId\":{\"type\":\"string\"},\"sourceRef\":{\"type\":\"string\"},\"targetRepos\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"team\":{\"type\":\"string\"},\"tenantId\":{\"type\":\"string\"},\"tier\":{\"enum\":[\"AUTONOMY_TIER_UNSPECIFIED\",\"AUTONOMY_TIER_0_AUTOMATED\",\"AUTONOMY_TIER_1_SCOPED\",\"AUTONOMY_TIER_2_MULTI_REPO\",\"AUTONOMY_TIER_3_HIGH_ASSURANCE\"],\"type\":\"string\"}},\"title\":\"WorkOrder\",\"type\":\"object\"},\"plan\":{\"additionalProperties\":false,\"properties\":{\"criteria\":{\"items\":{\"additionalProperties\":false,\"properties\":{\"description\":{\"type\":\"string\"},\"id\":{\"type\":\"string\"},\"requiredProofKinds\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"title\":\"AcceptanceCriterion\",\"type\":\"object\"},\"type\":\"array\"},\"dag\":{\"items\":{\"additionalProperties\":false,\"properties\":{\"dependsOn\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"repoPath\":{\"type\":\"string\"},\"requiredProofKinds\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"title\":\"RepoStep\",\"type\":\"object\"},\"type\":\"array\"},\"effectiveTier\":{\"enum\":[\"AUTONOMY_TIER_UNSPECIFIED\",\"AUTONOMY_TIER_0_AUTOMATED\",\"AUTONOMY_TIER_1_SCOPED\",\"AUTONOMY_TIER_2_MULTI_REPO\",\"AUTONOMY_TIER_3_HIGH_ASSURANCE\"],\"type\":\"string\"},\"requiresHumanPlanAck\":{\"type\":\"boolean\"}},\"title\":\"ExecutionPlan\",\"type\":\"object\"}},\"title\":\"FactoryRunSpec\",\"type\":\"object\"},\"fleet\":{\"additionalProperties\":false,\"description\":\"(mutually exclusive with: task, factory)\",\"properties\":{\"codemodOnly\":{\"type\":\"boolean\"},\"command\":{\"type\":\"string\"},\"concurrency\":{\"type\":\"integer\"},\"maxOpenHumanReviews\":{\"type\":\"integer\"},\"maxWaveFailPercent\":{\"type\":\"integer\"},\"model\":{\"type\":\"string\"},\"order\":{\"additionalProperties\":false,\"properties\":{\"allowAutoMerge\":{\"type\":\"boolean\"},\"budgetCentsUsd\":{\"type\":\"integer\"},\"dataRegion\":{\"type\":\"string\"},\"driver\":{\"type\":\"string\"},\"environment\":{\"type\":\"string\"},\"intentSummary\":{\"type\":\"string\"},\"kind\":{\"enum\":[\"WORK_ORDER_KIND_UNSPECIFIED\",\"WORK_ORDER_KIND_CVE_FIX\",\"WORK_ORDER_KIND_DEPENDENCY_FIX\",\"WORK_ORDER_KIND_FLEET_BUMP\",\"WORK_ORDER_KIND_TICKET\",\"WORK_ORDER_KIND_CONTRACT_PROPAGATION\"],\"type\":\"string\"},\"maxRepairAttempts\":{\"type\":\"integer\"},\"missionId\":{\"type\":\"string\"},\"priority\":{\"enum\":[\"PRIORITY_UNSPECIFIED\",\"PRIORITY_P0_SECURITY\",\"PRIORITY_P1_FLEET\",\"PRIORITY_P2_PRODUCT\"],\"type\":\"string\"},\"runId\":{\"type\":\"string\"},\"sourceRef\":{\"type\":\"string\"},\"targetRepos\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"team\":{\"type\":\"string\"},\"tenantId\":{\"type\":\"string\"},\"tier\":{\"enum\":[\"AUTONOMY_TIER_UNSPECIFIED\",\"AUTONOMY_TIER_0_AUTOMATED\",\"AUTONOMY_TIER_1_SCOPED\",\"AUTONOMY_TIER_2_MULTI_REPO\",\"AUTONOMY_TIER_3_HIGH_ASSURANCE\"],\"type\":\"string\"}},\"title\":\"WorkOrder\",\"type\":\"object\"}},\"title\":\"FleetRolloutSpec\",\"type\":\"object\"},\"options\":{\"additionalProperties\":{\"type\":\"string\"},\"type\":\"object\"},\"task\":{\"additionalProperties\":false,\"description\":\"(mutually exclusive with: fleet, factory)\",\"properties\":{\"codemodOnly\":{\"type\":\"boolean\"},\"command\":{\"type\":\"string\"},\"effectiveTier\":{\"enum\":[\"AUTONOMY_TIER_UNSPECIFIED\",\"AUTONOMY_TIER_0_AUTOMATED\",\"AUTONOMY_TIER_1_SCOPED\",\"AUTONOMY_TIER_2_MULTI_REPO\",\"AUTONOMY_TIER_3_HIGH_ASSURANCE\"],\"type\":\"string\"},\"existingBranch\":{\"type\":\"string\"},\"existingChangeId\":{\"type\":\"string\"},\"expectedHeadSha\":{\"type\":\"string\"},\"fixActor\":{\"type\":\"string\"},\"fixInstructions\":{\"type\":\"string\"},\"leaseWaitTimeout\":{\"description\":\"Duration (e.g., \\\"1.5s\\\")\",\"format\":\"duration\",\"title\":\"Duration\",\"type\":\"string\"},\"leaseWorkflowId\":{\"type\":\"string\"},\"model\":{\"type\":\"string\"},\"notProvenNotes\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"order\":{\"additionalProperties\":false,\"properties\":{\"allowAutoMerge\":{\"type\":\"boolean\"},\"budgetCentsUsd\":{\"type\":\"integer\"},\"dataRegion\":{\"type\":\"string\"},\"driver\":{\"type\":\"string\"},\"environment\":{\"type\":\"string\"},\"intentSummary\":{\"type\":\"string\"},\"kind\":{\"enum\":[\"WORK_ORDER_KIND_UNSPECIFIED\",\"WORK_ORDER_KIND_CVE_FIX\",\"WORK_ORDER_KIND_DEPENDENCY_FIX\",\"WORK_ORDER_KIND_FLEET_BUMP\",\"WORK_ORDER_KIND_TICKET\",\"WORK_ORDER_KIND_CONTRACT_PROPAGATION\"],\"type\":\"string\"},\"maxRepairAttempts\":{\"type\":\"integer\"},\"missionId\":{\"type\":\"string\"},\"priority\":{\"enum\":[\"PRIORITY_UNSPECIFIED\",\"PRIORITY_P0_SECURITY\",\"PRIORITY_P1_FLEET\",\"PRIORITY_P2_PRODUCT\"],\"type\":\"string\"},\"runId\":{\"type\":\"string\"},\"sourceRef\":{\"type\":\"string\"},\"targetRepos\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"team\":{\"type\":\"string\"},\"tenantId\":{\"type\":\"string\"},\"tier\":{\"enum\":[\"AUTONOMY_TIER_UNSPECIFIED\",\"AUTONOMY_TIER_0_AUTOMATED\",\"AUTONOMY_TIER_1_SCOPED\",\"AUTONOMY_TIER_2_MULTI_REPO\",\"AUTONOMY_TIER_3_HIGH_ASSURANCE\"],\"type\":\"string\"}},\"title\":\"WorkOrder\",\"type\":\"object\"},\"pollInterval\":{\"description\":\"Duration (e.g., \\\"1.5s\\\")\",\"format\":\"duration\",\"title\":\"Duration\",\"type\":\"string\"},\"repoPath\":{\"type\":\"string\"},\"reviewerIds\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"sandboxPoolRef\":{\"type\":\"string\"},\"verifyTimeout\":{\"description\":\"Duration (e.g., \\\"1.5s\\\")\",\"format\":\"duration\",\"title\":\"Duration\",\"type\":\"string\"}},\"title\":\"RepoTaskSpec\",\"type\":\"object\"}},\"additionalProperties\":false}")
 
 const ConvergeService_GetTaskStatusName = "ConvergeService_GetTaskStatus"
 const ConvergeService_GetTaskStatusDescription = ""
@@ -45,7 +79,177 @@ var ConvergeService_GetControlFlagsSchema = []byte("{\"type\":\"object\",\"addit
 const ConvergeService_AbortChangeName = "ConvergeService_AbortChange"
 const ConvergeService_AbortChangeDescription = ""
 
-var ConvergeService_AbortChangeSchema = []byte("{\"type\":\"object\",\"properties\":{\"spec\":{\"additionalProperties\":false,\"properties\":{\"actor\":{\"type\":\"string\"},\"branch\":{\"type\":\"string\"},\"changeId\":{\"type\":\"string\"},\"leaseWaitTimeout\":{\"description\":\"Duration (e.g., \\\"1.5s\\\")\",\"format\":\"duration\",\"title\":\"Duration\",\"type\":\"string\"},\"leaseWorkflowId\":{\"type\":\"string\"},\"order\":{\"additionalProperties\":false,\"properties\":{\"allowAutoMerge\":{\"type\":\"boolean\"},\"budgetCentsUsd\":{\"type\":\"integer\"},\"driver\":{\"type\":\"string\"},\"intentSummary\":{\"type\":\"string\"},\"kind\":{\"enum\":[\"WORK_ORDER_KIND_UNSPECIFIED\",\"WORK_ORDER_KIND_CVE_FIX\",\"WORK_ORDER_KIND_DEPENDENCY_FIX\",\"WORK_ORDER_KIND_FLEET_BUMP\",\"WORK_ORDER_KIND_TICKET\",\"WORK_ORDER_KIND_CONTRACT_PROPAGATION\"],\"type\":\"string\"},\"maxRepairAttempts\":{\"type\":\"integer\"},\"priority\":{\"enum\":[\"PRIORITY_UNSPECIFIED\",\"PRIORITY_P0_SECURITY\",\"PRIORITY_P1_FLEET\",\"PRIORITY_P2_PRODUCT\"],\"type\":\"string\"},\"runId\":{\"type\":\"string\"},\"sourceRef\":{\"type\":\"string\"},\"targetRepos\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"team\":{\"type\":\"string\"},\"tier\":{\"enum\":[\"AUTONOMY_TIER_UNSPECIFIED\",\"AUTONOMY_TIER_0_AUTOMATED\",\"AUTONOMY_TIER_1_SCOPED\",\"AUTONOMY_TIER_2_MULTI_REPO\",\"AUTONOMY_TIER_3_HIGH_ASSURANCE\"],\"type\":\"string\"}},\"title\":\"WorkOrder\",\"type\":\"object\"},\"reason\":{\"type\":\"string\"},\"repoPath\":{\"type\":\"string\"}},\"title\":\"AbortChangeSpec\",\"type\":\"object\"}},\"additionalProperties\":false}")
+var ConvergeService_AbortChangeSchema = []byte("{\"type\":\"object\",\"properties\":{\"spec\":{\"additionalProperties\":false,\"properties\":{\"actor\":{\"type\":\"string\"},\"branch\":{\"type\":\"string\"},\"changeId\":{\"type\":\"string\"},\"leaseWaitTimeout\":{\"description\":\"Duration (e.g., \\\"1.5s\\\")\",\"format\":\"duration\",\"title\":\"Duration\",\"type\":\"string\"},\"leaseWorkflowId\":{\"type\":\"string\"},\"order\":{\"additionalProperties\":false,\"properties\":{\"allowAutoMerge\":{\"type\":\"boolean\"},\"budgetCentsUsd\":{\"type\":\"integer\"},\"dataRegion\":{\"type\":\"string\"},\"driver\":{\"type\":\"string\"},\"environment\":{\"type\":\"string\"},\"intentSummary\":{\"type\":\"string\"},\"kind\":{\"enum\":[\"WORK_ORDER_KIND_UNSPECIFIED\",\"WORK_ORDER_KIND_CVE_FIX\",\"WORK_ORDER_KIND_DEPENDENCY_FIX\",\"WORK_ORDER_KIND_FLEET_BUMP\",\"WORK_ORDER_KIND_TICKET\",\"WORK_ORDER_KIND_CONTRACT_PROPAGATION\"],\"type\":\"string\"},\"maxRepairAttempts\":{\"type\":\"integer\"},\"missionId\":{\"type\":\"string\"},\"priority\":{\"enum\":[\"PRIORITY_UNSPECIFIED\",\"PRIORITY_P0_SECURITY\",\"PRIORITY_P1_FLEET\",\"PRIORITY_P2_PRODUCT\"],\"type\":\"string\"},\"runId\":{\"type\":\"string\"},\"sourceRef\":{\"type\":\"string\"},\"targetRepos\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"team\":{\"type\":\"string\"},\"tenantId\":{\"type\":\"string\"},\"tier\":{\"enum\":[\"AUTONOMY_TIER_UNSPECIFIED\",\"AUTONOMY_TIER_0_AUTOMATED\",\"AUTONOMY_TIER_1_SCOPED\",\"AUTONOMY_TIER_2_MULTI_REPO\",\"AUTONOMY_TIER_3_HIGH_ASSURANCE\"],\"type\":\"string\"}},\"title\":\"WorkOrder\",\"type\":\"object\"},\"reason\":{\"type\":\"string\"},\"repoPath\":{\"type\":\"string\"}},\"title\":\"AbortChangeSpec\",\"type\":\"object\"}},\"additionalProperties\":false}")
+
+const ConvergeService_GetCallerIdentityName = "ConvergeService_GetCallerIdentity"
+const ConvergeService_GetCallerIdentityDescription = ""
+
+var ConvergeService_GetCallerIdentitySchema = []byte("{\"type\":\"object\",\"additionalProperties\":false}")
+
+const ConvergeService_ExplainAuthzName = "ConvergeService_ExplainAuthz"
+const ConvergeService_ExplainAuthzDescription = ""
+
+var ConvergeService_ExplainAuthzSchema = []byte("{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\"},\"budgetCentsUsd\":{\"type\":\"integer\"},\"dataRegion\":{\"type\":\"string\"},\"environment\":{\"type\":\"string\"},\"priority\":{\"enum\":[\"PRIORITY_UNSPECIFIED\",\"PRIORITY_P0_SECURITY\",\"PRIORITY_P1_FLEET\",\"PRIORITY_P2_PRODUCT\"],\"type\":\"string\"},\"repoPath\":{\"type\":\"string\"},\"resourceId\":{\"type\":\"string\"},\"team\":{\"type\":\"string\"},\"tenantId\":{\"type\":\"string\"},\"tier\":{\"enum\":[\"AUTONOMY_TIER_UNSPECIFIED\",\"AUTONOMY_TIER_0_AUTOMATED\",\"AUTONOMY_TIER_1_SCOPED\",\"AUTONOMY_TIER_2_MULTI_REPO\",\"AUTONOMY_TIER_3_HIGH_ASSURANCE\"],\"type\":\"string\"}},\"additionalProperties\":false}")
+
+const ConvergeService_ListRunsName = "ConvergeService_ListRuns"
+const ConvergeService_ListRunsDescription = ""
+
+var ConvergeService_ListRunsSchema = []byte("{\"type\":\"object\",\"properties\":{\"dataRegion\":{\"type\":\"string\"},\"environment\":{\"type\":\"string\"},\"missionId\":{\"type\":\"string\"},\"pageSize\":{\"type\":\"integer\"},\"pageToken\":{\"type\":\"string\"},\"repoPath\":{\"type\":\"string\"},\"states\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"team\":{\"type\":\"string\"},\"tenantId\":{\"type\":\"string\"}},\"additionalProperties\":false}")
+
+const ConvergeService_GetRunDetailName = "ConvergeService_GetRunDetail"
+const ConvergeService_GetRunDetailDescription = ""
+
+var ConvergeService_GetRunDetailSchema = []byte("{\"type\":\"object\",\"properties\":{\"workflowId\":{\"type\":\"string\"}},\"additionalProperties\":false}")
+
+const ConvergeService_ListActionInboxName = "ConvergeService_ListActionInbox"
+const ConvergeService_ListActionInboxDescription = ""
+
+var ConvergeService_ListActionInboxSchema = []byte("{\"type\":\"object\",\"properties\":{\"limit\":{\"type\":\"integer\"}},\"additionalProperties\":false}")
+
+const ConvergeService_ListLeasesName = "ConvergeService_ListLeases"
+const ConvergeService_ListLeasesDescription = ""
+
+var ConvergeService_ListLeasesSchema = []byte("{\"type\":\"object\",\"properties\":{\"repoPath\":{\"type\":\"string\"}},\"additionalProperties\":false}")
+
+const ConvergeService_ListCatalogReposName = "ConvergeService_ListCatalogRepos"
+const ConvergeService_ListCatalogReposDescription = ""
+
+var ConvergeService_ListCatalogReposSchema = []byte("{\"type\":\"object\",\"properties\":{\"dataRegion\":{\"type\":\"string\"},\"query\":{\"type\":\"string\"},\"team\":{\"type\":\"string\"},\"tenantId\":{\"type\":\"string\"}},\"additionalProperties\":false}")
+
+const ConvergeService_GetFactorySummaryName = "ConvergeService_GetFactorySummary"
+const ConvergeService_GetFactorySummaryDescription = ""
+
+var ConvergeService_GetFactorySummarySchema = []byte("{\"type\":\"object\",\"properties\":{\"window\":{\"description\":\"Duration (e.g., \\\"1.5s\\\")\",\"format\":\"duration\",\"title\":\"Duration\",\"type\":\"string\"}},\"additionalProperties\":false}")
+
+const ConvergeService_GetRunDiffName = "ConvergeService_GetRunDiff"
+const ConvergeService_GetRunDiffDescription = ""
+
+var ConvergeService_GetRunDiffSchema = []byte("{\"type\":\"object\",\"properties\":{\"maxBytes\":{\"type\":\"integer\"},\"path\":{\"type\":\"string\"},\"workflowId\":{\"type\":\"string\"}},\"additionalProperties\":false}")
+
+const ConvergeService_GetRunArtifactName = "ConvergeService_GetRunArtifact"
+const ConvergeService_GetRunArtifactDescription = ""
+
+var ConvergeService_GetRunArtifactSchema = []byte("{\"type\":\"object\",\"properties\":{\"artifactId\":{\"type\":\"string\"},\"workflowId\":{\"type\":\"string\"}},\"additionalProperties\":false}")
+
+const ConvergeService_SetControlFlagsName = "ConvergeService_SetControlFlags"
+const ConvergeService_SetControlFlagsDescription = ""
+
+var ConvergeService_SetControlFlagsSchema = []byte("{\"type\":\"object\",\"properties\":{\"autoMergePaused\":{\"type\":\"boolean\"},\"paused\":{\"type\":\"boolean\"},\"reason\":{\"type\":\"string\"}},\"additionalProperties\":false}")
+
+const ConvergeService_ResetCanaryCircuitName = "ConvergeService_ResetCanaryCircuit"
+const ConvergeService_ResetCanaryCircuitDescription = ""
+
+var ConvergeService_ResetCanaryCircuitSchema = []byte("{\"type\":\"object\",\"properties\":{\"reason\":{\"type\":\"string\"}},\"additionalProperties\":false}")
+
+const ConvergeService_VerifyAuditChainName = "ConvergeService_VerifyAuditChain"
+const ConvergeService_VerifyAuditChainDescription = ""
+
+var ConvergeService_VerifyAuditChainSchema = []byte("{\"type\":\"object\",\"properties\":{\"date\":{\"type\":\"string\"},\"maxRecords\":{\"type\":\"integer\"}},\"additionalProperties\":false}")
+
+const ConvergeService_RedactMissionContentName = "ConvergeService_RedactMissionContent"
+const ConvergeService_RedactMissionContentDescription = ""
+
+var ConvergeService_RedactMissionContentSchema = []byte("{\"type\":\"object\",\"properties\":{\"reason\":{\"type\":\"string\"},\"targetId\":{\"type\":\"string\"}},\"additionalProperties\":false}")
+
+const ConvergeService_CreateMissionName = "ConvergeService_CreateMission"
+const ConvergeService_CreateMissionDescription = ""
+
+var ConvergeService_CreateMissionSchema = []byte("{\"type\":\"object\",\"properties\":{\"dataRegion\":{\"type\":\"string\"},\"environment\":{\"type\":\"string\"},\"initialPrompt\":{\"type\":\"string\"},\"lane\":{\"enum\":[\"MISSION_LANE_UNSPECIFIED\",\"MISSION_LANE_FAST\",\"MISSION_LANE_SPEC\",\"MISSION_LANE_HIGH_ASSURANCE\"],\"type\":\"string\"},\"planningBudgetCents\":{\"type\":\"integer\"},\"priority\":{\"enum\":[\"PRIORITY_UNSPECIFIED\",\"PRIORITY_P0_SECURITY\",\"PRIORITY_P1_FLEET\",\"PRIORITY_P2_PRODUCT\"],\"type\":\"string\"},\"targetRepos\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"team\":{\"type\":\"string\"},\"templateId\":{\"type\":\"string\"},\"tenantId\":{\"type\":\"string\"},\"tier\":{\"enum\":[\"AUTONOMY_TIER_UNSPECIFIED\",\"AUTONOMY_TIER_0_AUTOMATED\",\"AUTONOMY_TIER_1_SCOPED\",\"AUTONOMY_TIER_2_MULTI_REPO\",\"AUTONOMY_TIER_3_HIGH_ASSURANCE\"],\"type\":\"string\"},\"title\":{\"type\":\"string\"},\"visibility\":{\"type\":\"string\"}},\"additionalProperties\":false}")
+
+const ConvergeService_ListMissionsName = "ConvergeService_ListMissions"
+const ConvergeService_ListMissionsDescription = ""
+
+var ConvergeService_ListMissionsSchema = []byte("{\"type\":\"object\",\"properties\":{\"dataRegion\":{\"type\":\"string\"},\"pageSize\":{\"type\":\"integer\"},\"pageToken\":{\"type\":\"string\"},\"states\":{\"items\":{\"enum\":[\"MISSION_STATE_UNSPECIFIED\",\"MISSION_STATE_DRAFT\",\"MISSION_STATE_CLARIFYING\",\"MISSION_STATE_READY_FOR_BUILD\",\"MISSION_STATE_PLAN_REVIEW\",\"MISSION_STATE_EXECUTING\",\"MISSION_STATE_REVIEWING\",\"MISSION_STATE_CONVERGED\",\"MISSION_STATE_ABORTED\"],\"type\":\"string\"},\"type\":\"array\"},\"team\":{\"type\":\"string\"},\"tenantId\":{\"type\":\"string\"}},\"additionalProperties\":false}")
+
+const ConvergeService_GetMissionDetailName = "ConvergeService_GetMissionDetail"
+const ConvergeService_GetMissionDetailDescription = ""
+
+var ConvergeService_GetMissionDetailSchema = []byte("{\"type\":\"object\",\"properties\":{\"missionId\":{\"type\":\"string\"}},\"additionalProperties\":false}")
+
+const ConvergeService_AttachMissionSourceName = "ConvergeService_AttachMissionSource"
+const ConvergeService_AttachMissionSourceDescription = ""
+
+var ConvergeService_AttachMissionSourceSchema = []byte("{\"type\":\"object\",\"properties\":{\"content\":{\"type\":\"string\"},\"contentType\":{\"type\":\"string\"},\"data\":{\"description\":\"(binary data serialized as base64-encoded string)\",\"format\":\"byte\",\"type\":\"string\"},\"kind\":{\"type\":\"string\"},\"missionId\":{\"type\":\"string\"},\"revision\":{\"type\":\"string\"},\"title\":{\"type\":\"string\"},\"url\":{\"type\":\"string\"}},\"additionalProperties\":false}")
+
+const ConvergeService_SendMissionChatName = "ConvergeService_SendMissionChat"
+const ConvergeService_SendMissionChatDescription = ""
+
+var ConvergeService_SendMissionChatSchema = []byte("{\"type\":\"object\",\"properties\":{\"bodyMarkdown\":{\"type\":\"string\"},\"missionId\":{\"type\":\"string\"}},\"additionalProperties\":false}")
+
+const ConvergeService_AnswerClarificationName = "ConvergeService_AnswerClarification"
+const ConvergeService_AnswerClarificationDescription = ""
+
+var ConvergeService_AnswerClarificationSchema = []byte("{\"type\":\"object\",\"properties\":{\"freeTextAnswer\":{\"type\":\"string\"},\"missionId\":{\"type\":\"string\"},\"questionId\":{\"type\":\"string\"},\"selectedOptionId\":{\"type\":\"string\"}},\"additionalProperties\":false}")
+
+const ConvergeService_MarkMissionReadyName = "ConvergeService_MarkMissionReady"
+const ConvergeService_MarkMissionReadyDescription = ""
+
+var ConvergeService_MarkMissionReadySchema = []byte("{\"type\":\"object\",\"properties\":{\"missionId\":{\"type\":\"string\"}},\"additionalProperties\":false}")
+
+const ConvergeService_ApprovePlanName = "ConvergeService_ApprovePlan"
+const ConvergeService_ApprovePlanDescription = ""
+
+var ConvergeService_ApprovePlanSchema = []byte("{\"type\":\"object\",\"properties\":{\"comment\":{\"type\":\"string\"},\"expectedSpecSha256\":{\"type\":\"string\"},\"missionId\":{\"type\":\"string\"}},\"additionalProperties\":false}")
+
+const ConvergeService_RevisePlanName = "ConvergeService_RevisePlan"
+const ConvergeService_RevisePlanDescription = ""
+
+var ConvergeService_RevisePlanSchema = []byte("{\"type\":\"object\",\"properties\":{\"feedback\":{\"type\":\"string\"},\"missionId\":{\"type\":\"string\"}},\"additionalProperties\":false}")
+
+const ConvergeService_PreviewWorkOrderName = "ConvergeService_PreviewWorkOrder"
+const ConvergeService_PreviewWorkOrderDescription = ""
+
+var ConvergeService_PreviewWorkOrderSchema = []byte("{\"type\":\"object\",\"properties\":{\"missionId\":{\"type\":\"string\"}},\"additionalProperties\":false}")
+
+const ConvergeService_CreateReviewThreadName = "ConvergeService_CreateReviewThread"
+const ConvergeService_CreateReviewThreadDescription = ""
+
+var ConvergeService_CreateReviewThreadSchema = []byte("{\"type\":\"object\",\"properties\":{\"anchorKind\":{\"type\":\"string\"},\"anchorRef\":{\"type\":\"string\"},\"body\":{\"type\":\"string\"},\"missionId\":{\"type\":\"string\"},\"workflowId\":{\"type\":\"string\"}},\"additionalProperties\":false}")
+
+const ConvergeService_SteerTaskName = "ConvergeService_SteerTask"
+const ConvergeService_SteerTaskDescription = ""
+
+var ConvergeService_SteerTaskSchema = []byte("{\"type\":\"object\",\"properties\":{\"expectedHeadSha\":{\"type\":\"string\"},\"instructions\":{\"type\":\"string\"},\"missionId\":{\"type\":\"string\"},\"workflowId\":{\"type\":\"string\"}},\"additionalProperties\":false}")
+
+const ConvergeService_ControlRolloutName = "ConvergeService_ControlRollout"
+const ConvergeService_ControlRolloutDescription = ""
+
+var ConvergeService_ControlRolloutSchema = []byte("{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\"},\"missionId\":{\"type\":\"string\"},\"reason\":{\"type\":\"string\"},\"workflowId\":{\"type\":\"string\"}},\"additionalProperties\":false}")
+
+const ConvergeService_ApproveAndMergeName = "ConvergeService_ApproveAndMerge"
+const ConvergeService_ApproveAndMergeDescription = ""
+
+var ConvergeService_ApproveAndMergeSchema = []byte("{\"type\":\"object\",\"properties\":{\"changeId\":{\"type\":\"string\"},\"comment\":{\"type\":\"string\"},\"expectedHeadSha\":{\"type\":\"string\"},\"missionId\":{\"type\":\"string\"},\"repoPath\":{\"type\":\"string\"},\"workflowId\":{\"type\":\"string\"}},\"additionalProperties\":false}")
+
+const ConvergeService_ListTemplatesName = "ConvergeService_ListTemplates"
+const ConvergeService_ListTemplatesDescription = ""
+
+var ConvergeService_ListTemplatesSchema = []byte("{\"type\":\"object\",\"properties\":{\"lane\":{\"enum\":[\"MISSION_LANE_UNSPECIFIED\",\"MISSION_LANE_FAST\",\"MISSION_LANE_SPEC\",\"MISSION_LANE_HIGH_ASSURANCE\"],\"type\":\"string\"}},\"additionalProperties\":false}")
+
+const ConvergeService_SaveTemplateName = "ConvergeService_SaveTemplate"
+const ConvergeService_SaveTemplateDescription = ""
+
+var ConvergeService_SaveTemplateSchema = []byte("{\"type\":\"object\",\"properties\":{\"template\":{\"additionalProperties\":false,\"properties\":{\"createdBy\":{\"type\":\"string\"},\"defaultTier\":{\"enum\":[\"AUTONOMY_TIER_UNSPECIFIED\",\"AUTONOMY_TIER_0_AUTOMATED\",\"AUTONOMY_TIER_1_SCOPED\",\"AUTONOMY_TIER_2_MULTI_REPO\",\"AUTONOMY_TIER_3_HIGH_ASSURANCE\"],\"type\":\"string\"},\"description\":{\"type\":\"string\"},\"id\":{\"type\":\"string\"},\"lane\":{\"enum\":[\"MISSION_LANE_UNSPECIFIED\",\"MISSION_LANE_FAST\",\"MISSION_LANE_SPEC\",\"MISSION_LANE_HIGH_ASSURANCE\"],\"type\":\"string\"},\"name\":{\"type\":\"string\"},\"promptTemplate\":{\"type\":\"string\"},\"targetRepos\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"updatedAt\":{\"description\":\"RFC 3339 timestamp\",\"format\":\"date-time\",\"title\":\"Timestamp\",\"type\":\"string\"}},\"title\":\"MissionTemplate\",\"type\":\"object\"}},\"additionalProperties\":false}")
+
+const ConvergeService_ProposeFactoryRuleName = "ConvergeService_ProposeFactoryRule"
+const ConvergeService_ProposeFactoryRuleDescription = ""
+
+var ConvergeService_ProposeFactoryRuleSchema = []byte("{\"type\":\"object\",\"properties\":{\"category\":{\"type\":\"string\"},\"missionId\":{\"type\":\"string\"},\"rationale\":{\"type\":\"string\"},\"ruleMarkdown\":{\"type\":\"string\"},\"targetRepo\":{\"type\":\"string\"},\"title\":{\"type\":\"string\"},\"workflowId\":{\"type\":\"string\"}},\"additionalProperties\":false}")
+
+const ConvergeService_EscalateRunName = "ConvergeService_EscalateRun"
+const ConvergeService_EscalateRunDescription = ""
+
+var ConvergeService_EscalateRunSchema = []byte("{\"type\":\"object\",\"properties\":{\"budgetTopUpCentsUsd\":{\"type\":\"integer\"},\"reason\":{\"type\":\"string\"},\"targetRungId\":{\"type\":\"string\"},\"workflowId\":{\"type\":\"string\"}},\"additionalProperties\":false}")
+
+const ConvergeService_ListConnectedOAuthName = "ConvergeService_ListConnectedOAuth"
+const ConvergeService_ListConnectedOAuthDescription = ""
+
+var ConvergeService_ListConnectedOAuthSchema = []byte("{\"type\":\"object\",\"additionalProperties\":false}")
+
+const ConvergeService_RevokeConnectedOAuthName = "ConvergeService_RevokeConnectedOAuth"
+const ConvergeService_RevokeConnectedOAuthDescription = ""
+
+var ConvergeService_RevokeConnectedOAuthSchema = []byte("{\"type\":\"object\",\"properties\":{\"connector\":{\"type\":\"string\"}},\"additionalProperties\":false}")
 
 func RegisterConvergeServiceMCP(registry mcpruntime.Registry, handler ConvergeServiceMCPHandler, opts ...mcpruntime.Option) {
 	if tr, ok := registry.(*mcpruntime.ToolRegistry); ok {
@@ -138,6 +342,516 @@ func RegisterConvergeServiceMCP(registry mcpruntime.Registry, handler ConvergeSe
 			return mcpruntime.InvalidParamsError(err), nil
 		}
 		resp, err := handler.AbortChange(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_GetCallerIdentityDescription,
+		InputSchema: json.RawMessage(ConvergeService_GetCallerIdentitySchema),
+		Name:        ConvergeService_GetCallerIdentityName,
+	}, cfg.WrapHandler(ConvergeService_GetCallerIdentityName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input GetCallerIdentityRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.GetCallerIdentity(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_ExplainAuthzDescription,
+		InputSchema: json.RawMessage(ConvergeService_ExplainAuthzSchema),
+		Name:        ConvergeService_ExplainAuthzName,
+	}, cfg.WrapHandler(ConvergeService_ExplainAuthzName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input ExplainAuthzRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.ExplainAuthz(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_ListRunsDescription,
+		InputSchema: json.RawMessage(ConvergeService_ListRunsSchema),
+		Name:        ConvergeService_ListRunsName,
+	}, cfg.WrapHandler(ConvergeService_ListRunsName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input ListRunsRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.ListRuns(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_GetRunDetailDescription,
+		InputSchema: json.RawMessage(ConvergeService_GetRunDetailSchema),
+		Name:        ConvergeService_GetRunDetailName,
+	}, cfg.WrapHandler(ConvergeService_GetRunDetailName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input GetRunDetailRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.GetRunDetail(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_ListActionInboxDescription,
+		InputSchema: json.RawMessage(ConvergeService_ListActionInboxSchema),
+		Name:        ConvergeService_ListActionInboxName,
+	}, cfg.WrapHandler(ConvergeService_ListActionInboxName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input ListActionInboxRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.ListActionInbox(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_ListLeasesDescription,
+		InputSchema: json.RawMessage(ConvergeService_ListLeasesSchema),
+		Name:        ConvergeService_ListLeasesName,
+	}, cfg.WrapHandler(ConvergeService_ListLeasesName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input ListLeasesRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.ListLeases(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_ListCatalogReposDescription,
+		InputSchema: json.RawMessage(ConvergeService_ListCatalogReposSchema),
+		Name:        ConvergeService_ListCatalogReposName,
+	}, cfg.WrapHandler(ConvergeService_ListCatalogReposName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input ListCatalogReposRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.ListCatalogRepos(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_GetFactorySummaryDescription,
+		InputSchema: json.RawMessage(ConvergeService_GetFactorySummarySchema),
+		Name:        ConvergeService_GetFactorySummaryName,
+	}, cfg.WrapHandler(ConvergeService_GetFactorySummaryName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input GetFactorySummaryRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.GetFactorySummary(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_GetRunDiffDescription,
+		InputSchema: json.RawMessage(ConvergeService_GetRunDiffSchema),
+		Name:        ConvergeService_GetRunDiffName,
+	}, cfg.WrapHandler(ConvergeService_GetRunDiffName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input GetRunDiffRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.GetRunDiff(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_GetRunArtifactDescription,
+		InputSchema: json.RawMessage(ConvergeService_GetRunArtifactSchema),
+		Name:        ConvergeService_GetRunArtifactName,
+	}, cfg.WrapHandler(ConvergeService_GetRunArtifactName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input GetRunArtifactRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.GetRunArtifact(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_SetControlFlagsDescription,
+		InputSchema: json.RawMessage(ConvergeService_SetControlFlagsSchema),
+		Name:        ConvergeService_SetControlFlagsName,
+	}, cfg.WrapHandler(ConvergeService_SetControlFlagsName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input SetControlFlagsRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.SetControlFlags(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_ResetCanaryCircuitDescription,
+		InputSchema: json.RawMessage(ConvergeService_ResetCanaryCircuitSchema),
+		Name:        ConvergeService_ResetCanaryCircuitName,
+	}, cfg.WrapHandler(ConvergeService_ResetCanaryCircuitName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input ResetCanaryCircuitRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.ResetCanaryCircuit(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_VerifyAuditChainDescription,
+		InputSchema: json.RawMessage(ConvergeService_VerifyAuditChainSchema),
+		Name:        ConvergeService_VerifyAuditChainName,
+	}, cfg.WrapHandler(ConvergeService_VerifyAuditChainName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input VerifyAuditChainRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.VerifyAuditChain(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_RedactMissionContentDescription,
+		InputSchema: json.RawMessage(ConvergeService_RedactMissionContentSchema),
+		Name:        ConvergeService_RedactMissionContentName,
+	}, cfg.WrapHandler(ConvergeService_RedactMissionContentName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input RedactMissionContentRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.RedactMissionContent(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_CreateMissionDescription,
+		InputSchema: json.RawMessage(ConvergeService_CreateMissionSchema),
+		Name:        ConvergeService_CreateMissionName,
+	}, cfg.WrapHandler(ConvergeService_CreateMissionName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input CreateMissionRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.CreateMission(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_ListMissionsDescription,
+		InputSchema: json.RawMessage(ConvergeService_ListMissionsSchema),
+		Name:        ConvergeService_ListMissionsName,
+	}, cfg.WrapHandler(ConvergeService_ListMissionsName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input ListMissionsRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.ListMissions(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_GetMissionDetailDescription,
+		InputSchema: json.RawMessage(ConvergeService_GetMissionDetailSchema),
+		Name:        ConvergeService_GetMissionDetailName,
+	}, cfg.WrapHandler(ConvergeService_GetMissionDetailName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input GetMissionDetailRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.GetMissionDetail(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_AttachMissionSourceDescription,
+		InputSchema: json.RawMessage(ConvergeService_AttachMissionSourceSchema),
+		Name:        ConvergeService_AttachMissionSourceName,
+	}, cfg.WrapHandler(ConvergeService_AttachMissionSourceName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input AttachMissionSourceRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.AttachMissionSource(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_SendMissionChatDescription,
+		InputSchema: json.RawMessage(ConvergeService_SendMissionChatSchema),
+		Name:        ConvergeService_SendMissionChatName,
+	}, cfg.WrapHandler(ConvergeService_SendMissionChatName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input SendMissionChatRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.SendMissionChat(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_AnswerClarificationDescription,
+		InputSchema: json.RawMessage(ConvergeService_AnswerClarificationSchema),
+		Name:        ConvergeService_AnswerClarificationName,
+	}, cfg.WrapHandler(ConvergeService_AnswerClarificationName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input AnswerClarificationRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.AnswerClarification(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_MarkMissionReadyDescription,
+		InputSchema: json.RawMessage(ConvergeService_MarkMissionReadySchema),
+		Name:        ConvergeService_MarkMissionReadyName,
+	}, cfg.WrapHandler(ConvergeService_MarkMissionReadyName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input MarkMissionReadyRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.MarkMissionReady(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_ApprovePlanDescription,
+		InputSchema: json.RawMessage(ConvergeService_ApprovePlanSchema),
+		Name:        ConvergeService_ApprovePlanName,
+	}, cfg.WrapHandler(ConvergeService_ApprovePlanName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input ApprovePlanRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.ApprovePlan(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_RevisePlanDescription,
+		InputSchema: json.RawMessage(ConvergeService_RevisePlanSchema),
+		Name:        ConvergeService_RevisePlanName,
+	}, cfg.WrapHandler(ConvergeService_RevisePlanName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input RevisePlanRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.RevisePlan(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_PreviewWorkOrderDescription,
+		InputSchema: json.RawMessage(ConvergeService_PreviewWorkOrderSchema),
+		Name:        ConvergeService_PreviewWorkOrderName,
+	}, cfg.WrapHandler(ConvergeService_PreviewWorkOrderName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input PreviewWorkOrderRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.PreviewWorkOrder(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_CreateReviewThreadDescription,
+		InputSchema: json.RawMessage(ConvergeService_CreateReviewThreadSchema),
+		Name:        ConvergeService_CreateReviewThreadName,
+	}, cfg.WrapHandler(ConvergeService_CreateReviewThreadName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input CreateReviewThreadRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.CreateReviewThread(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_SteerTaskDescription,
+		InputSchema: json.RawMessage(ConvergeService_SteerTaskSchema),
+		Name:        ConvergeService_SteerTaskName,
+	}, cfg.WrapHandler(ConvergeService_SteerTaskName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input SteerTaskRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.SteerTask(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_ControlRolloutDescription,
+		InputSchema: json.RawMessage(ConvergeService_ControlRolloutSchema),
+		Name:        ConvergeService_ControlRolloutName,
+	}, cfg.WrapHandler(ConvergeService_ControlRolloutName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input ControlRolloutRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.ControlRollout(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_ApproveAndMergeDescription,
+		InputSchema: json.RawMessage(ConvergeService_ApproveAndMergeSchema),
+		Name:        ConvergeService_ApproveAndMergeName,
+	}, cfg.WrapHandler(ConvergeService_ApproveAndMergeName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input ApproveAndMergeRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.ApproveAndMerge(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_ListTemplatesDescription,
+		InputSchema: json.RawMessage(ConvergeService_ListTemplatesSchema),
+		Name:        ConvergeService_ListTemplatesName,
+	}, cfg.WrapHandler(ConvergeService_ListTemplatesName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input ListTemplatesRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.ListTemplates(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_SaveTemplateDescription,
+		InputSchema: json.RawMessage(ConvergeService_SaveTemplateSchema),
+		Name:        ConvergeService_SaveTemplateName,
+	}, cfg.WrapHandler(ConvergeService_SaveTemplateName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input SaveTemplateRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.SaveTemplate(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_ProposeFactoryRuleDescription,
+		InputSchema: json.RawMessage(ConvergeService_ProposeFactoryRuleSchema),
+		Name:        ConvergeService_ProposeFactoryRuleName,
+	}, cfg.WrapHandler(ConvergeService_ProposeFactoryRuleName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input ProposeFactoryRuleRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.ProposeFactoryRule(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_EscalateRunDescription,
+		InputSchema: json.RawMessage(ConvergeService_EscalateRunSchema),
+		Name:        ConvergeService_EscalateRunName,
+	}, cfg.WrapHandler(ConvergeService_EscalateRunName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input EscalateRunRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.EscalateRun(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_ListConnectedOAuthDescription,
+		InputSchema: json.RawMessage(ConvergeService_ListConnectedOAuthSchema),
+		Name:        ConvergeService_ListConnectedOAuthName,
+	}, cfg.WrapHandler(ConvergeService_ListConnectedOAuthName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input ListConnectedOAuthRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.ListConnectedOAuth(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_RevokeConnectedOAuthDescription,
+		InputSchema: json.RawMessage(ConvergeService_RevokeConnectedOAuthSchema),
+		Name:        ConvergeService_RevokeConnectedOAuthName,
+	}, cfg.WrapHandler(ConvergeService_RevokeConnectedOAuthName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input RevokeConnectedOAuthRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.RevokeConnectedOAuth(ctx, &input)
 		if err != nil {
 			return connectbridge.MapConnectError(err), nil
 		}

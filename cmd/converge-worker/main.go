@@ -18,15 +18,20 @@ import (
 	"github.com/divergedev/converge/pkg/activities"
 	"github.com/divergedev/converge/pkg/api"
 	"github.com/divergedev/converge/pkg/audit"
+	"github.com/divergedev/converge/pkg/auth"
 	"github.com/divergedev/converge/pkg/canary"
 	convergeclient "github.com/divergedev/converge/pkg/client"
 	"github.com/divergedev/converge/pkg/cloudauth"
 	"github.com/divergedev/converge/pkg/converge"
 	"github.com/divergedev/converge/pkg/egress"
+	"github.com/divergedev/converge/pkg/index"
+	"github.com/divergedev/converge/pkg/ingest"
 	"github.com/divergedev/converge/pkg/inspector"
 	"github.com/divergedev/converge/pkg/janitor"
 	"github.com/divergedev/converge/pkg/metrics"
+	"github.com/divergedev/converge/pkg/planner"
 	"github.com/divergedev/converge/pkg/policy"
+	"github.com/divergedev/converge/pkg/residency"
 	"github.com/divergedev/converge/pkg/sandbox"
 	"github.com/divergedev/converge/pkg/storage"
 	"github.com/divergedev/converge/pkg/vcs"
@@ -42,7 +47,19 @@ type WorkerConfig struct {
 	TemporalAddress             string
 	TemporalNamespace           string
 	TaskQueue                   string
+	WorkerRole                  string
+	VCSTaskQueue                string
+	SandboxTaskQueue            string
+	IndexDriver                 string
+	IndexDSN                    string
+	PlannerEndpoint             string
+	PlannerModel                string
 	PolicyFile                  string
+	AuthzPolicyFile             string
+	ResidencyFile               string
+	TrustGatewayHeaders         bool
+	GatewayHMACSecret           string
+	TokenVaultKeyEnv            string
 	ControlFlagsFile            string
 	WebhookAddr                 string
 	APIAddr                     string
@@ -98,12 +115,27 @@ func ParseFlags(args []string) (WorkerConfig, error) {
 		TemporalAddress:   client.DefaultHostPort,
 		TemporalNamespace: client.DefaultNamespace,
 		TaskQueue:         "converge-control-plane",
+		WorkerRole:        "all",
+		IndexDriver:       "memory",
+		TokenVaultKeyEnv:  "CONVERGE_TOKEN_VAULT_KEY",
 	}
 	fs := flag.NewFlagSet("converge-worker", flag.ContinueOnError)
 	fs.StringVar(&cfg.TemporalAddress, "temporal-address", cfg.TemporalAddress, "Temporal frontend host:port")
 	fs.StringVar(&cfg.TemporalNamespace, "temporal-namespace", cfg.TemporalNamespace, "Temporal namespace")
 	fs.StringVar(&cfg.TaskQueue, "task-queue", cfg.TaskQueue, "Temporal task queue name")
+	fs.StringVar(&cfg.WorkerRole, "worker-role", cfg.WorkerRole, "Worker registration role (all|control|vcs|sandbox)")
+	fs.StringVar(&cfg.VCSTaskQueue, "vcs-task-queue", "", "Optional Temporal task queue for isolated edge VCS activities")
+	fs.StringVar(&cfg.SandboxTaskQueue, "sandbox-task-queue", "", "Optional Temporal task queue for isolated sandbox activities")
+	fs.StringVar(&cfg.IndexDriver, "index-driver", cfg.IndexDriver, "RunIndex storage driver (memory|sqlite|postgres)")
+	fs.StringVar(&cfg.IndexDSN, "index-dsn", "", "RunIndex database DSN (required for postgres; optional path for sqlite)")
+	fs.StringVar(&cfg.PlannerEndpoint, "planner-endpoint", "", "Optional regional OpenAI-compatible LLM endpoint for SpecPlanner")
+	fs.StringVar(&cfg.PlannerModel, "planner-model", "", "Model name passed to HTTP SpecPlanner when --planner-endpoint is set")
 	fs.StringVar(&cfg.PolicyFile, "policy-file", "", "Path to JSON repository policy file")
+	fs.StringVar(&cfg.AuthzPolicyFile, "authz-policy-file", "", "Path to YAML/JSON AuthzPolicy file")
+	fs.StringVar(&cfg.ResidencyFile, "residency-file", "", "Path to YAML/JSON ResidencyConfig file")
+	fs.BoolVar(&cfg.TrustGatewayHeaders, "trust-gateway-headers", false, "Enable verified ingress proxy SSO header authentication")
+	fs.StringVar(&cfg.GatewayHMACSecret, "gateway-hmac-secret", "", "HMAC-SHA256 shared secret verifying gateway SSO headers")
+	fs.StringVar(&cfg.TokenVaultKeyEnv, "token-vault-key-env", cfg.TokenVaultKeyEnv, "Environment variable holding the 32-byte/hex/base64 TokenVault encryption key")
 	fs.StringVar(&cfg.ControlFlagsFile, "control-flags-file", "", "Path to JSON control flags file")
 	fs.StringVar(&cfg.WebhookAddr, "webhook-addr", "", "Optional HTTP listen address for webhook router, ConnectRPC API, /mcp, /ui/, and /healthz")
 	fs.StringVar(&cfg.APIAddr, "api-addr", "", "Optional dedicated HTTP listen address for ConnectRPC ConvergeService, /mcp, /ui/, and /api/v1/workorders")
@@ -187,6 +219,9 @@ func (c WorkerConfig) Validate() error {
 	default:
 		return fmt.Errorf("unsupported vcs-provider %q (expected gitlab or github)", c.VCSProvider)
 	}
+	if strings.TrimSpace(c.PlannerEndpoint) != "" && !isValidHTTPURL(c.PlannerEndpoint) {
+		return errors.New("planner-endpoint must be a valid HTTP(S) URL")
+	}
 	for flagName, raw := range map[string]string{
 		"sandbox-endpoint":   c.SandboxEndpoint,
 		"git-base-url":       c.GitBaseURL,
@@ -222,6 +257,23 @@ func (c WorkerConfig) Validate() error {
 	}
 	if c.JanitorInterval > 0 && c.JanitorMaxAge <= 0 {
 		return errors.New("janitor-max-age must be positive when janitor-interval is set")
+	}
+	if c.TrustGatewayHeaders && strings.TrimSpace(c.GatewayHMACSecret) == "" && strings.TrimSpace(os.Getenv("CONVERGE_GATEWAY_HMAC_SECRET")) == "" {
+		return errors.New("gateway-hmac-secret (or CONVERGE_GATEWAY_HMAC_SECRET) is required when trust-gateway-headers is enabled")
+	}
+	switch strings.ToLower(strings.TrimSpace(c.WorkerRole)) {
+	case "", "all", "control", "vcs", "sandbox":
+	default:
+		return fmt.Errorf("unsupported worker-role %q (expected all, control, vcs, or sandbox)", c.WorkerRole)
+	}
+	switch strings.ToLower(strings.TrimSpace(c.IndexDriver)) {
+	case "", "memory", "sqlite":
+	case "postgres":
+		if strings.TrimSpace(c.IndexDSN) == "" && strings.TrimSpace(os.Getenv("CONVERGE_INDEX_DSN")) == "" {
+			return errors.New("index-dsn (or CONVERGE_INDEX_DSN) is required when index-driver is postgres")
+		}
+	default:
+		return fmt.Errorf("unsupported index-driver %q (expected memory, sqlite, or postgres)", c.IndexDriver)
 	}
 	return nil
 }
@@ -263,6 +315,47 @@ func run(ctx context.Context, args []string) error {
 		policyStore = ps
 	}
 
+	var authorizer auth.Authorizer
+	if strings.TrimSpace(cfg.AuthzPolicyFile) != "" {
+		pol, err := auth.LoadPolicyFile(cfg.AuthzPolicyFile)
+		if err != nil {
+			return fmt.Errorf("load authz policy file: %w", err)
+		}
+		eng, err := auth.NewPolicyEngine(pol)
+		if err != nil {
+			return fmt.Errorf("init authz policy engine: %w", err)
+		}
+		authorizer = eng
+	}
+
+	var residencyCfg *residency.Config
+	if strings.TrimSpace(cfg.ResidencyFile) != "" {
+		rc, err := residency.LoadConfigFile(cfg.ResidencyFile)
+		if err != nil {
+			return fmt.Errorf("load residency file: %w", err)
+		}
+		var llmEndpoints []string
+		if strings.TrimSpace(cfg.EgressUpstream) != "" {
+			llmEndpoints = append(llmEndpoints, cfg.EgressUpstream)
+		}
+		var storageRegion string
+		if strings.TrimSpace(cfg.S3Endpoint) != "" {
+			storageRegion = cfg.S3Region
+		}
+		vcsHost := cfg.VCSBaseURL
+		if strings.TrimSpace(vcsHost) == "" {
+			vcsHost = cfg.GitBaseURL
+		}
+		if err := residency.ValidateStartup(rc, residency.StartupTargets{
+			StorageRegion: storageRegion,
+			LLMEndpoints:  llmEndpoints,
+			VCSHost:       vcsHost,
+		}); err != nil {
+			return fmt.Errorf("residency startup check: %w", err)
+		}
+		residencyCfg = rc
+	}
+
 	if cfg.ValidateOnly {
 		return nil
 	}
@@ -295,12 +388,49 @@ func run(ctx context.Context, args []string) error {
 		},
 	}
 
+	runIdx, streamBroker, err := initRunIndex(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	if runIdx != nil {
+		defer func() { _ = runIdx.Close() }()
+	}
+	missionIdx, _ := runIdx.(index.MissionIndex)
+	missionStream, _ := streamBroker.(index.MissionStreamBroker)
+	tokenVault, err := initTokenVault(cfg, runIdx)
+	if err != nil {
+		return err
+	}
+
+	var specPlanner planner.SpecPlanner = planner.NewHeuristicPlanner()
+	if strings.TrimSpace(cfg.PlannerEndpoint) != "" {
+		hp, err := planner.NewHTTPPlanner(planner.HTTPPlannerConfig{
+			Endpoint:  cfg.PlannerEndpoint,
+			Model:     cfg.PlannerModel,
+			APIKey:    os.Getenv("CONVERGE_PLANNER_API_KEY"),
+			Residency: residencyCfg,
+			Budget:    budgetStore,
+		})
+		if err != nil {
+			return fmt.Errorf("init http planner: %w", err)
+		}
+		specPlanner = hp
+	}
+	readBroker := ingest.NewReadBroker(nil, &ingest.UploadConnector{}, &ingest.VCSChangeConnector{}, &ingest.APIContractConnector{}).
+		WithTokenVault(tokenVault).
+		WithResidency(residencyCfg)
+
 	var notePoster *vcs.GitLabNotePoster
 	acts := &activities.Activities{
-		Budget:       budgetStore,
-		Control:      circuitBreaker,
+		Budget:        budgetStore,
+		Control:       circuitBreaker,
+		RunIndex:      runIdx,
+		Stream:        streamBroker,
+		MissionIndex:  missionIdx,
+		MissionStream: missionStream,
 		Janitor:      janitorSweeper,
 		LeaseEnsurer: cvClient,
+		Residency:    residencyCfg,
 		OnAudit: func(rec activities.AuditRecord) {
 			metricsReg.IncRunOutcome(rec.Outcome)
 			if notePoster != nil {
@@ -371,11 +501,38 @@ func run(ctx context.Context, args []string) error {
 	}
 
 	var apiServer *api.Server
+	var authenticators []auth.Authenticator
+	if cfg.TrustGatewayHeaders {
+		gwSecret := strings.TrimSpace(cfg.GatewayHMACSecret)
+		if gwSecret == "" {
+			gwSecret = strings.TrimSpace(os.Getenv("CONVERGE_GATEWAY_HMAC_SECRET"))
+		}
+		gwAuth, err := auth.NewGatewayHeaderAuthenticator(auth.GatewayHeaderConfig{
+			HMACSecret: gwSecret,
+		})
+		if err != nil {
+			return fmt.Errorf("init gateway authenticator: %w", err)
+		}
+		authenticators = append(authenticators, gwAuth)
+	}
 	if apiToken := strings.TrimSpace(os.Getenv("CONVERGE_API_TOKEN")); apiToken != "" {
+		authenticators = append(authenticators, auth.NewStaticTokenAuthenticator(apiToken))
+	}
+	if len(authenticators) > 0 {
 		apiServer = api.NewServer(api.Config{
-			AuthToken:    apiToken,
-			Controller:   cvClient,
-			ControlFlags: circuitBreaker,
+			Authenticator:     &auth.ChainAuthenticator{Authenticators: authenticators},
+			Authorizer:        authorizer,
+			Residency:         residencyCfg,
+			TokenVault:        tokenVault,
+			Controller:        cvClient,
+			ControlFlags:      circuitBreaker,
+			RunIndex:          runIdx,
+			Stream:            streamBroker,
+			MissionController: cvClient,
+			MissionIndex:      missionIdx,
+			MissionStream:     missionStream,
+			ReadBroker:        readBroker,
+			SpecPlanner:       specPlanner,
 		})
 	}
 
@@ -437,13 +594,14 @@ func run(ctx context.Context, args []string) error {
 		}
 	}
 
-	w := sdkworker.New(c, cfg.TaskQueue, sdkworker.Options{})
-	worker.Register(w, acts)
-	if err := w.Start(); err != nil {
-		return fmt.Errorf("start worker: %w", err)
+	workers, err := startRoleWorkers(c, cfg, acts)
+	if err != nil {
+		return err
 	}
 	<-ctx.Done()
-	w.Stop()
+	for _, w := range workers {
+		w.Stop()
+	}
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -451,6 +609,122 @@ func run(ctx context.Context, args []string) error {
 		_ = srv.Shutdown(shutdownCtx)
 	}
 	return nil
+}
+
+func initRunIndex(ctx context.Context, cfg WorkerConfig) (index.RunIndex, index.StreamBroker, error) {
+	driver := strings.ToLower(strings.TrimSpace(cfg.IndexDriver))
+	if driver == "" {
+		driver = "memory"
+	}
+	dsn := strings.TrimSpace(cfg.IndexDSN)
+	if dsn == "" {
+		dsn = strings.TrimSpace(os.Getenv("CONVERGE_INDEX_DSN"))
+	}
+	switch driver {
+	case "memory":
+		s := index.NewMemoryStore()
+		return s, index.NewMemoryBroker(s), nil
+	case "sqlite":
+		s, err := index.NewSQLiteStore(ctx, dsn)
+		if err != nil {
+			return nil, nil, fmt.Errorf("init sqlite run index: %w", err)
+		}
+		return s, index.NewMemoryBroker(s), nil
+	case "postgres":
+		s, err := index.NewPostgresStore(ctx, dsn)
+		if err != nil {
+			return nil, nil, fmt.Errorf("init postgres run index: %w", err)
+		}
+		return s, index.NewPostgresBroker(s, dsn), nil
+	default:
+		return nil, nil, fmt.Errorf("unsupported index-driver %q", cfg.IndexDriver)
+	}
+}
+
+func initTokenVault(cfg WorkerConfig, runIdx index.RunIndex) (auth.TokenVault, error) {
+	envName := strings.TrimSpace(cfg.TokenVaultKeyEnv)
+	if envName == "" {
+		envName = "CONVERGE_TOKEN_VAULT_KEY"
+	}
+	rawKey := strings.TrimSpace(os.Getenv(envName))
+	if rawKey == "" {
+		return nil, nil
+	}
+	blobStore, ok := runIdx.(auth.TokenBlobStore)
+	if !ok {
+		return nil, fmt.Errorf("run index %T does not implement TokenBlobStore", runIdx)
+	}
+	key, err := auth.ParseOrDeriveVaultKey(rawKey)
+	if err != nil {
+		return nil, fmt.Errorf("parse %s: %w", envName, err)
+	}
+	vault, err := auth.NewEncryptedTokenVault(key, blobStore)
+	if err != nil {
+		return nil, fmt.Errorf("init encrypted token vault: %w", err)
+	}
+	return vault, nil
+}
+
+func startRoleWorkers(c client.Client, cfg WorkerConfig, acts *activities.Activities) ([]sdkworker.Worker, error) {
+	role := strings.ToLower(strings.TrimSpace(cfg.WorkerRole))
+	if role == "" {
+		role = "all"
+	}
+	var started []sdkworker.Worker
+	stopAll := func() {
+		for _, w := range started {
+			w.Stop()
+		}
+	}
+
+	startQueue := func(queue string, registerFn func(sdkworker.Registry, *activities.Activities)) error {
+		w := sdkworker.New(c, queue, sdkworker.Options{})
+		registerFn(w, acts)
+		if err := w.Start(); err != nil {
+			stopAll()
+			return fmt.Errorf("start worker on %q: %w", queue, err)
+		}
+		started = append(started, w)
+		return nil
+	}
+
+	switch role {
+	case "all":
+		if err := startQueue(cfg.TaskQueue, worker.Register); err != nil {
+			return nil, err
+		}
+		if q := strings.TrimSpace(cfg.VCSTaskQueue); q != "" && q != cfg.TaskQueue {
+			if err := startQueue(q, worker.RegisterVCSEdge); err != nil {
+				return nil, err
+			}
+		}
+		if q := strings.TrimSpace(cfg.SandboxTaskQueue); q != "" && q != cfg.TaskQueue {
+			if err := startQueue(q, worker.RegisterSandboxEdge); err != nil {
+				return nil, err
+			}
+		}
+	case "control":
+		if err := startQueue(cfg.TaskQueue, worker.RegisterControl); err != nil {
+			return nil, err
+		}
+	case "vcs":
+		q := strings.TrimSpace(cfg.VCSTaskQueue)
+		if q == "" {
+			q = cfg.TaskQueue
+		}
+		if err := startQueue(q, worker.RegisterVCSEdge); err != nil {
+			return nil, err
+		}
+	case "sandbox":
+		q := strings.TrimSpace(cfg.SandboxTaskQueue)
+		if q == "" {
+			q = cfg.TaskQueue
+		}
+		if err := startQueue(q, worker.RegisterSandboxEdge); err != nil {
+			return nil, err
+		}
+	}
+	return started, nil
 }
 
 type vcsWiring struct {

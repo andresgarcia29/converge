@@ -9,6 +9,7 @@ import (
 	"github.com/divergedev/converge/pkg/activities"
 	"github.com/divergedev/converge/pkg/audit"
 	"github.com/divergedev/converge/pkg/converge"
+	"github.com/divergedev/converge/pkg/index"
 )
 
 func TestWorkerConfig_ParseFlagsAndValidate(t *testing.T) {
@@ -332,5 +333,144 @@ func TestWorkerConfig_AuditFormatProtoAndInitAuditor(t *testing.T) {
 	n, err := audit.VerifyProtoChain(f)
 	if err != nil || n != 1 {
 		t.Fatalf("expected 1 verified proto audit record, got n=%d err=%v", n, err)
+	}
+}
+
+func TestWorkerRun_AuthzResidencyAndGatewayFlags(t *testing.T) {
+	tmp := t.TempDir()
+	authzPath := filepath.Join(tmp, "authz.yaml")
+	if err := os.WriteFile(authzPath, []byte(`
+apiVersion: converge.divergedev.io/v1alpha1
+kind: AuthzPolicy
+visibility:
+  default_mission_visibility: team_scoped
+roles:
+  viewer:
+    scope: scoped
+    allow: ["run:read"]
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	resPath := filepath.Join(tmp, "residency.yaml")
+	if err := os.WriteFile(resPath, []byte(`
+mode: sovereign_cell
+cell_region: eu
+allowed_cloud_regions: ["europe-west4"]
+vcs:
+  residency_mode: shared_host_dlp_scrubbed
+  allowed_hosts: ["gitlab.com"]
+connectors:
+  llm_egress:
+    allowed_endpoints: ["https://gateway.eu.internal"]
+    forbid_global_location: true
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Valid flags & residency startup check pass in --validate-only mode.
+	if err := run(context.Background(), []string{
+		"--authz-policy-file", authzPath,
+		"--residency-file", resPath,
+		"--trust-gateway-headers",
+		"--gateway-hmac-secret", "gw-secret",
+		"--s3-endpoint", "https://s3.eu.internal",
+		"--s3-bucket", "eu-bucket",
+		"--s3-region", "europe-west4",
+		"--egress-upstream", "https://gateway.eu.internal/v1",
+		"--vcs-provider", "gitlab",
+		"--vcs-base-url", "https://gitlab.com",
+		"--validate-only",
+	}); err != nil {
+		t.Fatalf("expected valid authz/residency worker config to pass, got %v", err)
+	}
+
+	// --trust-gateway-headers without HMAC secret fails closed.
+	if err := run(context.Background(), []string{
+		"--trust-gateway-headers",
+		"--validate-only",
+	}); err == nil {
+		t.Fatal("expected error when --trust-gateway-headers set without --gateway-hmac-secret")
+	}
+
+	// Out-of-region S3 bucket fails ValidateStartup.
+	if err := run(context.Background(), []string{
+		"--residency-file", resPath,
+		"--s3-endpoint", "https://s3.us.internal",
+		"--s3-bucket", "us-bucket",
+		"--s3-region", "us-central1",
+		"--validate-only",
+	}); err == nil {
+		t.Fatal("expected ValidateStartup error for us-central1 S3 bucket in EU cell")
+	}
+
+	// Global LLM endpoint fails ValidateStartup.
+	if err := run(context.Background(), []string{
+		"--residency-file", resPath,
+		"--egress-upstream", "https://aiplatform.googleapis.com/v1/projects/p/locations/global",
+		"--validate-only",
+	}); err == nil {
+		t.Fatal("expected ValidateStartup error for locations/global egress upstream")
+	}
+}
+
+func TestWorkerConfig_IndexDriverAndWorkerRoleFlags(t *testing.T) {
+	cfg, err := ParseFlags([]string{
+		"--index-driver", "postgres",
+		"--index-dsn", "postgres://user:pass@localhost:5432/converge",
+		"--worker-role", "control",
+		"--vcs-task-queue", "converge-edge-vcs",
+		"--sandbox-task-queue", "converge-edge-sandbox",
+		"--validate-only",
+	})
+	if err != nil {
+		t.Fatalf("ParseFlags failed: %v", err)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("Validate failed: %v", err)
+	}
+	if cfg.IndexDriver != "postgres" || cfg.WorkerRole != "control" || cfg.VCSTaskQueue != "converge-edge-vcs" || cfg.SandboxTaskQueue != "converge-edge-sandbox" {
+		t.Fatalf("unexpected index/role flags: %+v", cfg)
+	}
+
+	// Postgres without DSN must fail closed.
+	if err := (WorkerConfig{
+		TemporalAddress:   "localhost:7233",
+		TemporalNamespace: "default",
+		TaskQueue:         "q",
+		IndexDriver:       "postgres",
+	}).Validate(); err == nil {
+		t.Fatal("expected error for postgres index-driver without index-dsn")
+	}
+	// Unsupported role must fail closed.
+	if err := (WorkerConfig{
+		TemporalAddress:   "localhost:7233",
+		TemporalNamespace: "default",
+		TaskQueue:         "q",
+		WorkerRole:        "unknown-role",
+	}).Validate(); err == nil {
+		t.Fatal("expected error for unsupported worker-role")
+	}
+	// SQLite RunIndex initializes cleanly offline.
+	idx, broker, err := initRunIndex(context.Background(), WorkerConfig{
+		IndexDriver: "sqlite",
+		IndexDSN:    filepath.Join(t.TempDir(), "worker-index.db"),
+	})
+	if err != nil || idx == nil || broker == nil {
+		t.Fatalf("initRunIndex(sqlite) failed: idx=%v broker=%v err=%v", idx, broker, err)
+	}
+	_ = idx.Close()
+}
+
+func TestInitTokenVault_FromEnv(t *testing.T) {
+	idx := index.NewMemoryStore()
+	vault, err := initTokenVault(WorkerConfig{TokenVaultKeyEnv: "TEST_CONVERGE_VAULT_KEY"}, idx)
+	if err != nil || vault != nil {
+		t.Fatalf("expected nil vault when env unset, got vault=%v err=%v", vault, err)
+	}
+	t.Setenv("TEST_CONVERGE_VAULT_KEY", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+	vault, err = initTokenVault(WorkerConfig{TokenVaultKeyEnv: "TEST_CONVERGE_VAULT_KEY"}, idx)
+	if err != nil || vault == nil {
+		t.Fatalf("expected initialized vault from env, got vault=%v err=%v", vault, err)
 	}
 }

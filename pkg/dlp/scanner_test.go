@@ -49,3 +49,27 @@ func TestCheckWorkOrder(t *testing.T) {
 		t.Fatalf("expected payload_too_large, got %v", hits)
 	}
 }
+
+func TestDLPRefusesHL7PIDAndPHI(t *testing.T) {
+	cases := []struct {
+		name string
+		text string
+		want string
+	}{
+		{"hl7_msh", "MSH|^~\\&|ADT|HOSP|LAB|SYS|20261217||ADT^A01|123|P|2.5", "phi_hl7_msh"},
+		{"hl7_pid", "PID|1||99887766^^^HOSP^MR||DOE^JANE||19800101|F", "phi_hl7_pid"},
+		{"mrn", "Investigate lookup failure for MRN: A12345678", "phi_mrn_pattern"},
+		{"patient_dob", "Verify chart import where patient dob: 1984-07-12 fails", "phi_patient_dob"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			hits := CheckText(tc.text)
+			if !slices.Contains(hits, tc.want) {
+				t.Fatalf("CheckText(%q) missing %q, got %v", tc.text, tc.want, hits)
+			}
+		})
+	}
+	if hits := CheckText("Upgrade API schema contract for vitals summary counters"); len(hits) != 0 {
+		t.Fatalf("expected zero hits for clean engineering text, got %v", hits)
+	}
+}

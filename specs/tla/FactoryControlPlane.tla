@@ -15,6 +15,8 @@ CONSTANTS
   StepCost           \* e.g. 50
 
 SHAs == 1..MaxSHA
+Regions == {"cell", "remote"}
+CellRegion == "cell"
 MutatingStates == {"PUBLISHING", "MERGING"}
 TerminalStates == {"MERGED", "ESCALATED", "CANCELLED"}
 
@@ -43,13 +45,16 @@ VARIABLES
   authorActor,          \* [Runs -> Actors \cup {"NONE"}]
   approverActor,        \* [Runs -> Actors \cup {"NONE"}]
   mergedBy,             \* [Runs -> {"NONE","bot","human"}]
-  sandboxes             \* [Runs -> SUBSET {"builder"}]
+  sandboxes,            \* [Runs -> SUBSET {"builder"}]
+  runRegion,            \* [Runs -> Regions]
+  repoRegion            \* [Repos -> Regions]
 
 vars == <<runState, runRepo, runTier, autoMergePolicyAllows, upstreamRun,
           repoLeaseHolder, repoLeaseEpoch, runLeaseEpoch, mainHeadSHA,
           mrBaseSHA, mergedAtMainSHA, verifiedSHA, mrHeadSHA, ciSourceSHA,
           reviewSHA, reviewVerdict, reviewConf, reviewTruncated, attempts,
-          spend, protectedTouch, authorActor, approverActor, mergedBy, sandboxes>>
+          spend, protectedTouch, authorActor, approverActor, mergedBy, sandboxes,
+          runRegion, repoRegion>>
 
 Terminal(r) == runState[r] \in TerminalStates
 
@@ -104,9 +109,13 @@ Init ==
   /\ approverActor = [r \in Runs |-> "NONE"]
   /\ mergedBy = [r \in Runs |-> "NONE"]
   /\ sandboxes = [r \in Runs |-> {}]
+  /\ runRegion \in [Runs -> Regions]
+  /\ repoRegion \in [Repos -> Regions]
 
 StartBuild(r) ==
   /\ runState[r] = "INIT"
+  /\ runRegion[r] = CellRegion
+  /\ repoRegion[runRepo[r]] = CellRegion
   /\ UpstreamMerged(r)
   /\ attempts[r] < MaxAttempts
   /\ spend[r] + StepCost <= BudgetCents
@@ -119,7 +128,19 @@ StartBuild(r) ==
                  repoLeaseHolder, repoLeaseEpoch, runLeaseEpoch, mainHeadSHA,
                  mergedAtMainSHA, verifiedSHA, mrHeadSHA, ciSourceSHA,
                  reviewSHA, reviewVerdict, reviewConf, reviewTruncated,
-                 protectedTouch, authorActor, approverActor, mergedBy>>
+                 protectedTouch, authorActor, approverActor, mergedBy,
+                 runRegion, repoRegion>>
+
+RejectOutOfRegion(r) ==
+  /\ runState[r] = "INIT"
+  /\ (runRegion[r] # CellRegion \/ repoRegion[runRepo[r]] # CellRegion)
+  /\ runState' = [runState EXCEPT ![r] = "CANCELLED"]
+  /\ UNCHANGED <<runRepo, runTier, autoMergePolicyAllows, upstreamRun,
+                 repoLeaseHolder, repoLeaseEpoch, runLeaseEpoch, mainHeadSHA,
+                 mrBaseSHA, mergedAtMainSHA, verifiedSHA, mrHeadSHA, ciSourceSHA,
+                 reviewSHA, reviewVerdict, reviewConf, reviewTruncated, attempts,
+                 spend, protectedTouch, authorActor, approverActor, mergedBy,
+                 sandboxes, runRegion, repoRegion>>
 
 FinishBuildAndTriggerCI(r, touched) ==
   /\ runState[r] = "BUILDING"
@@ -134,7 +155,7 @@ FinishBuildAndTriggerCI(r, touched) ==
                  repoLeaseHolder, repoLeaseEpoch, runLeaseEpoch, mainHeadSHA,
                  mrBaseSHA, mergedAtMainSHA, mrHeadSHA, reviewSHA,
                  reviewVerdict, reviewConf, reviewTruncated, attempts, spend,
-                 authorActor, approverActor, mergedBy>>
+                 authorActor, approverActor, mergedBy, runRegion, repoRegion>>
 
 RetryBuild(r) ==
   /\ runState[r] = "VERIFYING"
@@ -151,7 +172,7 @@ RetryBuild(r) ==
                  repoLeaseHolder, repoLeaseEpoch, runLeaseEpoch, mainHeadSHA,
                  mergedAtMainSHA, mrHeadSHA, reviewSHA, reviewVerdict,
                  reviewConf, reviewTruncated, protectedTouch, authorActor,
-                 approverActor, mergedBy>>
+                 approverActor, mergedBy, runRegion, repoRegion>>
 
 BeginPublishMR(r) ==
   /\ runState[r] = "VERIFYING"
@@ -168,7 +189,7 @@ BeginPublishMR(r) ==
                  mainHeadSHA, mrBaseSHA, mergedAtMainSHA, verifiedSHA,
                  mrHeadSHA, ciSourceSHA, reviewSHA, reviewVerdict, reviewConf,
                  reviewTruncated, attempts, spend, protectedTouch, authorActor,
-                 approverActor, mergedBy, sandboxes>>
+                 approverActor, mergedBy, sandboxes, runRegion, repoRegion>>
 
 CommitPublishMR(r) ==
   /\ runState[r] = "PUBLISHING"
@@ -183,7 +204,8 @@ CommitPublishMR(r) ==
                  repoLeaseEpoch, runLeaseEpoch, mainHeadSHA, mrBaseSHA,
                  mergedAtMainSHA, verifiedSHA, ciSourceSHA, reviewSHA,
                  reviewVerdict, reviewConf, reviewTruncated, attempts, spend,
-                 protectedTouch, approverActor, mergedBy, sandboxes>>
+                 protectedTouch, approverActor, mergedBy, sandboxes,
+                 runRegion, repoRegion>>
 
 MainBranchAdvances(p) ==
   /\ \E r \in Runs : ~Terminal(r)
@@ -194,7 +216,7 @@ MainBranchAdvances(p) ==
                  mergedAtMainSHA, verifiedSHA, mrHeadSHA, ciSourceSHA,
                  reviewSHA, reviewVerdict, reviewConf, reviewTruncated,
                  attempts, spend, protectedTouch, authorActor, approverActor,
-                 mergedBy, sandboxes>>
+                 mergedBy, sandboxes, runRegion, repoRegion>>
 
 ConcurrentPushInvalidatesMR(r, s) ==
   /\ runState[r] \in {"PUBLISHED", "MERGING"}
@@ -205,7 +227,7 @@ ConcurrentPushInvalidatesMR(r, s) ==
                  mrBaseSHA, mergedAtMainSHA, verifiedSHA, ciSourceSHA,
                  reviewSHA, reviewVerdict, reviewConf, reviewTruncated,
                  attempts, spend, protectedTouch, authorActor, approverActor,
-                 mergedBy, sandboxes>>
+                 mergedBy, sandboxes, runRegion, repoRegion>>
 
 RecordReview(r, judge, verdict, conf, trunc) ==
   /\ runState[r] = "PUBLISHED"
@@ -224,7 +246,7 @@ RecordReview(r, judge, verdict, conf, trunc) ==
                  repoLeaseHolder, repoLeaseEpoch, runLeaseEpoch, mainHeadSHA,
                  mrBaseSHA, mergedAtMainSHA, verifiedSHA, mrHeadSHA,
                  ciSourceSHA, attempts, spend, protectedTouch, authorActor,
-                 mergedBy, sandboxes>>
+                 mergedBy, sandboxes, runRegion, repoRegion>>
 
 BeginAutoMerge(r) ==
   /\ runState[r] = "PUBLISHED"
@@ -241,7 +263,7 @@ BeginAutoMerge(r) ==
                  mainHeadSHA, mrBaseSHA, mergedAtMainSHA, verifiedSHA,
                  mrHeadSHA, ciSourceSHA, reviewSHA, reviewVerdict, reviewConf,
                  reviewTruncated, attempts, spend, protectedTouch, authorActor,
-                 approverActor, mergedBy, sandboxes>>
+                 approverActor, mergedBy, sandboxes, runRegion, repoRegion>>
 
 CommitAutoMerge(r) ==
   /\ runState[r] = "MERGING"
@@ -259,7 +281,7 @@ CommitAutoMerge(r) ==
                  repoLeaseEpoch, runLeaseEpoch, mrBaseSHA,
                  verifiedSHA, mrHeadSHA, ciSourceSHA, reviewSHA, reviewVerdict,
                  reviewConf, reviewTruncated, attempts, spend, protectedTouch,
-                 authorActor, approverActor, sandboxes>>
+                 authorActor, approverActor, sandboxes, runRegion, repoRegion>>
 
 LeaseExpires(r) ==
   /\ runState[r] = "MERGING"
@@ -272,7 +294,7 @@ LeaseExpires(r) ==
                  mergedAtMainSHA, verifiedSHA, mrHeadSHA, ciSourceSHA,
                  reviewSHA, reviewVerdict, reviewConf, reviewTruncated,
                  attempts, spend, protectedTouch, authorActor, approverActor,
-                 mergedBy, sandboxes>>
+                 mergedBy, sandboxes, runRegion, repoRegion>>
 
 ZombieCommitAutoMerge(r) ==
   /\ runState[r] = "ZOMBIE_MERGING"
@@ -287,7 +309,8 @@ ZombieCommitAutoMerge(r) ==
                  repoLeaseHolder, repoLeaseEpoch, runLeaseEpoch,
                  mrBaseSHA, verifiedSHA, mrHeadSHA, ciSourceSHA, reviewSHA,
                  reviewVerdict, reviewConf, reviewTruncated, attempts, spend,
-                 protectedTouch, authorActor, approverActor, sandboxes>>
+                 protectedTouch, authorActor, approverActor, sandboxes,
+                 runRegion, repoRegion>>
 
 AbortStaleMerge(r) ==
   /\ runState[r] \in {"MERGING", "ZOMBIE_MERGING"}
@@ -301,7 +324,7 @@ AbortStaleMerge(r) ==
                  mergedAtMainSHA, verifiedSHA, mrHeadSHA, ciSourceSHA,
                  reviewSHA, reviewVerdict, reviewConf, reviewTruncated,
                  attempts, spend, protectedTouch, authorActor, approverActor,
-                 mergedBy, sandboxes>>
+                 mergedBy, sandboxes, runRegion, repoRegion>>
 
 EscalateDraft(r) ==
   /\ runState[r] \in {"BUILDING", "VERIFYING", "PUBLISHING", "PUBLISHED"}
@@ -315,7 +338,7 @@ EscalateDraft(r) ==
                  mergedAtMainSHA, verifiedSHA, mrHeadSHA, ciSourceSHA,
                  reviewSHA, reviewVerdict, reviewConf, reviewTruncated,
                  attempts, spend, protectedTouch, authorActor, approverActor,
-                 mergedBy>>
+                 mergedBy, runRegion, repoRegion>>
 
 CancelRun(r) ==
   /\ runState[r] \in {"INIT", "BUILDING", "VERIFYING", "PUBLISHING", "PUBLISHED", "MERGING", "ZOMBIE_MERGING"}
@@ -329,7 +352,7 @@ CancelRun(r) ==
                  mergedAtMainSHA, verifiedSHA, mrHeadSHA, ciSourceSHA,
                  reviewSHA, reviewVerdict, reviewConf, reviewTruncated,
                  attempts, spend, protectedTouch, authorActor, approverActor,
-                 mergedBy>>
+                 mergedBy, runRegion, repoRegion>>
 
 CancelBlockedDownstream(r) ==
   /\ runState[r] = "INIT"
@@ -340,7 +363,7 @@ CancelBlockedDownstream(r) ==
                  mrBaseSHA, mergedAtMainSHA, verifiedSHA, mrHeadSHA,
                  ciSourceSHA, reviewSHA, reviewVerdict, reviewConf,
                  reviewTruncated, attempts, spend, protectedTouch, authorActor,
-                 approverActor, mergedBy, sandboxes>>
+                 approverActor, mergedBy, sandboxes, runRegion, repoRegion>>
 
 HumanMergeEscalated(r) ==
   /\ runState[r] = "ESCALATED"
@@ -354,7 +377,7 @@ HumanMergeEscalated(r) ==
                  mrBaseSHA, mergedAtMainSHA, verifiedSHA, mrHeadSHA,
                  ciSourceSHA, reviewSHA, reviewVerdict, reviewConf,
                  reviewTruncated, attempts, spend, protectedTouch, authorActor,
-                 approverActor, sandboxes>>
+                 approverActor, sandboxes, runRegion, repoRegion>>
 
 Done ==
   /\ \A r \in Runs : Terminal(r)
@@ -363,6 +386,7 @@ Done ==
 Next ==
   \/ \E r \in Runs :
        \/ StartBuild(r)
+       \/ RejectOutOfRegion(r)
        \/ \E touched \in BOOLEAN : FinishBuildAndTriggerCI(r, touched)
        \/ RetryBuild(r)
        \/ BeginPublishMR(r)
@@ -385,6 +409,7 @@ Next ==
 Fairness ==
   \A r \in Runs :
     /\ WF_vars(StartBuild(r))
+    /\ WF_vars(RejectOutOfRegion(r))
     /\ WF_vars(CancelBlockedDownstream(r))
     /\ WF_vars(CommitPublishMR(r))
     /\ WF_vars(CommitAutoMerge(r))
@@ -426,6 +451,11 @@ NoDuplicateBaseMerge ==
      runState[r1] = "MERGED" /\ runState[r2] = "MERGED" /\
      mergedBy[r1] = "bot" /\ mergedBy[r2] = "bot") =>
       mergedAtMainSHA[r1] # mergedAtMainSHA[r2]
+
+RegionPinned ==
+  \A r \in Runs :
+    (runState[r] \notin {"INIT", "CANCELLED"} \/ sandboxes[r] # {}) =>
+      (runRegion[r] = CellRegion /\ repoRegion[runRepo[r]] = CellRegion)
 
 \* --- Liveness ---
 EventuallyTerminates ==

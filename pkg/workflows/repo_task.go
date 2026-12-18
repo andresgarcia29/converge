@@ -1,6 +1,9 @@
 package workflows
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -10,6 +13,7 @@ import (
 
 	"github.com/divergedev/converge/pkg/activities"
 	"github.com/divergedev/converge/pkg/converge"
+	"github.com/divergedev/converge/pkg/index"
 )
 
 const (
@@ -19,29 +23,37 @@ const (
 	defaultVerifyTimeout     = 45 * time.Minute
 )
 
+// TaskQueues optionally routes activity categories to isolated edge-worker Temporal task queues.
+type TaskQueues struct {
+	VCS     string `json:"vcs,omitempty"`
+	Sandbox string `json:"sandbox,omitempty"`
+	Ingest  string `json:"ingest,omitempty"`
+}
+
 // RepoTaskInput supplies all bounded inputs for executing a single repository work order.
 type RepoTaskInput struct {
-	Order            converge.WorkOrder    `json:"order"`
-	RepoPath         string                `json:"repoPath"`
-	EffectiveTier    converge.AutonomyTier `json:"effectiveTier"`
-	CodemodOnly      bool                  `json:"codemodOnly"`
-	Command          string                `json:"command,omitempty"`
-	Model            string                `json:"model,omitempty"`
-	ReviewerIDs      []string              `json:"reviewerIds,omitempty"`
-	LeaseWorkflowID  string                `json:"leaseWorkflowId,omitempty"`
-	PollInterval     time.Duration         `json:"pollInterval,omitempty"`
-	LeaseWaitTimeout time.Duration         `json:"leaseWaitTimeout,omitempty"`
-	VerifyTimeout    time.Duration         `json:"verifyTimeout,omitempty"`
-	ExistingChangeID string                `json:"existingChangeId,omitempty"`
-	ExistingBranch   string                `json:"existingBranch,omitempty"`
-	ExpectedHeadSHA  string                `json:"expectedHeadSha,omitempty"`
-	SandboxPoolRef   string                `json:"sandboxPoolRef,omitempty"`
+	Order              converge.WorkOrder        `json:"order"`
+	RepoPath           string                    `json:"repoPath"`
+	EffectiveTier      converge.AutonomyTier     `json:"effectiveTier"`
+	CodemodOnly        bool                      `json:"codemodOnly"`
+	Command            string                    `json:"command,omitempty"`
+	Model              string                    `json:"model,omitempty"`
+	ReviewerIDs        []string                  `json:"reviewerIds,omitempty"`
+	LeaseWorkflowID    string                    `json:"leaseWorkflowId,omitempty"`
+	PollInterval       time.Duration             `json:"pollInterval,omitempty"`
+	LeaseWaitTimeout   time.Duration             `json:"leaseWaitTimeout,omitempty"`
+	VerifyTimeout      time.Duration             `json:"verifyTimeout,omitempty"`
+	ExistingChangeID   string                    `json:"existingChangeId,omitempty"`
+	ExistingBranch     string                    `json:"existingBranch,omitempty"`
+	ExpectedHeadSHA    string                    `json:"expectedHeadSha,omitempty"`
+	SandboxPoolRef     string                    `json:"sandboxPoolRef,omitempty"`
 	FixInstructions    string                    `json:"fixInstructions,omitempty"`
 	FixActor           string                    `json:"fixActor,omitempty"`
 	NotProvenNotes     []string                  `json:"notProvenNotes,omitempty"`
 	DependsOnChanges   []string                  `json:"dependsOnChanges,omitempty"`
 	ExtraPromptContext string                    `json:"extraPromptContext,omitempty"`
 	AdditionalProofs   []converge.CriterionProof `json:"additionalProofs,omitempty"`
+	TaskQueues         TaskQueues                `json:"taskQueues,omitempty"`
 }
 
 // RepoTaskResult captures the terminal outcome of RepoTaskWorkflow.
@@ -88,9 +100,19 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 			MaximumAttempts:    2,
 		},
 	}
+	if tq := strings.TrimSpace(in.TaskQueues.Sandbox); tq != "" {
+		sandboxOpts.TaskQueue = tq
+	}
+	vcsShortOpts := shortOpts
+	vcsCloseOpts := closeOpts
+	if tq := strings.TrimSpace(in.TaskQueues.VCS); tq != "" {
+		vcsShortOpts.TaskQueue = tq
+		vcsCloseOpts.TaskQueue = tq
+	}
 
 	shortCtx := workflow.WithActivityOptions(ctx, shortOpts)
-	closeCtx := workflow.WithActivityOptions(ctx, closeOpts)
+	vcsCtx := workflow.WithActivityOptions(ctx, vcsShortOpts)
+	vcsCloseCtx := workflow.WithActivityOptions(ctx, vcsCloseOpts)
 	sandboxCtx := workflow.WithActivityOptions(ctx, sandboxOpts)
 
 	if strings.TrimSpace(in.ExistingChangeID) != "" && strings.TrimSpace(in.ExistingBranch) == "" {
@@ -123,11 +145,14 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 	}
 
 	snap := TaskStateSnapshot{
-		RunID:    in.Order.RunID,
-		RepoPath: in.RepoPath,
-		State:    "INIT",
-		ChangeID: strings.TrimSpace(in.ExistingChangeID),
-		HeadSHA:  strings.TrimSpace(in.ExpectedHeadSHA),
+		RunID:       in.Order.RunID,
+		RepoPath:    in.RepoPath,
+		State:       "INIT",
+		ChangeID:    strings.TrimSpace(in.ExistingChangeID),
+		HeadSHA:     strings.TrimSpace(in.ExpectedHeadSHA),
+		DataRegion:  in.Order.DataRegion,
+		Environment: in.Order.Environment,
+		TenantID:    in.Order.TenantID,
 	}
 	if err := workflow.SetQueryHandler(ctx, QueryTaskState, func() (TaskStateSnapshot, error) {
 		return snap, nil
@@ -139,12 +164,84 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 		budgetCreated  bool
 		heldLeaseEpoch uint64
 		heldLease      bool
+		stateVersion   int64
 		proof          = converge.ProofBundle{
 			RepoPath:              in.RepoPath,
 			CodemodOnly:           in.CodemodOnly,
 			TouchedProtectedPaths: strings.TrimSpace(in.ExistingChangeID) != "",
 		}
 	)
+
+	useRunIndexProjection := false
+
+	buildRunRecord := func(state, activeStep, reasonCode string, attempt int) index.RunRecord {
+		stateVersion++
+		info := workflow.GetInfo(ctx)
+		snapBytes, _ := json.Marshal(snap)
+		intentSum := sha256.Sum256([]byte(in.Order.IntentSummary))
+		intentHash := ""
+		if strings.TrimSpace(in.Order.IntentSummary) != "" {
+			intentHash = hex.EncodeToString(intentSum[:])
+		}
+		waitingOn := snap.WaitingOn
+		if state == "ESCALATED" && waitingOn == "" {
+			waitingOn = "reviewer"
+		}
+		return index.RunRecord{
+			WorkflowID:            info.WorkflowExecution.ID,
+			RunID:                 in.Order.RunID,
+			MissionID:             in.Order.MissionID,
+			Kind:                  "repo_task",
+			DataRegion:            in.Order.DataRegion,
+			Team:                  in.Order.Team,
+			Environment:           in.Order.Environment,
+			TenantID:              in.Order.TenantID,
+			RepoPath:              in.RepoPath,
+			Visibility:            snap.Visibility,
+			Tier:                  converge.AutonomyTierToProto(in.EffectiveTier).String(),
+			Priority:              converge.PriorityToProto(in.Order.Priority).String(),
+			State:                 state,
+			Outcome:               res.Outcome,
+			ActiveStep:            activeStep,
+			ReasonCode:            reasonCode,
+			WaitingOn:             waitingOn,
+			Attempts:              attempt,
+			MaxAttempts:           maxAttempts,
+			ChangeID:              snap.ChangeID,
+			ChangeURL:             snap.ChangeURL,
+			PreviewURL:            snap.PreviewURL,
+			HeadSHA:               snap.HeadSHA,
+			CISourceSHA:           proof.CISourceSHA,
+			CodemodOnly:           proof.CodemodOnly,
+			TouchedProtectedPaths: proof.TouchedProtectedPaths,
+			SpendCentsUSD:         proof.SpendCentsUSD,
+			BudgetLimitCentsUSD:   in.Order.BudgetCentsUSD,
+			IntentSummarySHA256:   intentHash,
+			SnapshotJSON:          snapBytes,
+			StateVersion:          stateVersion,
+			UpdatedAt:             workflow.Now(ctx),
+		}
+	}
+
+	projectIndex := func(projCtx workflow.Context, action, state string, attempt int, outcomeReason string) {
+		if !useRunIndexProjection {
+			return
+		}
+		info := workflow.GetInfo(ctx)
+		_ = workflow.ExecuteActivity(projCtx, actRef.UpsertRunSnapshot, buildRunRecord(state, action, outcomeReason, attempt)).Get(projCtx, nil)
+		payload, _ := json.Marshal(map[string]any{
+			"action":   action,
+			"state":    state,
+			"attempt":  attempt,
+			"changeId": snap.ChangeID,
+			"headSha":  snap.HeadSHA,
+		})
+		_ = workflow.ExecuteActivity(projCtx, actRef.AppendRunEvent, activities.AppendRunEventRequest{
+			WorkflowID:  info.WorkflowExecution.ID,
+			EventType:   action,
+			PayloadJSON: payload,
+		}).Get(projCtx, nil)
+	}
 
 	emitTrace := func(traceCtx workflow.Context, action, state string, attempt int, epoch uint64) {
 		_ = workflow.ExecuteActivity(traceCtx, actRef.RecordTraceEvent, converge.TraceEvent{
@@ -156,6 +253,7 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 			Attempt:   attempt,
 			Epoch:     epoch,
 		}).Get(traceCtx, nil)
+		projectIndex(traceCtx, action, state, attempt, "")
 	}
 
 	releaseLease := func(releaseCtx workflow.Context) {
@@ -189,15 +287,34 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 		}
 		if res.Outcome != "" {
 			_ = workflow.ExecuteActivity(cleanCtx, actRef.RecordAudit, activities.AuditRecord{
-				Timestamp: workflow.Now(ctx),
-				Order:     in.Order,
-				Proof:     proof,
-				Outcome:   res.Outcome,
-				ChangeID:  snap.ChangeID,
-				Reason:    res.Reason,
+				Timestamp:  workflow.Now(ctx),
+				Order:      in.Order,
+				Proof:      proof,
+				Outcome:    res.Outcome,
+				ChangeID:   snap.ChangeID,
+				Reason:     res.Reason,
+				DataRegion: in.Order.DataRegion,
 			}).Get(cleanCtx, nil)
+			projectIndex(cleanCtx, "FinishRun", snap.State, res.Attempts, res.Reason)
 		}
 	}()
+
+	if workflow.GetVersion(ctx, "repo-task-data-region", workflow.DefaultVersion, 1) != workflow.DefaultVersion {
+		if region := strings.TrimSpace(in.Order.DataRegion); region != "" {
+			proof.DataRegion = region
+			if err := workflow.ExecuteActivity(vcsCtx, actRef.ValidateRepoRegion, activities.ValidateRepoRegionRequest{
+				RepoPath:   in.RepoPath,
+				DataRegion: region,
+			}).Get(ctx, nil); err != nil {
+				return RepoTaskResult{}, err
+			}
+		}
+	}
+
+	if workflow.GetVersion(ctx, "phase2-run-index-projection", workflow.DefaultVersion, 1) != workflow.DefaultVersion {
+		useRunIndexProjection = true
+		projectIndex(shortCtx, "StartRun", snap.State, 0, "")
+	}
 
 	leaseGrantCh := workflow.GetSignalChannel(ctx, SignalLeaseGranted)
 	ciCh := workflow.GetSignalChannel(ctx, SignalCIResult)
@@ -280,14 +397,14 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 	// Pre-sandbox human-commit safety guard for fixup runs targeting an existing change request.
 	if snap.ChangeID != "" && snap.HeadSHA != "" {
 		var liveStart converge.MergeState
-		if err := workflow.ExecuteActivity(shortCtx, actRef.GetLiveMergeState, activities.PollChangeStatusRequest{
+		if err := workflow.ExecuteActivity(vcsCtx, actRef.GetLiveMergeState, activities.PollChangeStatusRequest{
 			RepoPath: in.RepoPath,
 			ChangeID: snap.ChangeID,
 		}).Get(ctx, &liveStart); err != nil {
 			return RepoTaskResult{}, err
 		}
 		if liveStart.ChangeHeadSHA != "" && liveStart.ChangeHeadSHA != snap.HeadSHA {
-			_ = workflow.ExecuteActivity(shortCtx, actRef.MarkChangeReady, activities.MarkChangeReadyRequest{
+			_ = workflow.ExecuteActivity(vcsCtx, actRef.MarkChangeReady, activities.MarkChangeReadyRequest{
 				RepoPath:    in.RepoPath,
 				ChangeID:    snap.ChangeID,
 				ReviewerIDs: in.ReviewerIDs,
@@ -346,7 +463,7 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 			prepReq.BaseSHA = snap.HeadSHA
 		}
 		var ws activities.PrepareWorkspaceResult
-		if err := workflow.ExecuteActivity(shortCtx, actRef.PrepareWorkspace, prepReq).Get(ctx, &ws); err != nil {
+		if err := workflow.ExecuteActivity(vcsCtx, actRef.PrepareWorkspace, prepReq).Get(ctx, &ws); err != nil {
 			return RepoTaskResult{}, err
 		}
 		proof.BaseSHA = ws.BaseSHA
@@ -411,11 +528,11 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 				reason = "cancelled"
 			}
 			traceCtx := shortCtx
-			closeActCtx := closeCtx
+			closeActCtx := vcsCloseCtx
 			if ctx.Err() != nil {
 				disconnCtx, _ := workflow.NewDisconnectedContext(ctx)
 				traceCtx = workflow.WithActivityOptions(disconnCtx, shortOpts)
-				closeActCtx = workflow.WithActivityOptions(disconnCtx, closeOpts)
+				closeActCtx = workflow.WithActivityOptions(disconnCtx, vcsCloseOpts)
 			}
 			snap.State = "CANCELLED"
 			emitTrace(traceCtx, "CancelRun", "CANCELLED", attempt, 0)
@@ -450,14 +567,14 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 
 		if snap.ChangeID != "" && snap.HeadSHA != "" {
 			var liveBeforePush converge.MergeState
-			if err := workflow.ExecuteActivity(shortCtx, actRef.GetLiveMergeState, activities.PollChangeStatusRequest{
+			if err := workflow.ExecuteActivity(vcsCtx, actRef.GetLiveMergeState, activities.PollChangeStatusRequest{
 				RepoPath: in.RepoPath,
 				ChangeID: snap.ChangeID,
 			}).Get(ctx, &liveBeforePush); err != nil {
 				return RepoTaskResult{}, err
 			}
 			if liveBeforePush.ChangeHeadSHA != "" && liveBeforePush.ChangeHeadSHA != snap.HeadSHA {
-				_ = workflow.ExecuteActivity(shortCtx, actRef.MarkChangeReady, activities.MarkChangeReadyRequest{
+				_ = workflow.ExecuteActivity(vcsCtx, actRef.MarkChangeReady, activities.MarkChangeReadyRequest{
 					RepoPath:    in.RepoPath,
 					ChangeID:    snap.ChangeID,
 					ReviewerIDs: in.ReviewerIDs,
@@ -479,7 +596,7 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 		}
 
 		var inspect activities.DiffInspectAndPushResult
-		if err := workflow.ExecuteActivity(shortCtx, actRef.InspectDiffAndPush, activities.DiffInspectAndPushRequest{
+		if err := workflow.ExecuteActivity(vcsCtx, actRef.InspectDiffAndPush, activities.DiffInspectAndPushRequest{
 			RunID:           in.Order.RunID,
 			RepoPath:        in.RepoPath,
 			BaseSHA:         ws.BaseSHA,
@@ -536,7 +653,7 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 
 		if snap.ChangeID == "" {
 			var draft activities.OpenDraftChangeResult
-			err = workflow.ExecuteActivity(shortCtx, actRef.OpenDraftChange, activities.OpenDraftChangeRequest{
+			err = workflow.ExecuteActivity(vcsCtx, actRef.OpenDraftChange, activities.OpenDraftChangeRequest{
 				RepoPath: in.RepoPath,
 				Branch:   workingBranch,
 				Title:    fmt.Sprintf("Draft: %s", in.Order.IntentSummary),
@@ -617,7 +734,7 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 						return
 					}
 					var polled activities.ChangeStatusResult
-					if err := workflow.ExecuteActivity(shortCtx, actRef.PollChangeStatus, activities.PollChangeStatusRequest{
+					if err := workflow.ExecuteActivity(vcsCtx, actRef.PollChangeStatus, activities.PollChangeStatusRequest{
 						RepoPath: in.RepoPath,
 						ChangeID: snap.ChangeID,
 					}).Get(ctx, &polled); err == nil {
@@ -659,7 +776,7 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 				break
 			}
 			var retried bool
-			retryErr := workflow.ExecuteActivity(shortCtx, actRef.TryRetryTransientCI, activities.RetryTransientCIRequest{
+			retryErr := workflow.ExecuteActivity(vcsCtx, actRef.TryRetryTransientCI, activities.RetryTransientCIRequest{
 				RepoPath: in.RepoPath,
 				ChangeID: snap.ChangeID,
 				HeadSHA:  snap.HeadSHA,
@@ -672,11 +789,11 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 
 		if aborted {
 			traceCtx := shortCtx
-			closeActCtx := closeCtx
+			closeActCtx := vcsCloseCtx
 			if ctx.Err() != nil {
 				disconnCtx, _ := workflow.NewDisconnectedContext(ctx)
 				traceCtx = workflow.WithActivityOptions(disconnCtx, shortOpts)
-				closeActCtx = workflow.WithActivityOptions(disconnCtx, closeOpts)
+				closeActCtx = workflow.WithActivityOptions(disconnCtx, vcsCloseOpts)
 			}
 			snap.State = "CANCELLED"
 			emitTrace(traceCtx, "CancelRun", "CANCELLED", attempt, 0)
@@ -709,7 +826,7 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 
 	if !ciPassed {
 		if in.EffectiveTier == converge.AutonomyTier0Automated && snap.ChangeID != "" {
-			_ = workflow.ExecuteActivity(closeCtx, actRef.CloseChangeAndCleanup, activities.CloseChangeRequest{
+			_ = workflow.ExecuteActivity(vcsCloseCtx, actRef.CloseChangeAndCleanup, activities.CloseChangeRequest{
 				RepoPath: in.RepoPath,
 				ChangeID: snap.ChangeID,
 				Branch:   branchForCleanup(workingBranch),
@@ -730,7 +847,7 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 			return res, nil
 		}
 		if snap.ChangeID != "" {
-			_ = workflow.ExecuteActivity(shortCtx, actRef.MarkChangeReady, activities.MarkChangeReadyRequest{
+			_ = workflow.ExecuteActivity(vcsCtx, actRef.MarkChangeReady, activities.MarkChangeReadyRequest{
 				RepoPath:    in.RepoPath,
 				ChangeID:    snap.ChangeID,
 				ReviewerIDs: in.ReviewerIDs,
@@ -752,7 +869,7 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 	}
 
 	var ciProofs []converge.CriterionProof
-	if err := workflow.ExecuteActivity(shortCtx, actRef.CollectCIProofs, activities.CollectCIProofsRequest{
+	if err := workflow.ExecuteActivity(vcsCtx, actRef.CollectCIProofs, activities.CollectCIProofsRequest{
 		RepoPath: in.RepoPath,
 		ChangeID: snap.ChangeID,
 		HeadSHA:  snap.HeadSHA,
@@ -761,7 +878,7 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 	}
 
 	if snap.ChangeID != "" {
-		_ = workflow.ExecuteActivity(shortCtx, actRef.UpdateChangeBody, activities.UpdateChangeBodyRequest{
+		_ = workflow.ExecuteActivity(vcsCtx, actRef.UpdateChangeBody, activities.UpdateChangeBodyRequest{
 			RepoPath: in.RepoPath,
 			ChangeID: snap.ChangeID,
 			Body:     FormatProofDescription(in, proof),
@@ -792,7 +909,7 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 		emitTrace(shortCtx, "BeginAutoMerge", "MERGING", snap.Attempts, epoch)
 
 		var liveState converge.MergeState
-		err = workflow.ExecuteActivity(shortCtx, actRef.GetLiveMergeState, activities.PollChangeStatusRequest{
+		err = workflow.ExecuteActivity(vcsCtx, actRef.GetLiveMergeState, activities.PollChangeStatusRequest{
 			RepoPath: in.RepoPath,
 			ChangeID: snap.ChangeID,
 		}).Get(ctx, &liveState)
@@ -810,7 +927,7 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 			LiveChange:    liveState,
 		})
 		if decision.Allowed {
-			err = workflow.ExecuteActivity(shortCtx, actRef.AtomicMerge, activities.AtomicMergeRequest{
+			err = workflow.ExecuteActivity(vcsCtx, actRef.AtomicMerge, activities.AtomicMergeRequest{
 				RepoPath:        in.RepoPath,
 				ChangeID:        snap.ChangeID,
 				ExpectedHeadSHA: liveState.ChangeHeadSHA,
@@ -819,7 +936,7 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 			if err != nil {
 				snap.State = "ESCALATED"
 				emitTrace(shortCtx, "AbortStaleMerge", "ESCALATED", snap.Attempts, epoch)
-				_ = workflow.ExecuteActivity(shortCtx, actRef.MarkChangeReady, activities.MarkChangeReadyRequest{
+				_ = workflow.ExecuteActivity(vcsCtx, actRef.MarkChangeReady, activities.MarkChangeReadyRequest{
 					RepoPath:    in.RepoPath,
 					ChangeID:    snap.ChangeID,
 					ReviewerIDs: in.ReviewerIDs,
@@ -855,7 +972,7 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 		releaseLease(ctx)
 		snap.State = "ESCALATED"
 		emitTrace(shortCtx, "AbortStaleMerge", "ESCALATED", snap.Attempts, epoch)
-		_ = workflow.ExecuteActivity(shortCtx, actRef.MarkChangeReady, activities.MarkChangeReadyRequest{
+		_ = workflow.ExecuteActivity(vcsCtx, actRef.MarkChangeReady, activities.MarkChangeReadyRequest{
 			RepoPath:    in.RepoPath,
 			ChangeID:    snap.ChangeID,
 			ReviewerIDs: in.ReviewerIDs,
@@ -874,7 +991,7 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 	}
 
 	// Non-auto-merge path: strip draft and hand off to human reviewers.
-	if err := workflow.ExecuteActivity(shortCtx, actRef.MarkChangeReady, activities.MarkChangeReadyRequest{
+	if err := workflow.ExecuteActivity(vcsCtx, actRef.MarkChangeReady, activities.MarkChangeReadyRequest{
 		RepoPath:    in.RepoPath,
 		ChangeID:    snap.ChangeID,
 		ReviewerIDs: in.ReviewerIDs,

@@ -1,0 +1,394 @@
+package index
+
+import (
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/divergedev/converge/pkg/auth"
+)
+
+// SQLDialect controls placeholder formatting for parameterized SQL queries.
+type SQLDialect int
+
+const (
+	DialectSQLite SQLDialect = iota
+	DialectPostgres
+)
+
+func (d SQLDialect) placeholder(idx int) string {
+	if d == DialectPostgres {
+		return fmt.Sprintf("$%d", idx)
+	}
+	return "?"
+}
+
+func normalizeRunRecord(rec RunRecord, now time.Time) RunRecord {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	rec.WorkflowID = strings.TrimSpace(rec.WorkflowID)
+	rec.RunID = strings.TrimSpace(rec.RunID)
+	rec.Visibility = strings.ToLower(strings.TrimSpace(rec.Visibility))
+	if rec.Visibility == "" {
+		rec.Visibility = auth.VisibilityTeamScoped
+	}
+	if strings.TrimSpace(rec.Environment) == "" {
+		rec.Environment = "dev"
+	}
+	if strings.TrimSpace(rec.Kind) == "" {
+		rec.Kind = "repo_task"
+	}
+	if len(rec.SnapshotJSON) == 0 {
+		rec.SnapshotJSON = []byte("{}")
+	}
+	if rec.UpdatedAt.IsZero() {
+		rec.UpdatedAt = now.UTC()
+	} else {
+		rec.UpdatedAt = rec.UpdatedAt.UTC()
+	}
+	if rec.CreatedAt.IsZero() {
+		rec.CreatedAt = rec.UpdatedAt
+	} else {
+		rec.CreatedAt = rec.CreatedAt.UTC()
+	}
+	return rec
+}
+
+func shouldAdvanceState(existing, incoming RunRecord) bool {
+	if incoming.StateVersion > 0 && existing.StateVersion > 0 {
+		return incoming.StateVersion >= existing.StateVersion
+	}
+	if existing.StateVersion > 0 && incoming.StateVersion == 0 && incoming.UpdatedAt.Before(existing.UpdatedAt) {
+		return false
+	}
+	return !incoming.UpdatedAt.Before(existing.UpdatedAt)
+}
+
+func effectiveDefaultVisibility(scope auth.ReadScope) string {
+	v := strings.ToLower(strings.TrimSpace(scope.DefaultVisibility))
+	if v == "" {
+		return auth.VisibilityTeamScoped
+	}
+	return v
+}
+
+func containsWildcardOrFold(list []string, target string) bool {
+	for _, item := range list {
+		trimmed := strings.TrimSpace(item)
+		if trimmed == "*" || strings.EqualFold(trimmed, target) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasWildcard(list []string) bool {
+	return slices.ContainsFunc(list, func(s string) bool { return strings.TrimSpace(s) == "*" })
+}
+
+// ScopeAllows reports whether rec is readable under scope using identical rules to SQL pushdown.
+func ScopeAllows(scope auth.ReadScope, rec RunRecord) bool {
+	if len(scope.AllowedRegions) > 0 && !hasWildcard(scope.AllowedRegions) {
+		if strings.TrimSpace(rec.DataRegion) == "" || !containsWildcardOrFold(scope.AllowedRegions, rec.DataRegion) {
+			return false
+		}
+	}
+	if scope.GlobalRead {
+		return true
+	}
+	if strings.TrimSpace(rec.TenantID) != "" {
+		if !containsWildcardOrFold(scope.ReadableTenants, rec.TenantID) {
+			return false
+		}
+	}
+	vis := strings.ToLower(strings.TrimSpace(rec.Visibility))
+	if vis == "" {
+		vis = effectiveDefaultVisibility(scope)
+	}
+	if vis == auth.VisibilityRestricted {
+		return false
+	}
+	if vis == auth.VisibilityOrgWide {
+		return true
+	}
+	if strings.TrimSpace(rec.TenantID) != "" && containsWildcardOrFold(scope.ReadableTenants, rec.TenantID) {
+		return true
+	}
+	if strings.TrimSpace(rec.Team) != "" && containsWildcardOrFold(scope.ReadableTeams, rec.Team) {
+		return true
+	}
+	return hasWildcard(scope.ReadableTeams)
+}
+
+// BuildRunScopeWhere constructs a parameterized SQL WHERE fragment enforcing auth.ReadScope.
+func BuildRunScopeWhere(dialect SQLDialect, scope auth.ReadScope, startArg int) (string, []any, int) {
+	if startArg <= 0 {
+		startArg = 1
+	}
+	argIdx := startArg
+	var clauses []string
+	var args []any
+
+	if len(scope.AllowedRegions) > 0 && !hasWildcard(scope.AllowedRegions) {
+		phs := make([]string, 0, len(scope.AllowedRegions))
+		for _, r := range scope.AllowedRegions {
+			phs = append(phs, dialect.placeholder(argIdx))
+			args = append(args, strings.ToLower(strings.TrimSpace(r)))
+			argIdx++
+		}
+		clauses = append(clauses, "LOWER(data_region) IN ("+strings.Join(phs, ", ")+")")
+	}
+
+	if !scope.GlobalRead {
+		if !hasWildcard(scope.ReadableTenants) {
+			if len(scope.ReadableTenants) == 0 {
+				clauses = append(clauses, "tenant_id = ''")
+			} else {
+				phs := make([]string, 0, len(scope.ReadableTenants))
+				for _, t := range scope.ReadableTenants {
+					phs = append(phs, dialect.placeholder(argIdx))
+					args = append(args, strings.ToLower(strings.TrimSpace(t)))
+					argIdx++
+				}
+				clauses = append(clauses, "(tenant_id = '' OR LOWER(tenant_id) IN ("+strings.Join(phs, ", ")+"))")
+			}
+		}
+
+		defVis := effectiveDefaultVisibility(scope)
+		visExpr := fmt.Sprintf("COALESCE(NULLIF(LOWER(visibility), ''), %s)", dialect.placeholder(argIdx))
+		args = append(args, defVis)
+		argIdx++
+		clauses = append(clauses, visExpr+" != 'restricted'")
+
+		if !hasWildcard(scope.ReadableTeams) {
+			visOrgExpr := fmt.Sprintf("COALESCE(NULLIF(LOWER(visibility), ''), %s) = 'org_wide'", dialect.placeholder(argIdx))
+			args = append(args, defVis)
+			argIdx++
+			orBranches := []string{visOrgExpr}
+			if len(scope.ReadableTeams) > 0 {
+				phs := make([]string, 0, len(scope.ReadableTeams))
+				for _, tm := range scope.ReadableTeams {
+					phs = append(phs, dialect.placeholder(argIdx))
+					args = append(args, strings.ToLower(strings.TrimSpace(tm)))
+					argIdx++
+				}
+				orBranches = append(orBranches, "LOWER(team) IN ("+strings.Join(phs, ", ")+")")
+			}
+			if hasWildcard(scope.ReadableTenants) {
+				orBranches = append(orBranches, "tenant_id != ''")
+			} else if len(scope.ReadableTenants) > 0 {
+				phs := make([]string, 0, len(scope.ReadableTenants))
+				for _, tn := range scope.ReadableTenants {
+					phs = append(phs, dialect.placeholder(argIdx))
+					args = append(args, strings.ToLower(strings.TrimSpace(tn)))
+					argIdx++
+				}
+				orBranches = append(orBranches, "(tenant_id != '' AND LOWER(tenant_id) IN ("+strings.Join(phs, ", ")+"))")
+			}
+			clauses = append(clauses, "("+strings.Join(orBranches, " OR ")+")")
+		}
+	}
+
+	if len(clauses) == 0 {
+		return "1 = 1", nil, argIdx
+	}
+	return strings.Join(clauses, " AND "), args, argIdx
+}
+
+// BuildListRunsWhere builds the full parameterized SQL WHERE clause combining ReadScope and ListRunsFilter.
+func BuildListRunsWhere(dialect SQLDialect, scope auth.ReadScope, filter ListRunsFilter, startArg int) (string, []any, int) {
+	scopeWhere, args, argIdx := BuildRunScopeWhere(dialect, scope, startArg)
+	clauses := []string{scopeWhere}
+
+	if len(filter.States) > 0 {
+		phs := make([]string, 0, len(filter.States))
+		for _, s := range filter.States {
+			phs = append(phs, dialect.placeholder(argIdx))
+			args = append(args, strings.TrimSpace(s))
+			argIdx++
+		}
+		clauses = append(clauses, "state IN ("+strings.Join(phs, ", ")+")")
+	}
+	addEq := func(col, val string) {
+		val = strings.TrimSpace(val)
+		if val == "" {
+			return
+		}
+		clauses = append(clauses, col+" = "+dialect.placeholder(argIdx))
+		args = append(args, val)
+		argIdx++
+	}
+	addLowerEq := func(col, val string) {
+		val = strings.ToLower(strings.TrimSpace(val))
+		if val == "" {
+			return
+		}
+		clauses = append(clauses, "LOWER("+col+") = "+dialect.placeholder(argIdx))
+		args = append(args, val)
+		argIdx++
+	}
+	addEq("repo_path", filter.RepoPath)
+	addLowerEq("team", filter.Team)
+	addLowerEq("tenant_id", filter.TenantID)
+	addEq("environment", filter.Environment)
+	addLowerEq("data_region", filter.DataRegion)
+	addEq("mission_id", filter.MissionID)
+	return strings.Join(clauses, " AND "), args, argIdx
+}
+
+func normalizeMissionRecord(rec MissionRecord, now time.Time) MissionRecord {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	rec.MissionID = strings.TrimSpace(rec.MissionID)
+	rec.Visibility = strings.ToLower(strings.TrimSpace(rec.Visibility))
+	if rec.Visibility == "" {
+		rec.Visibility = auth.VisibilityTeamScoped
+	}
+	if strings.TrimSpace(rec.Environment) == "" {
+		rec.Environment = "dev"
+	}
+	if strings.TrimSpace(rec.Lane) == "" {
+		rec.Lane = "SPEC"
+	}
+	if strings.TrimSpace(rec.State) == "" {
+		rec.State = "DRAFT"
+	}
+	if rec.UpdatedAt.IsZero() {
+		rec.UpdatedAt = now.UTC()
+	} else {
+		rec.UpdatedAt = rec.UpdatedAt.UTC()
+	}
+	if rec.CreatedAt.IsZero() {
+		rec.CreatedAt = rec.UpdatedAt
+	} else {
+		rec.CreatedAt = rec.CreatedAt.UTC()
+	}
+	return rec
+}
+
+// ScopeAllowsMission reports whether a mission record is readable under scope using identical rules to RunRecord.
+func ScopeAllowsMission(scope auth.ReadScope, rec MissionRecord) bool {
+	return ScopeAllows(scope, RunRecord{
+		DataRegion: rec.DataRegion,
+		Team:       rec.Team,
+		TenantID:   rec.TenantID,
+		Visibility: rec.Visibility,
+	})
+}
+
+// BuildListMissionsWhere builds the parameterized SQL WHERE clause combining ReadScope and ListMissionsFilter.
+func BuildListMissionsWhere(dialect SQLDialect, scope auth.ReadScope, filter ListMissionsFilter, startArg int) (string, []any, int) {
+	scopeWhere, args, argIdx := BuildRunScopeWhere(dialect, scope, startArg)
+	clauses := []string{scopeWhere}
+
+	if len(filter.States) > 0 {
+		phs := make([]string, 0, len(filter.States))
+		for _, s := range filter.States {
+			phs = append(phs, dialect.placeholder(argIdx))
+			args = append(args, strings.TrimSpace(s))
+			argIdx++
+		}
+		clauses = append(clauses, "state IN ("+strings.Join(phs, ", ")+")")
+	}
+	addEq := func(col, val string) {
+		val = strings.TrimSpace(val)
+		if val == "" {
+			return
+		}
+		clauses = append(clauses, col+" = "+dialect.placeholder(argIdx))
+		args = append(args, val)
+		argIdx++
+	}
+	addLowerEq := func(col, val string) {
+		val = strings.ToLower(strings.TrimSpace(val))
+		if val == "" {
+			return
+		}
+		clauses = append(clauses, "LOWER("+col+") = "+dialect.placeholder(argIdx))
+		args = append(args, val)
+		argIdx++
+	}
+	addLowerEq("team", filter.Team)
+	addLowerEq("tenant_id", filter.TenantID)
+	addLowerEq("data_region", filter.DataRegion)
+	addEq("lane", filter.Lane)
+	return strings.Join(clauses, " AND "), args, argIdx
+}
+
+func parsePageOffset(token string) int {
+	if strings.TrimSpace(token) == "" {
+		return 0
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(token))
+	if err != nil || n < 0 {
+		return 0
+	}
+	return n
+}
+
+func effectivePageSize(n int) int {
+	if n <= 0 {
+		return 50
+	}
+	if n > 200 {
+		return 200
+	}
+	return n
+}
+
+func isActionInboxState(rec RunRecord) bool {
+	if strings.TrimSpace(rec.WaitingOn) != "" {
+		return true
+	}
+	switch strings.ToUpper(strings.TrimSpace(rec.State)) {
+	case "ESCALATED", "WAITING_APPROVAL", "REVIEWING", "FAILED":
+		return strings.TrimSpace(rec.WaitingOn) != "" || strings.ToUpper(strings.TrimSpace(rec.State)) == "ESCALATED" || strings.ToUpper(strings.TrimSpace(rec.State)) == "WAITING_APPROVAL"
+	default:
+		return false
+	}
+}
+
+func deriveActionInboxItem(rec RunRecord) ActionInboxItem {
+	required := "review"
+	switch strings.ToUpper(strings.TrimSpace(rec.State)) {
+	case "WAITING_APPROVAL":
+		required = "approve"
+	case "ESCALATED":
+		required = "steer_or_abort"
+	case "FAILED":
+		required = "investigate"
+	case "REVIEWING":
+		required = "merge_or_review"
+	}
+	return ActionInboxItem{
+		Run:            rec,
+		RequiredAction: required,
+		WaitingOn:      rec.WaitingOn,
+		ReasonCode:     rec.ReasonCode,
+		Since:          rec.UpdatedAt,
+	}
+}
+
+func accumulateSummary(summary *FactorySummary, rec RunRecord, totalAttempts *int) {
+	summary.TotalRuns++
+	summary.SpendCentsUSD += int64(rec.SpendCentsUSD)
+	*totalAttempts += rec.Attempts
+	switch strings.ToUpper(strings.TrimSpace(rec.State)) {
+	case "QUEUED", "PENDING", "PLANNING":
+		summary.QueuedRuns++
+	case "ESCALATED":
+		summary.EscalatedRuns++
+	case "WAITING_APPROVAL":
+		summary.WaitingApprovalRuns++
+	case "MERGED", "COMPLETED", "DONE":
+		summary.MergedRuns++
+	case "FAILED", "ABORTED":
+		summary.FailedRuns++
+	default:
+		summary.ActiveRuns++
+	}
+}

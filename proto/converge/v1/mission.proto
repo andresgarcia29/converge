@@ -1,0 +1,407 @@
+syntax = "proto3";
+package converge.v1;
+
+import "converge/v1/converge.proto";
+import "converge/v1/studio.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/divergedev/converge/gen/converge/v1;convergev1";
+
+enum MissionLane {
+  MISSION_LANE_UNSPECIFIED = 0;
+  MISSION_LANE_FAST = 1;
+  MISSION_LANE_SPEC = 2;
+  MISSION_LANE_HIGH_ASSURANCE = 3;
+}
+
+enum MissionState {
+  MISSION_STATE_UNSPECIFIED = 0;
+  MISSION_STATE_DRAFT = 1;
+  MISSION_STATE_CLARIFYING = 2;
+  MISSION_STATE_READY_FOR_BUILD = 3;
+  MISSION_STATE_PLAN_REVIEW = 4;
+  MISSION_STATE_EXECUTING = 5;
+  MISSION_STATE_REVIEWING = 6;
+  MISSION_STATE_CONVERGED = 7;
+  MISSION_STATE_ABORTED = 8;
+}
+
+message SourceAttachment {
+  string id = 1;
+  string mission_id = 2;
+  string kind = 3;
+  string canonical_uri = 4;
+  string external_revision = 5;
+  string content_sha256 = 6;
+  string title = 7;
+  string sanitized_summary = 8;
+  string artifact_id = 9;
+  bool drift_detected = 10;
+  string fetched_by = 11;
+  google.protobuf.Timestamp fetched_at = 12;
+}
+
+message ClarificationOption {
+  string id = 1;
+  string label = 2;
+  string description = 3;
+  bool recommended = 4;
+}
+
+message ClarificationQuestion {
+  string id = 1;
+  string prompt = 2;
+  repeated ClarificationOption options = 3;
+  string selected_option_id = 4;
+  string free_text_answer = 5;
+  bool answered = 6;
+}
+
+message ExecutionStep {
+  string step_id = 1;
+  string repo_path = 2;
+  repeated string depends_on = 3;
+  repeated string required_proof_kinds = 4;
+  string command = 5;
+  string summary = 6;
+}
+
+message MissionPlan {
+  AutonomyTier effective_tier = 1;
+  bool requires_human_plan_ack = 2;
+  repeated ExecutionStep steps = 3;
+  repeated AcceptanceCriterion criteria = 4;
+  int32 estimated_spend_cents_usd = 5;
+}
+
+message SpecDraft {
+  string problem_statement = 1;
+  repeated string non_goals = 2;
+  repeated string constraints = 3;
+  repeated string target_repos = 4;
+  string spec_sha256 = 5;
+  bool frozen = 6;
+}
+
+message SpecVersion {
+  string mission_id = 1;
+  int32 version = 2;
+  string spec_sha256 = 3;
+  SpecDraft draft = 4;
+  MissionPlan plan = 5;
+  string author_actor = 6;
+  string approved_by = 7;
+  google.protobuf.Timestamp approved_at = 8;
+}
+
+message MissionMessage {
+  string id = 1;
+  string mission_id = 2;
+  int64 seq = 3;
+  string role = 4;
+  string actor = 5;
+  string body_markdown = 6;
+  repeated ClarificationQuestion clarifications = 7;
+  google.protobuf.Timestamp created_at = 8;
+}
+
+message ReviewThread {
+  string id = 1;
+  string mission_id = 2;
+  string workflow_id = 3;
+  string anchor_kind = 4;
+  string anchor_ref = 5;
+  string author_actor = 6;
+  string body = 7;
+  string status = 8;
+  google.protobuf.Timestamp created_at = 9;
+}
+
+message MissionTemplate {
+  string id = 1;
+  string name = 2;
+  string description = 3;
+  MissionLane lane = 4;
+  AutonomyTier default_tier = 5;
+  string prompt_template = 6;
+  repeated string target_repos = 7;
+  string created_by = 8;
+  google.protobuf.Timestamp updated_at = 9;
+}
+
+message MissionSummary {
+  string mission_id = 1;
+  string data_region = 2;
+  string team = 3;
+  string environment = 4;
+  string tenant_id = 5;
+  string visibility = 6;
+  MissionLane lane = 7;
+  MissionState state = 8;
+  AutonomyTier tier = 9;
+  Priority priority = 10;
+  string title = 11;
+  repeated string target_repos = 12;
+  string waiting_on = 13;
+  int32 active_spec_version = 14;
+  string active_spec_sha256 = 15;
+  string workflow_id = 16;
+  string created_by = 17;
+  int32 planning_budget_cents = 18;
+  int32 planning_spend_cents = 19;
+  int32 execution_spend_cents = 20;
+  bool content_redacted = 21;
+  google.protobuf.Timestamp created_at = 22;
+  google.protobuf.Timestamp updated_at = 23;
+}
+
+message MissionDetail {
+  MissionSummary summary = 1;
+  repeated SourceAttachment sources = 2;
+  repeated SpecVersion spec_versions = 3;
+  repeated MissionMessage messages = 4;
+  repeated ReviewThread review_threads = 5;
+  repeated RunSummary runs = 6;
+}
+
+message CreateMissionRequest {
+  string title = 1;
+  MissionLane lane = 2;
+  AutonomyTier tier = 3;
+  Priority priority = 4;
+  string team = 5;
+  string tenant_id = 6;
+  string environment = 7;
+  string data_region = 8;
+  string visibility = 9;
+  repeated string target_repos = 10;
+  string initial_prompt = 11;
+  int32 planning_budget_cents = 12;
+  string template_id = 13;
+}
+
+message CreateMissionResponse {
+  MissionDetail detail = 1;
+}
+
+message ListMissionsRequest {
+  repeated MissionState states = 1;
+  string team = 2;
+  string tenant_id = 3;
+  string data_region = 4;
+  int32 page_size = 5;
+  string page_token = 6;
+}
+
+message ListMissionsResponse {
+  repeated MissionSummary missions = 1;
+  string next_page_token = 2;
+  int32 total_count = 3;
+}
+
+message GetMissionDetailRequest {
+  string mission_id = 1;
+}
+
+message GetMissionDetailResponse {
+  MissionDetail detail = 1;
+}
+
+message AttachMissionSourceRequest {
+  string mission_id = 1;
+  string kind = 2;
+  string url = 3;
+  string revision = 4;
+  string title = 5;
+  string content = 6;
+  string content_type = 7;
+  bytes data = 8;
+}
+
+message AttachMissionSourceResponse {
+  SourceAttachment source = 1;
+}
+
+message SendMissionChatRequest {
+  string mission_id = 1;
+  string body_markdown = 2;
+}
+
+message SendMissionChatResponse {
+  MissionMessage message = 1;
+  MissionMessage planner_reply = 2;
+  SpecVersion spec_version = 3;
+  MissionSummary summary = 4;
+}
+
+message WatchMissionRequest {
+  string mission_id = 1;
+  int64 after_seq = 2;
+}
+
+message WatchMissionResponse {
+  MissionMessage message = 1;
+  MissionSummary summary = 2;
+  bool heartbeat = 3;
+}
+
+message AnswerClarificationRequest {
+  string mission_id = 1;
+  string question_id = 2;
+  string selected_option_id = 3;
+  string free_text_answer = 4;
+}
+
+message AnswerClarificationResponse {
+  ClarificationQuestion question = 1;
+  MissionDetail detail = 2;
+}
+
+message MarkMissionReadyRequest {
+  string mission_id = 1;
+}
+
+message MarkMissionReadyResponse {
+  MissionSummary summary = 1;
+  SpecVersion frozen_spec = 2;
+}
+
+message ApprovePlanRequest {
+  string mission_id = 1;
+  string expected_spec_sha256 = 2;
+  string comment = 3;
+}
+
+message ApprovePlanResponse {
+  MissionSummary summary = 1;
+  string workflow_id = 2;
+}
+
+message RevisePlanRequest {
+  string mission_id = 1;
+  string feedback = 2;
+}
+
+message RevisePlanResponse {
+  MissionSummary summary = 1;
+  SpecVersion spec_version = 2;
+}
+
+message PreviewWorkOrderRequest {
+  string mission_id = 1;
+}
+
+message PreviewWorkOrderResponse {
+  FactoryRunSpec factory_spec = 1;
+  string spec_sha256 = 2;
+}
+
+message CreateReviewThreadRequest {
+  string mission_id = 1;
+  string workflow_id = 2;
+  string anchor_kind = 3;
+  string anchor_ref = 4;
+  string body = 5;
+}
+
+message CreateReviewThreadResponse {
+  ReviewThread thread = 1;
+}
+
+message SteerTaskRequest {
+  string mission_id = 1;
+  string workflow_id = 2;
+  string expected_head_sha = 3;
+  string instructions = 4;
+}
+
+message SteerTaskResponse {
+  string workflow_id = 1;
+  string run_id = 2;
+}
+
+message ControlRolloutRequest {
+  string mission_id = 1;
+  string workflow_id = 2;
+  string action = 3; // pause | resume | abort
+  string reason = 4;
+}
+
+message ControlRolloutResponse {
+  bool applied = 1;
+  MissionSummary summary = 2;
+}
+
+message ApproveAndMergeRequest {
+  string mission_id = 1;
+  string workflow_id = 2;
+  string repo_path = 3;
+  string change_id = 4;
+  string expected_head_sha = 5;
+  string comment = 6;
+}
+
+message ApproveAndMergeResponse {
+  bool merged = 1;
+  bool requires_manual_forge_merge = 2;
+  string change_url = 3;
+  string message = 4;
+  MissionSummary summary = 5;
+}
+
+message ListTemplatesRequest {
+  MissionLane lane = 1;
+}
+
+message ListTemplatesResponse {
+  repeated MissionTemplate templates = 1;
+}
+
+message SaveTemplateRequest {
+  MissionTemplate template = 1;
+}
+
+message SaveTemplateResponse {
+  MissionTemplate template = 1;
+}
+
+message ProposeFactoryRuleRequest {
+  string mission_id = 1;
+  string workflow_id = 2;
+  string title = 3;
+  string category = 4;
+  string rule_markdown = 5;
+  string target_repo = 6;
+  string rationale = 7;
+}
+
+message ProposeFactoryRuleResponse {
+  string change_id = 1;
+  string change_url = 2;
+  string branch = 3;
+  string rule_path = 4;
+}
+
+message EscalationRungInfo {
+  string id = 1;
+  string label = 2;
+  string driver = 3;
+  string model = 4;
+  bool codemod_only = 5;
+  int32 default_budget_cents_usd = 6;
+  int32 max_budget_cents_usd = 7;
+}
+
+message EscalateRunRequest {
+  string workflow_id = 1;
+  string target_rung_id = 2;
+  int32 budget_top_up_cents_usd = 3;
+  string reason = 4;
+}
+
+message EscalateRunResponse {
+  string new_workflow_id = 1;
+  string new_run_id = 2;
+  EscalationRungInfo applied_rung = 3;
+  int32 effective_budget_cents_usd = 4;
+}

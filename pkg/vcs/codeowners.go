@@ -31,6 +31,11 @@ type CodeownersAuditResult struct {
 	Reason               string `json:"reason,omitempty"`
 }
 
+// CodeownersAuditor inspects repository CODEOWNERS and branch approval rules for auto-merge safety.
+type CodeownersAuditor interface {
+	AuditRepo(ctx context.Context, repoPath string) (CodeownersAuditResult, error)
+}
+
 // GitLabCodeownersConfig configures a GitLab CODEOWNERS/approval-rules auditor.
 type GitLabCodeownersConfig struct {
 	BaseURL       string
@@ -75,9 +80,12 @@ func NewGitLabCodeownersAuditor(cfg GitLabCodeownersConfig) (*GitLabCodeownersAu
 
 // AuditRepo inspects CODEOWNERS, protected branches, and approval rules on repoPath.
 func (a *GitLabCodeownersAuditor) AuditRepo(ctx context.Context, repoPath string) (CodeownersAuditResult, error) {
-	trimmed := strings.Trim(strings.TrimSpace(repoPath), "/")
-	if trimmed == "" {
-		return CodeownersAuditResult{}, errors.New("repoPath is required")
+	if err := validateVCSRepoPath(repoPath); err != nil {
+		return CodeownersAuditResult{}, err
+	}
+	trimmed := stripHostPrefix(repoPath, a.baseURL, "gitlab.com")
+	if err := validateVCSRepoPath(trimmed); err != nil {
+		return CodeownersAuditResult{}, err
 	}
 	res := CodeownersAuditResult{RepoPath: trimmed, EligibleForAutoMerge: true}
 
@@ -185,11 +193,128 @@ type cachedCodeownersAudit struct {
 	fetchedAt time.Time
 }
 
+// GitHubCodeownersConfig configures a GitHub CODEOWNERS and branch-protection auditor.
+type GitHubCodeownersConfig struct {
+	BaseURL       string
+	Token         string
+	DefaultBranch string
+	HTTPClient    *http.Client
+}
+
+// GitHubCodeownersAuditor inspects GitHub CODEOWNERS files and branch protection rules.
+type GitHubCodeownersAuditor struct {
+	baseURL       string
+	token         string
+	defaultBranch string
+	client        *http.Client
+}
+
+// NewGitHubCodeownersAuditor constructs a validated GitHubCodeownersAuditor.
+func NewGitHubCodeownersAuditor(cfg GitHubCodeownersConfig) (*GitHubCodeownersAuditor, error) {
+	base := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
+	if base == "" {
+		base = "https://api.github.com"
+	}
+	u, err := url.Parse(base)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return nil, errors.New("github auditor BaseURL must be a valid HTTP(S) URL")
+	}
+	if strings.TrimSpace(cfg.Token) == "" {
+		return nil, errors.New("github auditor Token is required")
+	}
+	hc := cfg.HTTPClient
+	if hc == nil {
+		hc = &http.Client{Timeout: 15 * time.Second}
+	}
+	branch := strings.TrimSpace(cfg.DefaultBranch)
+	if branch == "" {
+		branch = "main"
+	}
+	return &GitHubCodeownersAuditor{
+		baseURL:       base,
+		token:         strings.TrimSpace(cfg.Token),
+		defaultBranch: branch,
+		client:        hc,
+	}, nil
+}
+
+// AuditRepo inspects GitHub CODEOWNERS presence and branch protection rules on defaultBranch.
+func (a *GitHubCodeownersAuditor) AuditRepo(ctx context.Context, repoPath string) (CodeownersAuditResult, error) {
+	res := CodeownersAuditResult{RepoPath: repoPath}
+	if err := validateVCSRepoPath(repoPath); err != nil {
+		res.Reason = err.Error()
+		return res, err
+	}
+	trimmedRepo := stripHostPrefix(repoPath, a.baseURL, "github.com")
+	if err := validateVCSRepoPath(trimmedRepo); err != nil {
+		res.Reason = err.Error()
+		return res, err
+	}
+	escapedRepo := escapeRepoPathSegments(trimmedRepo)
+
+	headers := map[string]string{
+		"Authorization": "Bearer " + a.token,
+		"Accept":        "application/vnd.github+json",
+	}
+
+	for _, coPath := range []string{".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS"} {
+		endpoint := fmt.Sprintf("%s/repos/%s/contents/%s?ref=%s",
+			a.baseURL, escapedRepo, coPath, url.QueryEscape(a.defaultBranch))
+		if err := a.getJSON(ctx, endpoint, headers, nil); err == nil {
+			res.CodeownersPresent = true
+			break
+		} else if !isHTTPStatus(err, http.StatusNotFound) {
+			res.Reason = "failed checking CODEOWNERS"
+			return res, err
+		}
+	}
+
+	protEndpoint := fmt.Sprintf("%s/repos/%s/branches/%s/protection",
+		a.baseURL, escapedRepo, url.PathEscape(a.defaultBranch))
+	var protection struct {
+		RequiredPullRequestReviews *struct {
+			RequireCodeOwnerReviews      bool `json:"require_code_owner_reviews"`
+			RequiredApprovingReviewCount int  `json:"required_approving_review_count"`
+		} `json:"required_pull_request_reviews"`
+	}
+	if err := a.getJSON(ctx, protEndpoint, headers, &protection); err != nil {
+		if !isHTTPStatus(err, http.StatusNotFound) {
+			res.Reason = "failed inspecting branch protection"
+			return res, err
+		}
+	} else if protection.RequiredPullRequestReviews != nil {
+		res.CodeOwnerApprovalReq = protection.RequiredPullRequestReviews.RequireCodeOwnerReviews
+		res.ApprovalRulesCount = protection.RequiredPullRequestReviews.RequiredApprovingReviewCount
+	}
+
+	switch {
+	case res.CodeownersPresent && res.CodeOwnerApprovalReq:
+		res.Reason = "CODEOWNERS approval required by GitHub branch protection"
+	case res.CodeownersPresent:
+		res.Reason = "CODEOWNERS file present; auto-merge disabled fail-closed"
+	case res.ApprovalRulesCount > 0:
+		res.Reason = "GitHub branch protection requires human approvals"
+	default:
+		res.EligibleForAutoMerge = true
+		res.Reason = "no blocking CODEOWNERS or branch approval rules"
+	}
+	return res, nil
+}
+
+func (a *GitHubCodeownersAuditor) getJSON(ctx context.Context, endpoint string, headers map[string]string, out any) error {
+	return doJSONRequest(ctx, a.client, "github", http.MethodGet, endpoint, headers, nil, out)
+}
+
+func isHTTPStatus(err error, code int) bool {
+	var apiErr *APIError
+	return errors.As(err, &apiErr) && apiErr.StatusCode == code
+}
+
 // AuditingPolicyLoader wraps a converge.PolicyLoader and downgrades AllowAutoMerge/AllowLLMAutoMerge
-// to false whenever GitLab CODEOWNERS or MR approval rules require human approval (or on audit error).
+// to false whenever CODEOWNERS or approval rules require human approval (or on audit error).
 type AuditingPolicyLoader struct {
 	Inner   converge.PolicyLoader
-	Auditor *GitLabCodeownersAuditor
+	Auditor CodeownersAuditor
 	TTL     time.Duration
 	Now     func() time.Time
 

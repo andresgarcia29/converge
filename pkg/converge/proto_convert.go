@@ -84,6 +84,10 @@ func WorkOrderToProto(o WorkOrder) *convergev1.WorkOrder {
 		BudgetCentsUsd:    int32(o.BudgetCentsUSD),
 		MaxRepairAttempts: int32(o.MaxRepairAttempts),
 		AllowAutoMerge:    o.AllowAutoMerge,
+		DataRegion:        o.DataRegion,
+		Environment:       o.Environment,
+		TenantId:          o.TenantID,
+		MissionId:         o.MissionID,
 	}
 }
 
@@ -106,6 +110,10 @@ func WorkOrderFromProto(p *convergev1.WorkOrder) WorkOrder {
 		BudgetCentsUSD:    int(p.GetBudgetCentsUsd()),
 		MaxRepairAttempts: int(p.GetMaxRepairAttempts()),
 		AllowAutoMerge:    p.GetAllowAutoMerge(),
+		DataRegion:        p.GetDataRegion(),
+		Environment:       p.GetEnvironment(),
+		TenantID:          p.GetTenantId(),
+		MissionID:         p.GetMissionId(),
 	}
 }
 
@@ -162,6 +170,7 @@ func ProofBundleToProto(b ProofBundle) *convergev1.ProofBundle {
 		TouchedProtectedPaths: b.TouchedProtectedPaths,
 		Results:               results,
 		SpendCentsUsd:         int32(b.SpendCentsUSD),
+		DataRegion:            b.DataRegion,
 	}
 }
 
@@ -195,6 +204,7 @@ func ProofBundleFromProto(p *convergev1.ProofBundle) ProofBundle {
 		TouchedProtectedPaths: p.GetTouchedProtectedPaths(),
 		Results:               results,
 		SpendCentsUSD:         int(p.GetSpendCentsUsd()),
+		DataRegion:            p.GetDataRegion(),
 	}
 }
 

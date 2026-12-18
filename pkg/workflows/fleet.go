@@ -50,6 +50,16 @@ func FleetRolloutWorkflow(ctx workflow.Context, in FleetRolloutInput) (FleetRoll
 		StartToCloseTimeout: 30 * time.Second,
 	})
 
+	if workflow.GetVersion(ctx, "fleet-rollout-data-region", workflow.DefaultVersion, 1) != workflow.DefaultVersion {
+		if region := strings.TrimSpace(in.Order.DataRegion); region != "" {
+			if err := workflow.ExecuteActivity(shortCtx, actRef.ValidateRepoRegion, activities.ValidateRepoRegionRequest{
+				DataRegion: region,
+			}).Get(ctx, nil); err != nil {
+				return FleetRolloutResult{}, err
+			}
+		}
+	}
+
 	repos := append([]string(nil), in.Order.TargetRepos...)
 	if len(repos) == 0 {
 		if err := workflow.ExecuteActivity(shortCtx, actRef.ResolveTeamRepos, activities.ResolveTeamReposRequest{
@@ -311,6 +321,16 @@ func FactoryRunWorkflow(ctx workflow.Context, in FactoryRunInput) (FactoryRunRes
 	shortCtx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
 		StartToCloseTimeout: 30 * time.Second,
 	})
+
+	if workflow.GetVersion(ctx, "factory-run-data-region", workflow.DefaultVersion, 1) != workflow.DefaultVersion {
+		if region := strings.TrimSpace(in.Order.DataRegion); region != "" {
+			if err := workflow.ExecuteActivity(shortCtx, actRef.ValidateRepoRegion, activities.ValidateRepoRegionRequest{
+				DataRegion: region,
+			}).Get(ctx, nil); err != nil {
+				return FactoryRunResult{}, err
+			}
+		}
+	}
 
 	repoOutcome := make(map[string]string, len(in.Steps))
 	repoChangeRef := make(map[string]string, len(in.Steps))

@@ -1,0 +1,284 @@
+syntax = "proto3";
+package converge.v1;
+
+import "converge/v1/converge.proto";
+import "google/protobuf/duration.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/divergedev/converge/gen/converge/v1;convergev1";
+
+message MergeGateCheck {
+  string name = 1;
+  bool passed = 2;
+  string status = 3;
+  string detail = 4;
+  bool required = 5;
+}
+
+message RunEvent {
+  int64 seq = 1;
+  string workflow_id = 2;
+  string event_type = 3;
+  string payload_json = 4;
+  google.protobuf.Timestamp created_at = 5;
+}
+
+message RunSummary {
+  string workflow_id = 1;
+  string run_id = 2;
+  string kind = 3;
+  string repo_path = 4;
+  string state = 5;
+  string waiting_on = 6;
+  int32 attempts = 7;
+  int32 max_attempts = 8;
+  int32 priority = 9;
+  string tier = 10;
+  string change_id = 11;
+  string change_url = 12;
+  string head_sha = 13;
+  string preview_url = 14;
+  string team = 15;
+  string tenant_id = 16;
+  string environment = 17;
+  string data_region = 18;
+  string visibility = 19;
+  string mission_id = 20;
+  string actor = 21;
+  string intent_summary_sha256 = 22;
+  int32 budget_spent_cents_usd = 23;
+  int32 budget_limit_cents_usd = 24;
+  bool content_redacted = 25;
+  int64 state_version = 26;
+  google.protobuf.Timestamp created_at = 27;
+  google.protobuf.Timestamp updated_at = 28;
+}
+
+message RunDetail {
+  RunSummary summary = 1;
+  string active_step = 2;
+  string reason_code = 3;
+  repeated MergeGateCheck merge_gates = 4;
+  TaskStateSnapshot snapshot = 5;
+  ProofBundle proof = 6;
+  repeated RunEvent recent_events = 7;
+}
+
+message ActionInboxItem {
+  RunSummary run = 1;
+  string required_action = 2;
+  string waiting_on = 3;
+  string reason_code = 4;
+  string confirmation_url = 5;
+  google.protobuf.Timestamp since = 6;
+}
+
+message LeaseInfo {
+  string repo_path = 1;
+  string holder_workflow_id = 2;
+  string holder_run_id = 3;
+  string kind = 4;
+  string team = 5;
+  string data_region = 6;
+  google.protobuf.Timestamp acquired_at = 7;
+  google.protobuf.Timestamp expires_at = 8;
+}
+
+message CatalogRepo {
+  string repo_path = 1;
+  string vcs_host = 2;
+  string default_branch = 3;
+  string team = 4;
+  string tenant_id = 5;
+  string environment = 6;
+  string data_region = 7;
+  string visibility = 8;
+  int32 max_tier = 9;
+  bool paused = 10;
+  bool auto_merge_allowed = 11;
+  repeated string tags = 12;
+}
+
+message FactorySummary {
+  int32 active_runs = 1;
+  int32 queued_runs = 2;
+  int32 escalated_runs = 3;
+  int32 waiting_approval_runs = 4;
+  int32 merged_runs = 5;
+  int32 failed_runs = 6;
+  int32 total_runs = 7;
+  int64 spend_cents_usd = 8;
+  double avg_attempts = 9;
+  bool canary_circuit_open = 10;
+  ControlFlags control_flags = 11;
+  google.protobuf.Timestamp window_start = 12;
+  google.protobuf.Timestamp window_end = 13;
+}
+
+message DiffFile {
+  string path = 1;
+  string status = 2;
+  int32 additions = 3;
+  int32 deletions = 4;
+  string patch = 5;
+  bool truncated = 6;
+}
+
+message RunDiff {
+  string workflow_id = 1;
+  string repo_path = 2;
+  string base_sha = 3;
+  string head_sha = 4;
+  string change_id = 5;
+  repeated DiffFile files = 6;
+  bool truncated = 7;
+  int32 total_files = 8;
+}
+
+message RunArtifact {
+  string workflow_id = 1;
+  string artifact_id = 2;
+  string name = 3;
+  string content_type = 4;
+  bytes data = 5;
+  string sha256 = 6;
+  int64 size_bytes = 7;
+  google.protobuf.Timestamp created_at = 8;
+}
+
+message ListRunsRequest {
+  repeated string states = 1;
+  string repo_path = 2;
+  string team = 3;
+  string tenant_id = 4;
+  string environment = 5;
+  string data_region = 6;
+  string mission_id = 7;
+  int32 page_size = 8;
+  string page_token = 9;
+}
+
+message ListRunsResponse {
+  repeated RunSummary runs = 1;
+  string next_page_token = 2;
+  int32 total_count = 3;
+}
+
+message GetRunDetailRequest {
+  string workflow_id = 1;
+}
+
+message GetRunDetailResponse {
+  RunDetail detail = 1;
+}
+
+message ListActionInboxRequest {
+  int32 limit = 1;
+}
+
+message ListActionInboxResponse {
+  repeated ActionInboxItem items = 1;
+}
+
+message ListLeasesRequest {
+  string repo_path = 1;
+}
+
+message ListLeasesResponse {
+  repeated LeaseInfo leases = 1;
+}
+
+message ListCatalogReposRequest {
+  string team = 1;
+  string tenant_id = 2;
+  string data_region = 3;
+  string query = 4;
+}
+
+message ListCatalogReposResponse {
+  repeated CatalogRepo repos = 1;
+}
+
+message GetFactorySummaryRequest {
+  google.protobuf.Duration window = 1;
+}
+
+message GetFactorySummaryResponse {
+  FactorySummary summary = 1;
+}
+
+message GetRunDiffRequest {
+  string workflow_id = 1;
+  string path = 2;
+  int32 max_bytes = 3;
+}
+
+message GetRunDiffResponse {
+  RunDiff diff = 1;
+}
+
+message GetRunArtifactRequest {
+  string workflow_id = 1;
+  string artifact_id = 2;
+}
+
+message GetRunArtifactResponse {
+  RunArtifact artifact = 1;
+}
+
+message WatchRunEventsRequest {
+  string workflow_id = 1;
+  int64 after_seq = 2;
+}
+
+message WatchRunEventsResponse {
+  RunEvent event = 1;
+  bool heartbeat = 2;
+}
+
+message SetControlFlagsRequest {
+  bool paused = 1;
+  bool auto_merge_paused = 2;
+  string reason = 3;
+}
+
+message SetControlFlagsResponse {
+  ControlFlags flags = 1;
+  string actor = 2;
+  google.protobuf.Timestamp updated_at = 3;
+}
+
+message ResetCanaryCircuitRequest {
+  string reason = 1;
+}
+
+message ResetCanaryCircuitResponse {
+  bool circuit_reset = 1;
+  string actor = 2;
+  google.protobuf.Timestamp reset_at = 3;
+}
+
+message VerifyAuditChainRequest {
+  string date = 1;
+  int32 max_records = 2;
+}
+
+message VerifyAuditChainResponse {
+  bool valid = 1;
+  int32 records_checked = 2;
+  string first_error = 3;
+  string latest_record_hash = 4;
+  string schema_version = 5;
+}
+
+message RedactMissionContentRequest {
+  string target_id = 1;
+  string reason = 2;
+}
+
+message RedactMissionContentResponse {
+  bool redacted = 1;
+  int64 rows_affected = 2;
+  string target_id = 3;
+  google.protobuf.Timestamp redacted_at = 4;
+}

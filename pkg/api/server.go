@@ -2,21 +2,27 @@ package api
 
 import (
 	"context"
-	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"connectrpc.com/connect"
 	convergev1 "github.com/divergedev/converge/gen/converge/v1"
 	"github.com/divergedev/converge/gen/converge/v1/convergev1connect"
 	"github.com/divergedev/converge/pkg/activities"
+	"github.com/divergedev/converge/pkg/auth"
 	convergeclient "github.com/divergedev/converge/pkg/client"
 	"github.com/divergedev/converge/pkg/converge"
 	"github.com/divergedev/converge/pkg/dlp"
+	"github.com/divergedev/converge/pkg/driver"
+	"github.com/divergedev/converge/pkg/index"
+	"github.com/divergedev/converge/pkg/ingest"
+	"github.com/divergedev/converge/pkg/planner"
+	"github.com/divergedev/converge/pkg/residency"
 	"github.com/divergedev/converge/pkg/workflows"
 	sdkclient "go.temporal.io/sdk/client"
 )
@@ -68,11 +74,37 @@ type TaskPreflightCheck func(ctx context.Context, in workflows.RepoTaskInput, op
 
 // Config configures the fail-closed ConnectRPC ConvergeService and legacy REST intake server.
 type Config struct {
-	AuthToken       string
-	Controller      WorkflowController
-	ControlFlags    activities.ControlFlagsProvider
-	PreflightChecks []TaskPreflightCheck
-	MaxBodyBytes    int64
+	AuthToken           string
+	Authenticator       auth.Authenticator
+	Directory           auth.DirectoryProvider
+	Authorizer          auth.Authorizer
+	Residency           *residency.Config
+	TokenVault          auth.TokenVault
+	ConfirmationBaseURL string
+	AllowedOrigins      []string
+	Controller          WorkflowController
+	ControlFlags        activities.ControlFlagsProvider
+	RunIndex            index.RunIndex
+	Stream              index.StreamBroker
+	ControlFlagsWriter  ControlFlagsWriter
+	CanaryResetter      CanaryResetter
+	AuditVerifier       AuditVerifier
+	DiffReader          DiffReader
+	ArtifactReader      ArtifactReader
+	LeaseLister         LeaseLister
+	CatalogLister       CatalogLister
+	MissionController   MissionController
+	MissionIndex        index.MissionIndex
+	MissionStream       index.MissionStreamBroker
+	ReadBroker          *ingest.ReadBroker
+	SpecPlanner         planner.SpecPlanner
+	MergeExecutor       MergeExecutor
+	DAGPlanner          DAGPlanner
+	RuleProposer        RuleProposer
+	EscalationLadder    *driver.EscalationLadder
+	RunEscalator        RunEscalator
+	PreflightChecks     []TaskPreflightCheck
+	MaxBodyBytes        int64
 }
 
 // SubmitRequest is the JSON envelope accepted by the backwards-compatible POST /api/v1/workorders handler.
@@ -88,17 +120,27 @@ type SubmitRequest struct {
 
 // Server serves convergev1connect.ConvergeServiceHandler alongside POST /api/v1/workorders.
 type Server struct {
-	cfg Config
+	cfg           Config
+	defaultEngine auth.Authorizer
 }
 
 var _ convergev1connect.ConvergeServiceHandler = (*Server)(nil)
+
+type httpRequestContextKey struct{}
 
 // NewServer constructs a fail-closed Converge API Server.
 func NewServer(cfg Config) *Server {
 	if cfg.MaxBodyBytes <= 0 {
 		cfg.MaxBodyBytes = defaultMaxBodyBytes
 	}
-	return &Server{cfg: cfg}
+	if cfg.Authenticator == nil && strings.TrimSpace(cfg.AuthToken) != "" {
+		cfg.Authenticator = auth.NewStaticTokenAuthenticator(cfg.AuthToken)
+	}
+	if len(cfg.AllowedOrigins) == 0 && cfg.Residency != nil && len(cfg.Residency.AllowedOrigins) > 0 {
+		cfg.AllowedOrigins = append([]string(nil), cfg.Residency.AllowedOrigins...)
+	}
+	defaultEng, _ := auth.NewPolicyEngine(auth.DefaultPolicy())
+	return &Server{cfg: cfg, defaultEngine: defaultEng}
 }
 
 // Register mounts the ConnectRPC ConvergeService handler, /mcp JSON-RPC endpoint,
@@ -108,20 +150,363 @@ func (s *Server) Register(mux *http.ServeMux) {
 		return
 	}
 	path, handler := convergev1connect.NewConvergeServiceHandler(s)
-	mux.Handle(path, handler)
+	mux.Handle(path, s.withHTTPContext(handler))
 	mux.Handle("/mcp", s.MCPHTTPHandler())
 	mux.Handle("/ui/", http.StripPrefix("/ui", s.UIHandler()))
 	mux.Handle("/api/v1/workorders", s.LegacyWorkOrderHandler())
 }
 
-// SubmitWorkOrder validates bearer auth, scans WorkOrder text for DLP hits, runs task preflight checks,
+func (s *Server) withHTTPContext(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth.StripUntrustedGatewayHeaders(r)
+		ctx := context.WithValue(r.Context(), httpRequestContextKey{}, r)
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+func (s *Server) isAuthConfigured() bool {
+	return s.cfg.Authenticator != nil || strings.TrimSpace(s.cfg.AuthToken) != ""
+}
+
+type authFailure struct {
+	httpStatus  int
+	connectCode connect.Code
+	code        string
+	err         error
+}
+
+func (s *Server) authenticateHTTPRequest(ctx context.Context, r *http.Request) (auth.Principal, *authFailure) {
+	if !s.isAuthConfigured() {
+		return auth.Principal{}, &authFailure{
+			httpStatus:  http.StatusServiceUnavailable,
+			connectCode: connect.CodeUnavailable,
+			code:        "UNAVAILABLE",
+			err:         errors.New("converge api not configured"),
+		}
+	}
+	auth.StripUntrustedGatewayHeaders(r)
+
+	p, err := s.cfg.Authenticator.Authenticate(ctx, r)
+	if err != nil {
+		return auth.Principal{}, &authFailure{
+			httpStatus:  http.StatusUnauthorized,
+			connectCode: connect.CodeUnauthenticated,
+			code:        "UNAUTHENTICATED",
+			err:         errors.New("unauthorized"),
+		}
+	}
+
+	if p.Channel == auth.ChannelWebInteractive {
+		if csrfErr := auth.CheckSameOriginCSRF(r, s.cfg.AllowedOrigins); csrfErr != nil {
+			return auth.Principal{}, &authFailure{
+				httpStatus:  http.StatusForbidden,
+				connectCode: connect.CodePermissionDenied,
+				code:        "CSRF_FAILED",
+				err:         csrfErr,
+			}
+		}
+	}
+
+	if s.cfg.Directory != nil {
+		enriched, enrichErr := s.cfg.Directory.Enrich(ctx, p)
+		if enrichErr != nil {
+			return auth.Principal{}, &authFailure{
+				httpStatus:  http.StatusInternalServerError,
+				connectCode: connect.CodeInternal,
+				code:        "DIRECTORY_ERROR",
+				err:         enrichErr,
+			}
+		}
+		p = enriched
+	}
+
+	if s.cfg.Residency != nil {
+		if regErr := residency.CheckPrincipalRegion(s.cfg.Residency, p, time.Now().UTC()); regErr != nil {
+			return auth.Principal{}, &authFailure{
+				httpStatus:  http.StatusForbidden,
+				connectCode: connect.CodePermissionDenied,
+				code:        "REGION_ACCESS_DENIED",
+				err:         regErr,
+			}
+		}
+	}
+
+	return p, nil
+}
+
+func (s *Server) authenticateConnect(ctx context.Context, hdr http.Header) (auth.Principal, error) {
+	if !s.isAuthConfigured() {
+		return auth.Principal{}, connect.NewError(connect.CodeUnavailable, errors.New("converge api not configured"))
+	}
+	if p, ok := auth.PrincipalFromContext(ctx); ok {
+		return p, nil
+	}
+	var req *http.Request
+	if rawReq, ok := ctx.Value(httpRequestContextKey{}).(*http.Request); ok && rawReq != nil {
+		req = rawReq
+	} else {
+		cloned := http.Header{}
+		if hdr != nil {
+			cloned = hdr.Clone()
+		}
+		req = &http.Request{Method: http.MethodPost, Header: cloned}
+	}
+	p, fail := s.authenticateHTTPRequest(ctx, req)
+	if fail != nil {
+		return auth.Principal{}, connect.NewError(fail.connectCode, fail.err)
+	}
+	return p, nil
+}
+
+func (s *Server) enrichAuthzRequests(ctx context.Context, req auth.AuthzRequest) ([]auth.AuthzRequest, *authFailure) {
+	if s.cfg.Residency != nil && req.DataRegion != "" {
+		if err := residency.CheckRepoRegion(s.cfg.Residency, req.DataRegion); err != nil {
+			return nil, &authFailure{
+				httpStatus:  http.StatusForbidden,
+				connectCode: connect.CodePermissionDenied,
+				code:        "REPO_REGION_DENIED",
+				err:         err,
+			}
+		}
+	}
+
+	repos := make([]string, 0, 1+len(req.TargetRepos))
+	seenRepos := make(map[string]struct{}, 1+len(req.TargetRepos))
+	addRepo := func(r string) {
+		trimmed := strings.TrimSpace(r)
+		if trimmed == "" {
+			return
+		}
+		if _, ok := seenRepos[trimmed]; ok {
+			return
+		}
+		seenRepos[trimmed] = struct{}{}
+		repos = append(repos, trimmed)
+	}
+	addRepo(req.RepoPath)
+	for _, r := range req.TargetRepos {
+		addRepo(r)
+	}
+
+	if len(repos) == 0 {
+		return []auth.AuthzRequest{req}, nil
+	}
+
+	out := make([]auth.AuthzRequest, 0, len(repos)+1)
+	if len(req.TargetRepos) > 0 && (req.Team != "" || req.TenantID != "" || req.Environment != "" || req.DataRegion != "") {
+		orderReq := req
+		orderReq.RepoPath = ""
+		orderReq.TargetRepos = nil
+		out = append(out, orderReq)
+	}
+
+	for _, repo := range repos {
+		repoReq := req
+		repoReq.RepoPath = repo
+		repoReq.TargetRepos = nil
+
+		if s.cfg.Directory != nil {
+			scope, err := s.cfg.Directory.ResolveRepoScope(ctx, repo)
+			if err != nil {
+				return nil, &authFailure{
+					httpStatus:  http.StatusForbidden,
+					connectCode: connect.CodePermissionDenied,
+					code:        "REPO_SCOPE_ERROR",
+					err:         fmt.Errorf("resolve repo scope for %q: %w", repo, err),
+				}
+			}
+			if scope.Team != "" {
+				repoReq.Team = scope.Team
+			}
+			if scope.TenantID != "" {
+				repoReq.TenantID = scope.TenantID
+			}
+			if scope.Environment != "" {
+				repoReq.Environment = scope.Environment
+			}
+			if scope.DataRegion != "" {
+				repoReq.DataRegion = scope.DataRegion
+			}
+			if scope.TierFloor > repoReq.Tier {
+				repoReq.Tier = scope.TierFloor
+			}
+		}
+
+		if s.cfg.Residency != nil {
+			if err := residency.CheckRepoRegion(s.cfg.Residency, repoReq.DataRegion); err != nil {
+				return nil, &authFailure{
+					httpStatus:  http.StatusForbidden,
+					connectCode: connect.CodePermissionDenied,
+					code:        "REPO_REGION_DENIED",
+					err:         err,
+				}
+			}
+		}
+		out = append(out, repoReq)
+	}
+
+	return out, nil
+}
+
+func (s *Server) authorize(ctx context.Context, req auth.AuthzRequest) *authFailure {
+	reqs, fail := s.enrichAuthzRequests(ctx, req)
+	if fail != nil {
+		return fail
+	}
+	if s.cfg.Authorizer == nil {
+		return nil
+	}
+	for _, r := range reqs {
+		if r.ConfirmationBaseURL == "" {
+			r.ConfirmationBaseURL = s.cfg.ConfirmationBaseURL
+		}
+		dec, err := s.cfg.Authorizer.Authorize(ctx, r)
+		if err != nil {
+			return &authFailure{
+				httpStatus:  http.StatusInternalServerError,
+				connectCode: connect.CodeInternal,
+				code:        "AUTHZ_ERROR",
+				err:         err,
+			}
+		}
+		if !dec.Allowed {
+			msg := fmt.Sprintf("%s: %s", dec.Code, dec.Reason)
+			if dec.ConfirmationURL != "" {
+				msg = fmt.Sprintf("%s (confirm at: %s)", msg, dec.ConfirmationURL)
+			}
+			return &authFailure{
+				httpStatus:  http.StatusForbidden,
+				connectCode: connect.CodePermissionDenied,
+				code:        dec.Code,
+				err:         errors.New(msg),
+			}
+		}
+	}
+	return nil
+}
+
+func mapReadAuthzFailure(action auth.Action, fail *authFailure) *authFailure {
+	if fail == nil {
+		return nil
+	}
+	switch action {
+	case auth.ActionRunRead, auth.ActionMissionRead, auth.ActionDiffRead, auth.ActionArtifactRead:
+	default:
+		return fail
+	}
+	switch fail.code {
+	case "TENANT_ACCESS_DENIED", "REGION_ACCESS_DENIED", "REPO_REGION_DENIED", "VISIBILITY_RESTRICTED":
+		return &authFailure{
+			httpStatus:  http.StatusNotFound,
+			connectCode: connect.CodeNotFound,
+			code:        "NOT_FOUND",
+			err:         errors.New("task not found"),
+		}
+	}
+	return fail
+}
+
+func (s *Server) effectiveAuthorizer() auth.Authorizer {
+	if s.cfg.Authorizer != nil {
+		return s.cfg.Authorizer
+	}
+	return s.defaultEngine
+}
+
+// GetCallerIdentity returns the verified Principal, cell region, and evaluated UI capabilities.
+func (s *Server) GetCallerIdentity(ctx context.Context, req *connect.Request[convergev1.GetCallerIdentityRequest]) (*connect.Response[convergev1.GetCallerIdentityResponse], error) {
+	var hdr http.Header
+	if req != nil {
+		hdr = req.Header()
+	}
+	p, err := s.authenticateConnect(ctx, hdr)
+	if err != nil {
+		return nil, err
+	}
+	caps, err := s.effectiveAuthorizer().Capabilities(ctx, p)
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInternal, err)
+	}
+	cellRegion := s.cellRegion()
+	identity := CallerIdentityToProto(p, caps, cellRegion)
+	if s.cfg.TokenVault != nil && strings.TrimSpace(p.ID) != "" {
+		if vr, vrErr := s.vaultRegion(); vrErr == nil {
+			connected, listErr := s.cfg.TokenVault.ListConnected(ctx, p.ID, vr)
+			if listErr == nil && len(connected) > 0 {
+				identity.ConnectedOauthConnectors = connected
+			}
+		}
+	}
+	return connect.NewResponse(&convergev1.GetCallerIdentityResponse{
+		Identity: identity,
+	}), nil
+}
+
+// ExplainAuthz evaluates and explains an authorization check for the caller.
+func (s *Server) ExplainAuthz(ctx context.Context, req *connect.Request[convergev1.ExplainAuthzRequest]) (*connect.Response[convergev1.ExplainAuthzResponse], error) {
+	var hdr http.Header
+	if req != nil {
+		hdr = req.Header()
+	}
+	p, err := s.authenticateConnect(ctx, hdr)
+	if err != nil {
+		return nil, err
+	}
+	if fail := s.authorize(ctx, auth.AuthzRequest{
+		Principal: p,
+		Action:    auth.ActionAuthzExplain,
+	}); fail != nil {
+		return nil, connect.NewError(fail.connectCode, fail.err)
+	}
+	if req == nil || req.Msg == nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("request body is required"))
+	}
+	authzReq := auth.AuthzRequest{
+		Principal:           p,
+		Action:              auth.Action(strings.TrimSpace(req.Msg.GetAction())),
+		ResourceID:          req.Msg.GetResourceId(),
+		Team:                req.Msg.GetTeam(),
+		TenantID:            req.Msg.GetTenantId(),
+		Environment:         req.Msg.GetEnvironment(),
+		DataRegion:          req.Msg.GetDataRegion(),
+		RepoPath:            req.Msg.GetRepoPath(),
+		Tier:                converge.AutonomyTierFromProto(req.Msg.GetTier()),
+		Priority:            converge.PriorityFromProto(req.Msg.GetPriority()),
+		BudgetCentsUSD:      int(req.Msg.GetBudgetCentsUsd()),
+		ConfirmationBaseURL: s.cfg.ConfirmationBaseURL,
+	}
+	if authzReq.RepoPath != "" && s.cfg.Directory != nil {
+		if scope, err := s.cfg.Directory.ResolveRepoScope(ctx, authzReq.RepoPath); err == nil {
+			if authzReq.Team == "" {
+				authzReq.Team = scope.Team
+			}
+			if authzReq.TenantID == "" {
+				authzReq.TenantID = scope.TenantID
+			}
+			if authzReq.Environment == "" {
+				authzReq.Environment = scope.Environment
+			}
+			if authzReq.DataRegion == "" {
+				authzReq.DataRegion = scope.DataRegion
+			}
+		}
+	}
+	res, err := s.effectiveAuthorizer().Explain(ctx, authzReq)
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInternal, err)
+	}
+	return connect.NewResponse(ExplainAuthzResponseFromResult(res)), nil
+}
+
+// SubmitWorkOrder validates auth, scans WorkOrder text for DLP hits, runs task preflight checks,
 // and launches the requested Converge Temporal workflow.
 func (s *Server) SubmitWorkOrder(ctx context.Context, req *connect.Request[convergev1.SubmitWorkOrderRequest]) (*connect.Response[convergev1.SubmitWorkOrderResponse], error) {
-	if strings.TrimSpace(s.cfg.AuthToken) == "" || s.cfg.Controller == nil {
+	if !s.isAuthConfigured() || s.cfg.Controller == nil {
 		return nil, connect.NewError(connect.CodeUnavailable, errors.New("workorder intake not configured"))
 	}
-	if !authorizedHeader(s.cfg.AuthToken, req.Header()) {
-		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("unauthorized"))
+	p, err := s.authenticateConnect(ctx, req.Header())
+	if err != nil {
+		return nil, err
 	}
 	if req.Msg == nil {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("request body is required"))
@@ -131,25 +516,89 @@ func (s *Server) SubmitWorkOrder(ctx context.Context, req *connect.Request[conve
 	switch spec := req.Msg.Spec.(type) {
 	case *convergev1.SubmitWorkOrderRequest_Task:
 		in := RepoTaskInputFromProto(spec.Task)
+		tier := in.EffectiveTier
+		if tier == converge.AutonomyTierUnspecified {
+			tier = in.Order.Tier
+		}
+		if fail := s.authorize(ctx, auth.AuthzRequest{
+			Principal:      p,
+			Action:         auth.ActionTaskSubmit,
+			ResourceID:     in.Order.RunID,
+			Team:           in.Order.Team,
+			TenantID:       in.Order.TenantID,
+			Environment:    in.Order.Environment,
+			DataRegion:     in.Order.DataRegion,
+			RepoPath:       in.RepoPath,
+			Tier:           tier,
+			Priority:       in.Order.Priority,
+			BudgetCentsUSD: in.Order.BudgetCentsUSD,
+		}); fail != nil {
+			return nil, connect.NewError(fail.connectCode, fail.err)
+		}
+		if p.ID != "" && (in.FixActor != "" || in.FixInstructions != "") {
+			in.FixActor = p.ID
+		}
 		wfID, runID, err := s.dispatchTask(ctx, in, opts)
 		if err != nil {
 			return nil, err
 		}
 		return connect.NewResponse(&convergev1.SubmitWorkOrderResponse{WorkflowId: wfID, RunId: runID}), nil
+
 	case *convergev1.SubmitWorkOrderRequest_Fleet:
 		in := FleetRolloutInputFromProto(spec.Fleet)
+		if fail := s.authorize(ctx, auth.AuthzRequest{
+			Principal:      p,
+			Action:         auth.ActionFleetRollout,
+			ResourceID:     in.Order.RunID,
+			Team:           in.Order.Team,
+			TenantID:       in.Order.TenantID,
+			Environment:    in.Order.Environment,
+			DataRegion:     in.Order.DataRegion,
+			TargetRepos:    in.Order.TargetRepos,
+			Tier:           in.Order.Tier,
+			Priority:       in.Order.Priority,
+			BudgetCentsUSD: in.Order.BudgetCentsUSD,
+		}); fail != nil {
+			return nil, connect.NewError(fail.connectCode, fail.err)
+		}
 		wfID, runID, err := s.dispatchFleet(ctx, in)
 		if err != nil {
 			return nil, err
 		}
 		return connect.NewResponse(&convergev1.SubmitWorkOrderResponse{WorkflowId: wfID, RunId: runID}), nil
+
 	case *convergev1.SubmitWorkOrderRequest_Factory:
 		in := FactoryRunInputFromProto(spec.Factory)
+		tier := in.EffectiveTier
+		if tier == converge.AutonomyTierUnspecified {
+			tier = in.Order.Tier
+		}
+		stepRepos := make([]string, 0, len(in.Steps)+len(in.Order.TargetRepos))
+		for _, st := range in.Steps {
+			stepRepos = append(stepRepos, st.RepoPath)
+		}
+		stepRepos = append(stepRepos, in.Order.TargetRepos...)
+		if fail := s.authorize(ctx, auth.AuthzRequest{
+			Principal:      p,
+			Action:         auth.ActionTaskSubmit,
+			ResourceID:     in.Order.RunID,
+			Team:           in.Order.Team,
+			TenantID:       in.Order.TenantID,
+			Environment:    in.Order.Environment,
+			DataRegion:     in.Order.DataRegion,
+			TargetRepos:    stepRepos,
+			Tier:           tier,
+			Priority:       in.Order.Priority,
+			BudgetCentsUSD: in.Order.BudgetCentsUSD,
+		}); fail != nil {
+			return nil, connect.NewError(fail.connectCode, fail.err)
+		}
 		wfID, runID, err := s.dispatchFactory(ctx, in)
 		if err != nil {
 			return nil, err
 		}
 		return connect.NewResponse(&convergev1.SubmitWorkOrderResponse{WorkflowId: wfID, RunId: runID}), nil
+
 	default:
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("oneof spec (task, fleet, or factory) is required"))
 	}
@@ -157,11 +606,12 @@ func (s *Server) SubmitWorkOrder(ctx context.Context, req *connect.Request[conve
 
 // GetTaskStatus queries live state from a RepoTaskWorkflow.
 func (s *Server) GetTaskStatus(ctx context.Context, req *connect.Request[convergev1.GetTaskStatusRequest]) (*connect.Response[convergev1.GetTaskStatusResponse], error) {
-	if strings.TrimSpace(s.cfg.AuthToken) == "" || s.cfg.Controller == nil {
+	if !s.isAuthConfigured() || s.cfg.Controller == nil {
 		return nil, connect.NewError(connect.CodeUnavailable, errors.New("converge api not configured"))
 	}
-	if !authorizedHeader(s.cfg.AuthToken, req.Header()) {
-		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("unauthorized"))
+	p, err := s.authenticateConnect(ctx, req.Header())
+	if err != nil {
+		return nil, err
 	}
 	wfID := strings.TrimSpace(req.Msg.GetWorkflowId())
 	if wfID == "" {
@@ -171,6 +621,14 @@ func (s *Server) GetTaskStatus(ctx context.Context, req *connect.Request[converg
 	if err != nil {
 		return nil, connect.NewError(connect.CodeInternal, err)
 	}
+	if fail := mapReadAuthzFailure(auth.ActionRunRead, s.authorize(ctx, auth.AuthzRequest{
+		Principal:  p,
+		Action:     auth.ActionRunRead,
+		ResourceID: wfID,
+		RepoPath:   snap.RepoPath,
+	})); fail != nil {
+		return nil, connect.NewError(fail.connectCode, fail.err)
+	}
 	return connect.NewResponse(&convergev1.GetTaskStatusResponse{
 		Snapshot: TaskStateSnapshotToProto(snap),
 	}), nil
@@ -178,15 +636,23 @@ func (s *Server) GetTaskStatus(ctx context.Context, req *connect.Request[converg
 
 // GetRolloutStatus queries live progress counters from FleetRolloutWorkflow or FactoryRunWorkflow.
 func (s *Server) GetRolloutStatus(ctx context.Context, req *connect.Request[convergev1.GetRolloutStatusRequest]) (*connect.Response[convergev1.GetRolloutStatusResponse], error) {
-	if strings.TrimSpace(s.cfg.AuthToken) == "" || s.cfg.Controller == nil {
+	if !s.isAuthConfigured() || s.cfg.Controller == nil {
 		return nil, connect.NewError(connect.CodeUnavailable, errors.New("converge api not configured"))
 	}
-	if !authorizedHeader(s.cfg.AuthToken, req.Header()) {
-		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("unauthorized"))
+	p, err := s.authenticateConnect(ctx, req.Header())
+	if err != nil {
+		return nil, err
 	}
 	wfID := strings.TrimSpace(req.Msg.GetWorkflowId())
 	if wfID == "" {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("workflow_id is required"))
+	}
+	if fail := mapReadAuthzFailure(auth.ActionRunRead, s.authorize(ctx, auth.AuthzRequest{
+		Principal:  p,
+		Action:     auth.ActionRunRead,
+		ResourceID: wfID,
+	})); fail != nil {
+		return nil, connect.NewError(fail.connectCode, fail.err)
 	}
 	snap, err := s.cfg.Controller.QueryRolloutState(ctx, wfID)
 	if err != nil {
@@ -199,17 +665,41 @@ func (s *Server) GetRolloutStatus(ctx context.Context, req *connect.Request[conv
 
 // AbortTask sends a graceful abort signal to a running RepoTaskWorkflow.
 func (s *Server) AbortTask(ctx context.Context, req *connect.Request[convergev1.AbortTaskRequest]) (*connect.Response[convergev1.AbortTaskResponse], error) {
-	if strings.TrimSpace(s.cfg.AuthToken) == "" || s.cfg.Controller == nil {
+	if !s.isAuthConfigured() || s.cfg.Controller == nil {
 		return nil, connect.NewError(connect.CodeUnavailable, errors.New("converge api not configured"))
 	}
-	if !authorizedHeader(s.cfg.AuthToken, req.Header()) {
-		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("unauthorized"))
+	p, err := s.authenticateConnect(ctx, req.Header())
+	if err != nil {
+		return nil, err
 	}
 	wfID := strings.TrimSpace(req.Msg.GetWorkflowId())
 	if wfID == "" {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("workflow_id is required"))
 	}
-	if err := s.cfg.Controller.AbortTask(ctx, wfID, req.Msg.GetReason(), req.Msg.GetActor()); err != nil {
+	snap, queryErr := s.cfg.Controller.QueryTaskState(ctx, wfID)
+	repoPath := ""
+	if queryErr == nil {
+		repoPath = snap.RepoPath
+	}
+	if fail := s.authorize(ctx, auth.AuthzRequest{
+		Principal:  p,
+		Action:     auth.ActionTaskAbort,
+		ResourceID: wfID,
+		RepoPath:   repoPath,
+	}); fail != nil {
+		return nil, connect.NewError(fail.connectCode, fail.err)
+	}
+	if queryErr != nil && s.cfg.Authorizer != nil && s.cfg.Directory != nil {
+		rs, rsErr := s.cfg.Authorizer.ReadScope(ctx, p)
+		if rsErr != nil || !rs.GlobalRead {
+			return nil, connect.NewError(connect.CodePermissionDenied, errors.New("FORBIDDEN: unable to resolve workflow repository scope"))
+		}
+	}
+	actor := req.Msg.GetActor()
+	if p.ID != "" {
+		actor = p.ID
+	}
+	if err := s.cfg.Controller.AbortTask(ctx, wfID, req.Msg.GetReason(), actor); err != nil {
 		return nil, connect.NewError(connect.CodeInternal, err)
 	}
 	return connect.NewResponse(&convergev1.AbortTaskResponse{Signaled: true}), nil
@@ -217,11 +707,18 @@ func (s *Server) AbortTask(ctx context.Context, req *connect.Request[convergev1.
 
 // GetControlFlags reads the active circuit-breaker flags.
 func (s *Server) GetControlFlags(ctx context.Context, req *connect.Request[convergev1.GetControlFlagsRequest]) (*connect.Response[convergev1.GetControlFlagsResponse], error) {
-	if strings.TrimSpace(s.cfg.AuthToken) == "" {
+	if !s.isAuthConfigured() {
 		return nil, connect.NewError(connect.CodeUnavailable, errors.New("converge api not configured"))
 	}
-	if !authorizedHeader(s.cfg.AuthToken, req.Header()) {
-		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("unauthorized"))
+	p, err := s.authenticateConnect(ctx, req.Header())
+	if err != nil {
+		return nil, err
+	}
+	if fail := s.authorize(ctx, auth.AuthzRequest{
+		Principal: p,
+		Action:    auth.ActionRunRead,
+	}); fail != nil {
+		return nil, connect.NewError(fail.connectCode, fail.err)
 	}
 	if s.cfg.ControlFlags == nil {
 		return connect.NewResponse(&convergev1.GetControlFlagsResponse{
@@ -237,14 +734,15 @@ func (s *Server) GetControlFlags(ctx context.Context, req *connect.Request[conve
 	}), nil
 }
 
-// AbortChange validates bearer auth and DLP constraints, then launches AbortChangeWorkflow
+// AbortChange validates auth, authorization, and DLP constraints, then launches AbortChangeWorkflow
 // to close an open change request and remove its temporary automation branch.
 func (s *Server) AbortChange(ctx context.Context, req *connect.Request[convergev1.AbortChangeRequest]) (*connect.Response[convergev1.AbortChangeResponse], error) {
-	if strings.TrimSpace(s.cfg.AuthToken) == "" || s.cfg.Controller == nil {
+	if !s.isAuthConfigured() || s.cfg.Controller == nil {
 		return nil, connect.NewError(connect.CodeUnavailable, errors.New("converge api not configured"))
 	}
-	if !authorizedHeader(s.cfg.AuthToken, req.Header()) {
-		return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("unauthorized"))
+	p, err := s.authenticateConnect(ctx, req.Header())
+	if err != nil {
+		return nil, err
 	}
 	if req.Msg == nil || req.Msg.GetSpec() == nil {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("abort change spec is required"))
@@ -253,6 +751,22 @@ func (s *Server) AbortChange(ctx context.Context, req *connect.Request[convergev
 	if strings.TrimSpace(in.RepoPath) == "" || strings.TrimSpace(in.ChangeID) == "" {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("repo_path and change_id are required"))
 	}
+	if fail := s.authorize(ctx, auth.AuthzRequest{
+		Principal:   p,
+		Action:      auth.ActionChangeAbort,
+		ResourceID:  in.ChangeID,
+		Team:        in.Order.Team,
+		TenantID:    in.Order.TenantID,
+		Environment: in.Order.Environment,
+		DataRegion:  in.Order.DataRegion,
+		RepoPath:    in.RepoPath,
+	}); fail != nil {
+		return nil, connect.NewError(fail.connectCode, fail.err)
+	}
+	if p.ID != "" {
+		in.Actor = p.ID
+	}
+
 	scanOrder := in.Order
 	if scanOrder.IntentSummary == "" {
 		scanOrder.IntentSummary = in.Reason
@@ -285,12 +799,14 @@ func (s *Server) LegacyWorkOrderHandler() http.Handler {
 			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
 			return
 		}
-		if strings.TrimSpace(s.cfg.AuthToken) == "" || s.cfg.Controller == nil {
+		if !s.isAuthConfigured() || s.cfg.Controller == nil {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "workorder intake not configured"})
 			return
 		}
-		if !authorizedHeader(s.cfg.AuthToken, r.Header) {
-			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		ctx := r.Context()
+		p, fail := s.authenticateHTTPRequest(ctx, r)
+		if fail != nil {
+			writeJSON(w, fail.httpStatus, map[string]string{"error": fail.err.Error()})
 			return
 		}
 
@@ -318,6 +834,51 @@ func (s *Server) LegacyWorkOrderHandler() http.Handler {
 			return
 		}
 
+		var (
+			repoPath    string
+			targetRepos []string
+			tier        = order.Tier
+		)
+		action := auth.ActionTaskSubmit
+		switch req.Kind {
+		case "task":
+			repoPath = req.Task.RepoPath
+			if req.Task.EffectiveTier != converge.AutonomyTierUnspecified {
+				tier = req.Task.EffectiveTier
+			}
+		case "fleet":
+			action = auth.ActionFleetRollout
+			targetRepos = order.TargetRepos
+		case "factory":
+			if req.Factory.EffectiveTier != converge.AutonomyTierUnspecified {
+				tier = req.Factory.EffectiveTier
+			}
+			for _, st := range req.Factory.Steps {
+				targetRepos = append(targetRepos, st.RepoPath)
+			}
+			targetRepos = append(targetRepos, order.TargetRepos...)
+		}
+		if authzFail := s.authorize(ctx, auth.AuthzRequest{
+			Principal:      p,
+			Action:         action,
+			ResourceID:     order.RunID,
+			Team:           order.Team,
+			TenantID:       order.TenantID,
+			Environment:    order.Environment,
+			DataRegion:     order.DataRegion,
+			RepoPath:       repoPath,
+			TargetRepos:    targetRepos,
+			Tier:           tier,
+			Priority:       order.Priority,
+			BudgetCentsUSD: order.BudgetCentsUSD,
+		}); authzFail != nil {
+			writeJSON(w, authzFail.httpStatus, map[string]string{
+				"error":   authzFail.code,
+				"message": authzFail.err.Error(),
+			})
+			return
+		}
+
 		if hits := dlp.CheckWorkOrder(order); len(hits) > 0 {
 			writeJSON(w, http.StatusUnprocessableEntity, map[string]any{
 				"error":      "dlp_violation",
@@ -326,7 +887,6 @@ func (s *Server) LegacyWorkOrderHandler() http.Handler {
 			return
 		}
 
-		ctx := r.Context()
 		opts := copyOptions(req.Options)
 		if req.AllowStaleSDK {
 			opts["allow_stale_sdk"] = "true"
@@ -338,6 +898,9 @@ func (s *Server) LegacyWorkOrderHandler() http.Handler {
 		var run sdkclient.WorkflowRun
 		switch req.Kind {
 		case "task":
+			if p.ID != "" && (req.Task.FixActor != "" || req.Task.FixInstructions != "") {
+				req.Task.FixActor = p.ID
+			}
 			if pfErr := s.runTaskPreflights(ctx, *req.Task, opts); pfErr != nil {
 				status := pfErr.HTTPStatus
 				if status <= 0 {
@@ -450,19 +1013,6 @@ func extractWorkOrder(req SubmitRequest) (converge.WorkOrder, error) {
 	default:
 		return converge.WorkOrder{}, errors.New("kind must be task, fleet, or factory")
 	}
-}
-
-func authorizedHeader(expected string, h http.Header) bool {
-	var got string
-	if tok := strings.TrimSpace(h.Get("X-Converge-Token")); tok != "" {
-		got = tok
-	} else if tok := strings.TrimSpace(h.Get("X-Factory-Token")); tok != "" {
-		got = tok
-	}
-	if auth := strings.TrimSpace(h.Get("Authorization")); strings.HasPrefix(auth, "Bearer ") {
-		got = strings.TrimSpace(strings.TrimPrefix(auth, "Bearer "))
-	}
-	return len(got) == len(expected) && subtle.ConstantTimeCompare([]byte(got), []byte(expected)) == 1
 }
 
 func copyOptions(in map[string]string) map[string]string {

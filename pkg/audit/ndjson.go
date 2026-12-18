@@ -89,6 +89,7 @@ func (a *NDJSONArchiver) Archive(ctx context.Context, rec activities.AuditRecord
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	rec = SanitizeForWORM(rec)
 	if rec.Timestamp.IsZero() {
 		rec.Timestamp = time.Now().UTC()
 	} else {

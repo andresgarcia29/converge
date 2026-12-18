@@ -254,6 +254,10 @@ type WorkOrder struct {
 	BudgetCentsUsd    int32                  `protobuf:"varint,10,opt,name=budget_cents_usd,json=budgetCentsUsd,proto3" json:"budget_cents_usd,omitempty"`          // Enforced via per-run task budget + egress nonce
 	MaxRepairAttempts int32                  `protobuf:"varint,11,opt,name=max_repair_attempts,json=maxRepairAttempts,proto3" json:"max_repair_attempts,omitempty"` // Default: 3
 	AllowAutoMerge    bool                   `protobuf:"varint,12,opt,name=allow_auto_merge,json=allowAutoMerge,proto3" json:"allow_auto_merge,omitempty"`          // Checked against repo/team policy & high-assurance floor
+	DataRegion        string                 `protobuf:"bytes,13,opt,name=data_region,json=dataRegion,proto3" json:"data_region,omitempty"`                         // Sovereign cell region (e.g. "us", "eu")
+	Environment       string                 `protobuf:"bytes,14,opt,name=environment,proto3" json:"environment,omitempty"`                                         // Target environment (e.g. "dev", "stg", "prd")
+	TenantId          string                 `protobuf:"bytes,15,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`                               // Optional multi-tenant isolation identifier
+	MissionId         string                 `protobuf:"bytes,16,opt,name=mission_id,json=missionId,proto3" json:"mission_id,omitempty"`                            // Optional parent Mission identifier
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache
 }
@@ -370,6 +374,34 @@ func (x *WorkOrder) GetAllowAutoMerge() bool {
 		return x.AllowAutoMerge
 	}
 	return false
+}
+
+func (x *WorkOrder) GetDataRegion() string {
+	if x != nil {
+		return x.DataRegion
+	}
+	return ""
+}
+
+func (x *WorkOrder) GetEnvironment() string {
+	if x != nil {
+		return x.Environment
+	}
+	return ""
+}
+
+func (x *WorkOrder) GetTenantId() string {
+	if x != nil {
+		return x.TenantId
+	}
+	return ""
+}
+
+func (x *WorkOrder) GetMissionId() string {
+	if x != nil {
+		return x.MissionId
+	}
+	return ""
 }
 
 type RepoStep struct {
@@ -663,6 +695,7 @@ type ProofBundle struct {
 	TouchedProtectedPaths bool                   `protobuf:"varint,7,opt,name=touched_protected_paths,json=touchedProtectedPaths,proto3" json:"touched_protected_paths,omitempty"` // Forces human review + hard-blocks auto-merge
 	Results               []*CriterionProof      `protobuf:"bytes,8,rep,name=results,proto3" json:"results,omitempty"`
 	SpendCentsUsd         int32                  `protobuf:"varint,9,opt,name=spend_cents_usd,json=spendCentsUsd,proto3" json:"spend_cents_usd,omitempty"`
+	DataRegion            string                 `protobuf:"bytes,10,opt,name=data_region,json=dataRegion,proto3" json:"data_region,omitempty"`
 	unknownFields         protoimpl.UnknownFields
 	sizeCache             protoimpl.SizeCache
 }
@@ -758,6 +791,13 @@ func (x *ProofBundle) GetSpendCentsUsd() int32 {
 		return x.SpendCentsUsd
 	}
 	return 0
+}
+
+func (x *ProofBundle) GetDataRegion() string {
+	if x != nil {
+		return x.DataRegion
+	}
+	return ""
 }
 
 type ReviewDecision struct {
@@ -904,6 +944,13 @@ type TaskStateSnapshot struct {
 	Attempts      int32                  `protobuf:"varint,4,opt,name=attempts,proto3" json:"attempts,omitempty"`
 	ChangeId      string                 `protobuf:"bytes,5,opt,name=change_id,json=changeId,proto3" json:"change_id,omitempty"`
 	HeadSha       string                 `protobuf:"bytes,6,opt,name=head_sha,json=headSha,proto3" json:"head_sha,omitempty"`
+	ChangeUrl     string                 `protobuf:"bytes,7,opt,name=change_url,json=changeUrl,proto3" json:"change_url,omitempty"`
+	PreviewUrl    string                 `protobuf:"bytes,8,opt,name=preview_url,json=previewUrl,proto3" json:"preview_url,omitempty"`
+	WaitingOn     string                 `protobuf:"bytes,9,opt,name=waiting_on,json=waitingOn,proto3" json:"waiting_on,omitempty"`
+	DataRegion    string                 `protobuf:"bytes,10,opt,name=data_region,json=dataRegion,proto3" json:"data_region,omitempty"`
+	Environment   string                 `protobuf:"bytes,11,opt,name=environment,proto3" json:"environment,omitempty"`
+	TenantId      string                 `protobuf:"bytes,12,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
+	Visibility    string                 `protobuf:"bytes,13,opt,name=visibility,proto3" json:"visibility,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -976,6 +1023,55 @@ func (x *TaskStateSnapshot) GetChangeId() string {
 func (x *TaskStateSnapshot) GetHeadSha() string {
 	if x != nil {
 		return x.HeadSha
+	}
+	return ""
+}
+
+func (x *TaskStateSnapshot) GetChangeUrl() string {
+	if x != nil {
+		return x.ChangeUrl
+	}
+	return ""
+}
+
+func (x *TaskStateSnapshot) GetPreviewUrl() string {
+	if x != nil {
+		return x.PreviewUrl
+	}
+	return ""
+}
+
+func (x *TaskStateSnapshot) GetWaitingOn() string {
+	if x != nil {
+		return x.WaitingOn
+	}
+	return ""
+}
+
+func (x *TaskStateSnapshot) GetDataRegion() string {
+	if x != nil {
+		return x.DataRegion
+	}
+	return ""
+}
+
+func (x *TaskStateSnapshot) GetEnvironment() string {
+	if x != nil {
+		return x.Environment
+	}
+	return ""
+}
+
+func (x *TaskStateSnapshot) GetTenantId() string {
+	if x != nil {
+		return x.TenantId
+	}
+	return ""
+}
+
+func (x *TaskStateSnapshot) GetVisibility() string {
+	if x != nil {
+		return x.Visibility
 	}
 	return ""
 }
@@ -1753,18 +1849,23 @@ func (x *TerminationRecord) GetError() string {
 }
 
 type AuditRecord struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Order         *WorkOrder             `protobuf:"bytes,1,opt,name=order,proto3" json:"order,omitempty"`
-	Proof         *ProofBundle           `protobuf:"bytes,2,opt,name=proof,proto3" json:"proof,omitempty"`
-	Outcome       string                 `protobuf:"bytes,3,opt,name=outcome,proto3" json:"outcome,omitempty"`
-	Reason        string                 `protobuf:"bytes,4,opt,name=reason,proto3" json:"reason,omitempty"`
-	ChangeId      string                 `protobuf:"bytes,5,opt,name=change_id,json=changeId,proto3" json:"change_id,omitempty"`
-	MergedBy      string                 `protobuf:"bytes,6,opt,name=merged_by,json=mergedBy,proto3" json:"merged_by,omitempty"`
-	Timestamp     *timestamppb.Timestamp `protobuf:"bytes,7,opt,name=timestamp,proto3" json:"timestamp,omitempty"`
-	PrevHash      string                 `protobuf:"bytes,8,opt,name=prev_hash,json=prevHash,proto3" json:"prev_hash,omitempty"`
-	RecordHash    string                 `protobuf:"bytes,9,opt,name=record_hash,json=recordHash,proto3" json:"record_hash,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state               protoimpl.MessageState `protogen:"open.v1"`
+	Order               *WorkOrder             `protobuf:"bytes,1,opt,name=order,proto3" json:"order,omitempty"`
+	Proof               *ProofBundle           `protobuf:"bytes,2,opt,name=proof,proto3" json:"proof,omitempty"`
+	Outcome             string                 `protobuf:"bytes,3,opt,name=outcome,proto3" json:"outcome,omitempty"`
+	Reason              string                 `protobuf:"bytes,4,opt,name=reason,proto3" json:"reason,omitempty"`
+	ChangeId            string                 `protobuf:"bytes,5,opt,name=change_id,json=changeId,proto3" json:"change_id,omitempty"`
+	MergedBy            string                 `protobuf:"bytes,6,opt,name=merged_by,json=mergedBy,proto3" json:"merged_by,omitempty"`
+	Timestamp           *timestamppb.Timestamp `protobuf:"bytes,7,opt,name=timestamp,proto3" json:"timestamp,omitempty"`
+	PrevHash            string                 `protobuf:"bytes,8,opt,name=prev_hash,json=prevHash,proto3" json:"prev_hash,omitempty"`
+	RecordHash          string                 `protobuf:"bytes,9,opt,name=record_hash,json=recordHash,proto3" json:"record_hash,omitempty"`
+	DataRegion          string                 `protobuf:"bytes,10,opt,name=data_region,json=dataRegion,proto3" json:"data_region,omitempty"`
+	AuthMode            string                 `protobuf:"bytes,11,opt,name=auth_mode,json=authMode,proto3" json:"auth_mode,omitempty"`
+	IntentSummarySha256 string                 `protobuf:"bytes,12,opt,name=intent_summary_sha256,json=intentSummarySha256,proto3" json:"intent_summary_sha256,omitempty"`
+	ReasonCode          string                 `protobuf:"bytes,13,opt,name=reason_code,json=reasonCode,proto3" json:"reason_code,omitempty"`
+	Actor               string                 `protobuf:"bytes,14,opt,name=actor,proto3" json:"actor,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
 func (x *AuditRecord) Reset() {
@@ -1856,6 +1957,41 @@ func (x *AuditRecord) GetPrevHash() string {
 func (x *AuditRecord) GetRecordHash() string {
 	if x != nil {
 		return x.RecordHash
+	}
+	return ""
+}
+
+func (x *AuditRecord) GetDataRegion() string {
+	if x != nil {
+		return x.DataRegion
+	}
+	return ""
+}
+
+func (x *AuditRecord) GetAuthMode() string {
+	if x != nil {
+		return x.AuthMode
+	}
+	return ""
+}
+
+func (x *AuditRecord) GetIntentSummarySha256() string {
+	if x != nil {
+		return x.IntentSummarySha256
+	}
+	return ""
+}
+
+func (x *AuditRecord) GetReasonCode() string {
+	if x != nil {
+		return x.ReasonCode
+	}
+	return ""
+}
+
+func (x *AuditRecord) GetActor() string {
+	if x != nil {
+		return x.Actor
 	}
 	return ""
 }
@@ -2760,7 +2896,7 @@ var File_converge_v1_converge_proto protoreflect.FileDescriptor
 
 const file_converge_v1_converge_proto_rawDesc = "" +
 	"\n" +
-	"\x1aconverge/v1/converge.proto\x12\vconverge.v1\x1a\x1egoogle/protobuf/duration.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\xcd\x03\n" +
+	"\x1aconverge/v1/converge.proto\x12\vconverge.v1\x1a\x1egoogle/protobuf/duration.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\xcc\x04\n" +
 	"\tWorkOrder\x12\x15\n" +
 	"\x06run_id\x18\x01 \x01(\tR\x05runId\x12.\n" +
 	"\x04kind\x18\x02 \x01(\x0e2\x1a.converge.v1.WorkOrderKindR\x04kind\x12-\n" +
@@ -2775,7 +2911,13 @@ const file_converge_v1_converge_proto_rawDesc = "" +
 	"\x10budget_cents_usd\x18\n" +
 	" \x01(\x05R\x0ebudgetCentsUsd\x12.\n" +
 	"\x13max_repair_attempts\x18\v \x01(\x05R\x11maxRepairAttempts\x12(\n" +
-	"\x10allow_auto_merge\x18\f \x01(\bR\x0eallowAutoMerge\"x\n" +
+	"\x10allow_auto_merge\x18\f \x01(\bR\x0eallowAutoMerge\x12\x1f\n" +
+	"\vdata_region\x18\r \x01(\tR\n" +
+	"dataRegion\x12 \n" +
+	"\venvironment\x18\x0e \x01(\tR\venvironment\x12\x1b\n" +
+	"\ttenant_id\x18\x0f \x01(\tR\btenantId\x12\x1d\n" +
+	"\n" +
+	"mission_id\x18\x10 \x01(\tR\tmissionId\"x\n" +
 	"\bRepoStep\x12\x1b\n" +
 	"\trepo_path\x18\x01 \x01(\tR\brepoPath\x12\x1d\n" +
 	"\n" +
@@ -2798,7 +2940,7 @@ const file_converge_v1_converge_proto_rawDesc = "" +
 	"\asummary\x18\x04 \x01(\tR\asummary\x12\x18\n" +
 	"\acommand\x18\x05 \x01(\tR\acommand\x12!\n" +
 	"\fartifact_uri\x18\x06 \x01(\tR\vartifactUri\x12\x16\n" +
-	"\x06sha256\x18\a \x01(\tR\x06sha256\"\xe2\x02\n" +
+	"\x06sha256\x18\a \x01(\tR\x06sha256\"\x83\x03\n" +
 	"\vProofBundle\x12\x1b\n" +
 	"\trepo_path\x18\x01 \x01(\tR\brepoPath\x12\x19\n" +
 	"\bbase_sha\x18\x02 \x01(\tR\abaseSha\x12\"\n" +
@@ -2808,7 +2950,10 @@ const file_converge_v1_converge_proto_rawDesc = "" +
 	"\fcodemod_only\x18\x06 \x01(\bR\vcodemodOnly\x126\n" +
 	"\x17touched_protected_paths\x18\a \x01(\bR\x15touchedProtectedPaths\x125\n" +
 	"\aresults\x18\b \x03(\v2\x1b.converge.v1.CriterionProofR\aresults\x12&\n" +
-	"\x0fspend_cents_usd\x18\t \x01(\x05R\rspendCentsUsd\"\x85\x02\n" +
+	"\x0fspend_cents_usd\x18\t \x01(\x05R\rspendCentsUsd\x12\x1f\n" +
+	"\vdata_region\x18\n" +
+	" \x01(\tR\n" +
+	"dataRegion\"\x85\x02\n" +
 	"\x0eReviewDecision\x124\n" +
 	"\averdict\x18\x01 \x01(\x0e2\x1a.converge.v1.ReviewVerdictR\averdict\x12!\n" +
 	"\fapproved_sha\x18\x02 \x01(\tR\vapprovedSha\x12!\n" +
@@ -2818,14 +2963,28 @@ const file_converge_v1_converge_proto_rawDesc = "" +
 	"\x0etruncated_diff\x18\x06 \x01(\bR\rtruncatedDiff\"R\n" +
 	"\fControlFlags\x12\x16\n" +
 	"\x06paused\x18\x01 \x01(\bR\x06paused\x12*\n" +
-	"\x11auto_merge_paused\x18\x02 \x01(\bR\x0fautoMergePaused\"\xb1\x01\n" +
+	"\x11auto_merge_paused\x18\x02 \x01(\bR\x0fautoMergePaused\"\x90\x03\n" +
 	"\x11TaskStateSnapshot\x12\x15\n" +
 	"\x06run_id\x18\x01 \x01(\tR\x05runId\x12\x1b\n" +
 	"\trepo_path\x18\x02 \x01(\tR\brepoPath\x12\x14\n" +
 	"\x05state\x18\x03 \x01(\tR\x05state\x12\x1a\n" +
 	"\battempts\x18\x04 \x01(\x05R\battempts\x12\x1b\n" +
 	"\tchange_id\x18\x05 \x01(\tR\bchangeId\x12\x19\n" +
-	"\bhead_sha\x18\x06 \x01(\tR\aheadSha\"\xfd\x01\n" +
+	"\bhead_sha\x18\x06 \x01(\tR\aheadSha\x12\x1d\n" +
+	"\n" +
+	"change_url\x18\a \x01(\tR\tchangeUrl\x12\x1f\n" +
+	"\vpreview_url\x18\b \x01(\tR\n" +
+	"previewUrl\x12\x1d\n" +
+	"\n" +
+	"waiting_on\x18\t \x01(\tR\twaitingOn\x12\x1f\n" +
+	"\vdata_region\x18\n" +
+	" \x01(\tR\n" +
+	"dataRegion\x12 \n" +
+	"\venvironment\x18\v \x01(\tR\venvironment\x12\x1b\n" +
+	"\ttenant_id\x18\f \x01(\tR\btenantId\x12\x1e\n" +
+	"\n" +
+	"visibility\x18\r \x01(\tR\n" +
+	"visibility\"\xfd\x01\n" +
 	"\x14RolloutStateSnapshot\x12\x15\n" +
 	"\x06run_id\x18\x01 \x01(\tR\x05runId\x12\x1f\n" +
 	"\vtotal_repos\x18\x02 \x01(\x05R\n" +
@@ -2906,7 +3065,7 @@ const file_converge_v1_converge_proto_rawDesc = "" +
 	"\vpatch_bytes\x18\x03 \x01(\x03R\n" +
 	"patchBytes\x12\x1b\n" +
 	"\texit_code\x18\x04 \x01(\x05R\bexitCode\x12\x14\n" +
-	"\x05error\x18\x05 \x01(\tR\x05error\"\xcf\x02\n" +
+	"\x05error\x18\x05 \x01(\tR\x05error\"\xf8\x03\n" +
 	"\vAuditRecord\x12,\n" +
 	"\x05order\x18\x01 \x01(\v2\x16.converge.v1.WorkOrderR\x05order\x12.\n" +
 	"\x05proof\x18\x02 \x01(\v2\x18.converge.v1.ProofBundleR\x05proof\x12\x18\n" +
@@ -2917,7 +3076,15 @@ const file_converge_v1_converge_proto_rawDesc = "" +
 	"\ttimestamp\x18\a \x01(\v2\x1a.google.protobuf.TimestampR\ttimestamp\x12\x1b\n" +
 	"\tprev_hash\x18\b \x01(\tR\bprevHash\x12\x1f\n" +
 	"\vrecord_hash\x18\t \x01(\tR\n" +
-	"recordHash\"\xa4\x02\n" +
+	"recordHash\x12\x1f\n" +
+	"\vdata_region\x18\n" +
+	" \x01(\tR\n" +
+	"dataRegion\x12\x1b\n" +
+	"\tauth_mode\x18\v \x01(\tR\bauthMode\x122\n" +
+	"\x15intent_summary_sha256\x18\f \x01(\tR\x13intentSummarySha256\x12\x1f\n" +
+	"\vreason_code\x18\r \x01(\tR\n" +
+	"reasonCode\x12\x14\n" +
+	"\x05actor\x18\x0e \x01(\tR\x05actor\"\xa4\x02\n" +
 	"\x0eRepoTaskResult\x12\x15\n" +
 	"\x06run_id\x18\x01 \x01(\tR\x05runId\x12\x1b\n" +
 	"\trepo_path\x18\x02 \x01(\tR\brepoPath\x12\x18\n" +

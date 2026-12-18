@@ -1,0 +1,120 @@
+syntax = "proto3";
+package converge.v1;
+
+import "converge/v1/converge.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/divergedev/converge/gen/converge/v1;convergev1";
+
+enum PrincipalKind {
+  PRINCIPAL_KIND_UNSPECIFIED = 0;
+  PRINCIPAL_KIND_HUMAN = 1;
+  PRINCIPAL_KIND_SERVICE = 2;
+}
+
+enum CallerChannel {
+  CALLER_CHANNEL_UNSPECIFIED = 0;
+  CALLER_CHANNEL_WEB_INTERACTIVE = 1;
+  CALLER_CHANNEL_CLI_JWT = 2;
+  CALLER_CHANNEL_AGENT_OBO = 3;
+  CALLER_CHANNEL_SERVICE = 4;
+}
+
+message Capabilities {
+  bool can_create_mission = 1;
+  bool can_chat = 2;
+  bool can_submit_task = 3;
+  bool can_steer_task = 4;
+  bool can_abort_task = 5;
+  bool can_abort_change = 6;
+  bool can_approve_plan = 7;
+  bool can_merge_change = 8;
+  bool can_fleet_rollout = 9;
+  bool can_write_flags = 10;
+  bool can_reset_canary = 11;
+  bool can_verify_audit = 12;
+  bool can_explain_authz = 13;
+  bool can_redact_content = 14;
+  bool can_handoff_workspace = 15;
+  bool interactive_web_session = 16;
+  int32 max_tier = 17;
+  int32 max_budget_cents_usd = 18;
+  repeated string readable_teams = 19;
+  repeated string writable_teams = 20;
+  repeated string readable_tenants = 21;
+  repeated string writable_tenants = 22;
+  map<string, string> elevation_hints = 23;
+  bool can_propose_rule = 24;
+}
+
+message CallerIdentity {
+  string id = 1;
+  string email = 2;
+  string name = 3;
+  PrincipalKind kind = 4;
+  CallerChannel channel = 5;
+  string delegated_by_agent = 6;
+  string auth_mode = 7;
+  repeated string global_roles = 8;
+  map<string, string> scoped_roles = 9;
+  repeated string allowed_regions = 10;
+  string cell_region = 11;
+  string session_refresh_url = 12;
+  repeated string connected_oauth_connectors = 13;
+  Capabilities capabilities = 14;
+}
+
+message GetCallerIdentityRequest {}
+
+message GetCallerIdentityResponse {
+  CallerIdentity identity = 1;
+}
+
+message ExplainAuthzRequest {
+  string action = 1;
+  string resource_id = 2;
+  string team = 3;
+  string tenant_id = 4;
+  string environment = 5;
+  string data_region = 6;
+  string repo_path = 7;
+  AutonomyTier tier = 8;
+  Priority priority = 9;
+  int32 budget_cents_usd = 10;
+}
+
+message ExplainAuthzResponse {
+  bool allowed = 1;
+  string code = 2;
+  string reason = 3;
+  string rule_matched = 4;
+  string required_role = 5;
+  string elevation_hint = 6;
+  string confirmation_url = 7;
+  repeated string evaluation_trace = 8;
+}
+
+message ConnectedOAuthAccount {
+  string connector = 1;
+  string data_region = 2;
+  repeated string scopes = 3;
+  google.protobuf.Timestamp updated_at = 4;
+  google.protobuf.Timestamp expires_at = 5;
+}
+
+message ListConnectedOAuthRequest {}
+
+message ListConnectedOAuthResponse {
+  string data_region = 1;
+  repeated ConnectedOAuthAccount accounts = 2;
+}
+
+message RevokeConnectedOAuthRequest {
+  string connector = 1;
+}
+
+message RevokeConnectedOAuthResponse {
+  bool revoked = 1;
+  string connector = 2;
+  string data_region = 3;
+}

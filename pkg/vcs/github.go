@@ -87,7 +87,14 @@ func (g *GitHubProvider) headers() map[string]string {
 }
 
 func (g *GitHubProvider) repoAPI(repoPath, suffix string) string {
-	return fmt.Sprintf("%s/repos/%s%s", g.baseURL, strings.Trim(repoPath, "/"), suffix)
+	if validateVCSRepoPath(repoPath) != nil {
+		return ""
+	}
+	norm := stripHostPrefix(repoPath, g.baseURL, "github.com")
+	if validateVCSRepoPath(norm) != nil {
+		return ""
+	}
+	return fmt.Sprintf("%s/repos/%s%s", g.baseURL, escapeRepoPathSegments(norm), suffix)
 }
 
 // GetMainHeadSHA returns the current HEAD commit SHA of the repository's default branch.
@@ -122,6 +129,12 @@ type githubCheckSuitesResp struct {
 }
 
 func (g *GitHubProvider) fetchPRAndSuites(ctx context.Context, repoPath, changeID string) (githubPRResp, githubCheckSuitesResp, string, error) {
+	if err := validateVCSRepoPath(repoPath); err != nil {
+		return githubPRResp{}, githubCheckSuitesResp{}, "", err
+	}
+	if err := validateVCSChangeID(changeID); err != nil {
+		return githubPRResp{}, githubCheckSuitesResp{}, "", err
+	}
 	prEndpoint := g.repoAPI(repoPath, "/pulls/"+url.PathEscape(changeID))
 	var pr githubPRResp
 	if err := doJSONRequest(ctx, g.client, "github", http.MethodGet, prEndpoint, g.headers(), nil, &pr); err != nil {
@@ -185,6 +198,12 @@ func (g *GitHubProvider) OpenDraftChange(ctx context.Context, repoPath, branch, 
 
 // MarkChangeReady requests reviews on a pull request when reviewerIDs are provided.
 func (g *GitHubProvider) MarkChangeReady(ctx context.Context, repoPath, changeID string, reviewerIDs []string) error {
+	if err := validateVCSRepoPath(repoPath); err != nil {
+		return err
+	}
+	if err := validateVCSChangeID(changeID); err != nil {
+		return err
+	}
 	if len(reviewerIDs) == 0 {
 		return nil
 	}
@@ -196,6 +215,12 @@ func (g *GitHubProvider) MarkChangeReady(ctx context.Context, repoPath, changeID
 
 // AtomicMerge merges a PR iff remote head matches expectedHeadSHA.
 func (g *GitHubProvider) AtomicMerge(ctx context.Context, repoPath, changeID, expectedHeadSHA string) error {
+	if err := validateVCSRepoPath(repoPath); err != nil {
+		return err
+	}
+	if err := validateVCSChangeID(changeID); err != nil {
+		return err
+	}
 	endpoint := g.repoAPI(repoPath, "/pulls/"+url.PathEscape(changeID)+"/merge")
 	err := doJSONRequest(ctx, g.client, "github", http.MethodPut, endpoint, g.headers(), map[string]interface{}{
 		"sha":          expectedHeadSHA,
@@ -313,7 +338,13 @@ func (g *GitHubProvider) PollChangeStatus(ctx context.Context, repoPath, changeI
 
 // CloseChange closes an abandoned PR and attempts to clean up its temporary branch.
 func (g *GitHubProvider) CloseChange(ctx context.Context, repoPath, changeID, branch, _ string) error {
+	if err := validateVCSRepoPath(repoPath); err != nil {
+		return err
+	}
 	if strings.TrimSpace(changeID) != "" {
+		if err := validateVCSChangeID(changeID); err != nil {
+			return err
+		}
 		prEndpoint := g.repoAPI(repoPath, "/pulls/"+url.PathEscape(changeID))
 		if err := doJSONRequest(ctx, g.client, "github", http.MethodPatch, prEndpoint, g.headers(), map[string]interface{}{
 			"state": "closed",

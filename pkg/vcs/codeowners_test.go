@@ -67,3 +67,33 @@ func TestAuditingPolicyLoader_DowngradesCodeownersAndApprovalRules(t *testing.T)
 		t.Fatalf("expected unlocked repo to retain AllowAutoMerge=true, got %+v err=%v", unlockedPol, err)
 	}
 }
+
+func TestGitHubCodeownersAuditor_CodeownersPresentDisablesAutoMergeOn404Protection(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/org/rulesets/contents/.github/CODEOWNERS":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"name":"CODEOWNERS"}`))
+		case "/repos/org/rulesets":
+			_ = json.NewEncoder(w).Encode(map[string]any{"default_branch": "main"})
+		case "/repos/org/rulesets/branches/main/protection":
+			// Classic branch protection returns 404 when repo uses GitHub Rulesets.
+			w.WriteHeader(http.StatusNotFound)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	auditor, err := NewGitHubCodeownersAuditor(GitHubCodeownersConfig{BaseURL: srv.URL, Token: "tok"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := auditor.AuditRepo(t.Context(), "github.com/org/rulesets")
+	if err != nil {
+		t.Fatalf("AuditRepo: %v", err)
+	}
+	if !res.CodeownersPresent || res.EligibleForAutoMerge {
+		t.Fatalf("expected CodeownersPresent=true and EligibleForAutoMerge=false even on 404 branch protection, got %+v", res)
+	}
+}

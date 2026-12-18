@@ -90,6 +90,12 @@ func sanitizeInline(raw string) string {
 
 // RebaseChange triggers a server-side rebase of the MR onto its target branch and detects conflicts.
 func (g *GitLabProvider) RebaseChange(ctx context.Context, repoPath, changeID string) (RebaseResult, error) {
+	if err := validateVCSRepoPath(repoPath); err != nil {
+		return RebaseResult{}, err
+	}
+	if err := validateVCSChangeID(changeID); err != nil {
+		return RebaseResult{}, err
+	}
 	endpoint := g.projectAPI(repoPath, "/merge_requests/"+url.PathEscape(changeID)+"/rebase")
 	if err := doJSONRequest(ctx, g.client, "gitlab", http.MethodPut, endpoint, g.headers(), nil, nil); err != nil {
 		var apiErr *APIError
@@ -157,6 +163,12 @@ func (g *GitLabProvider) CreateRevertChange(ctx context.Context, repoPath, commi
 
 // UpsertStickyComment updates an existing MR note containing marker or creates a new note.
 func (g *GitLabProvider) UpsertStickyComment(ctx context.Context, repoPath, changeID, marker, body string) error {
+	if err := validateVCSRepoPath(repoPath); err != nil {
+		return err
+	}
+	if err := validateVCSChangeID(changeID); err != nil {
+		return err
+	}
 	cleanMarker := strings.TrimSpace(marker)
 	if cleanMarker == "" {
 		cleanMarker = DefaultReceiptMarker
@@ -236,6 +248,12 @@ func (g *GitLabProvider) SweepStaleChanges(ctx context.Context, botAuthor string
 
 // RebaseChange triggers GitHub's update-branch API for PR changeID and detects merge conflicts.
 func (g *GitHubProvider) RebaseChange(ctx context.Context, repoPath, changeID string) (RebaseResult, error) {
+	if err := validateVCSRepoPath(repoPath); err != nil {
+		return RebaseResult{}, err
+	}
+	if err := validateVCSChangeID(changeID); err != nil {
+		return RebaseResult{}, err
+	}
 	endpoint := g.repoAPI(repoPath, "/pulls/"+url.PathEscape(changeID)+"/update-branch")
 	if err := doJSONRequest(ctx, g.client, "github", http.MethodPut, endpoint, g.headers(), map[string]interface{}{}, nil); err != nil {
 		var apiErr *APIError
@@ -321,6 +339,12 @@ func (g *GitHubProvider) CreateRevertChange(ctx context.Context, repoPath, commi
 
 // UpsertStickyComment updates an existing PR issue comment containing marker or creates one.
 func (g *GitHubProvider) UpsertStickyComment(ctx context.Context, repoPath, changeID, marker, body string) error {
+	if err := validateVCSRepoPath(repoPath); err != nil {
+		return err
+	}
+	if err := validateVCSChangeID(changeID); err != nil {
+		return err
+	}
 	cleanMarker := strings.TrimSpace(marker)
 	if cleanMarker == "" {
 		cleanMarker = DefaultReceiptMarker
@@ -403,4 +427,93 @@ func (g *GitHubProvider) SweepStaleChanges(ctx context.Context, botAuthor string
 		}
 	}
 	return out, nil
+}
+
+// RebaseBranch triggers GitHub's update-branch API for PR changeID (alias of RebaseChange).
+func (g *GitHubProvider) RebaseBranch(ctx context.Context, repoPath, changeID string) (RebaseResult, error) {
+	return g.RebaseChange(ctx, repoPath, changeID)
+}
+
+// RetryTransientCI retries failed GitHub Actions workflow runs once via rerun-failed-jobs when
+// all failed jobs belong to first-attempt Actions runs on headSHA and no external status failed.
+func (g *GitHubProvider) RetryTransientCI(ctx context.Context, repoPath, changeID, headSHA string) (bool, error) {
+	trimmedRepo := strings.TrimSpace(repoPath)
+	trimmedChange := strings.TrimSpace(changeID)
+	if trimmedRepo == "" || trimmedChange == "" {
+		return false, nil
+	}
+	if err := validateVCSRepoPath(trimmedRepo); err != nil {
+		return false, err
+	}
+	if err := validateVCSChangeID(trimmedChange); err != nil {
+		return false, err
+	}
+
+	var pr githubPRResp
+	if err := doJSONRequest(ctx, g.client, "github", http.MethodGet, g.repoAPI(trimmedRepo, "/pulls/"+url.PathEscape(trimmedChange)), g.headers(), nil, &pr); err != nil {
+		return false, err
+	}
+	sha := strings.TrimSpace(pr.Head.SHA)
+	if trimmedHead := strings.TrimSpace(headSHA); trimmedHead != "" && sha != "" && sha != trimmedHead {
+		return false, nil
+	}
+	if sha == "" {
+		return false, nil
+	}
+
+	var statusResp struct {
+		State    string `json:"state"`
+		Statuses []struct {
+			State string `json:"state"`
+		} `json:"statuses"`
+	}
+	statusEndpoint := g.repoAPI(trimmedRepo, "/commits/"+url.PathEscape(sha)+"/status")
+	if statusErr := doJSONRequest(ctx, g.client, "github", http.MethodGet, statusEndpoint, g.headers(), nil, &statusResp); statusErr != nil {
+		var apiErr *APIError
+		if !errors.As(statusErr, &apiErr) || apiErr.StatusCode != http.StatusNotFound {
+			return false, statusErr
+		}
+	} else {
+		for _, st := range statusResp.Statuses {
+			s := strings.ToLower(strings.TrimSpace(st.State))
+			if s == "failure" || s == "error" {
+				return false, nil
+			}
+		}
+	}
+
+	var runsResp struct {
+		WorkflowRuns []struct {
+			ID         int64  `json:"id"`
+			Status     string `json:"status"`
+			Conclusion string `json:"conclusion"`
+			RunAttempt int    `json:"run_attempt"`
+		} `json:"workflow_runs"`
+	}
+	runsEndpoint := g.repoAPI(trimmedRepo, "/actions/runs?head_sha="+url.QueryEscape(sha)+"&per_page=20")
+	if err := doJSONRequest(ctx, g.client, "github", http.MethodGet, runsEndpoint, g.headers(), nil, &runsResp); err != nil {
+		return false, err
+	}
+
+	var retryRunIDs []int64
+	for _, wr := range runsResp.WorkflowRuns {
+		if strings.EqualFold(strings.TrimSpace(wr.Status), "completed") &&
+			strings.EqualFold(strings.TrimSpace(wr.Conclusion), "failure") {
+			if wr.RunAttempt > 1 {
+				return false, nil
+			}
+			retryRunIDs = append(retryRunIDs, wr.ID)
+		}
+	}
+	if len(retryRunIDs) == 0 {
+		return false, nil
+	}
+
+	for _, runID := range retryRunIDs {
+		rerunEndpoint := g.repoAPI(trimmedRepo, fmt.Sprintf("/actions/runs/%d/rerun-failed-jobs", runID))
+		if err := doJSONRequest(ctx, g.client, "github", http.MethodPost, rerunEndpoint, g.headers(), map[string]interface{}{}, nil); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
 }

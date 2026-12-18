@@ -51,6 +51,114 @@ const (
 	// ConvergeServiceAbortChangeProcedure is the fully-qualified name of the ConvergeService's
 	// AbortChange RPC.
 	ConvergeServiceAbortChangeProcedure = "/converge.v1.ConvergeService/AbortChange"
+	// ConvergeServiceGetCallerIdentityProcedure is the fully-qualified name of the ConvergeService's
+	// GetCallerIdentity RPC.
+	ConvergeServiceGetCallerIdentityProcedure = "/converge.v1.ConvergeService/GetCallerIdentity"
+	// ConvergeServiceExplainAuthzProcedure is the fully-qualified name of the ConvergeService's
+	// ExplainAuthz RPC.
+	ConvergeServiceExplainAuthzProcedure = "/converge.v1.ConvergeService/ExplainAuthz"
+	// ConvergeServiceListRunsProcedure is the fully-qualified name of the ConvergeService's ListRuns
+	// RPC.
+	ConvergeServiceListRunsProcedure = "/converge.v1.ConvergeService/ListRuns"
+	// ConvergeServiceGetRunDetailProcedure is the fully-qualified name of the ConvergeService's
+	// GetRunDetail RPC.
+	ConvergeServiceGetRunDetailProcedure = "/converge.v1.ConvergeService/GetRunDetail"
+	// ConvergeServiceListActionInboxProcedure is the fully-qualified name of the ConvergeService's
+	// ListActionInbox RPC.
+	ConvergeServiceListActionInboxProcedure = "/converge.v1.ConvergeService/ListActionInbox"
+	// ConvergeServiceListLeasesProcedure is the fully-qualified name of the ConvergeService's
+	// ListLeases RPC.
+	ConvergeServiceListLeasesProcedure = "/converge.v1.ConvergeService/ListLeases"
+	// ConvergeServiceListCatalogReposProcedure is the fully-qualified name of the ConvergeService's
+	// ListCatalogRepos RPC.
+	ConvergeServiceListCatalogReposProcedure = "/converge.v1.ConvergeService/ListCatalogRepos"
+	// ConvergeServiceGetFactorySummaryProcedure is the fully-qualified name of the ConvergeService's
+	// GetFactorySummary RPC.
+	ConvergeServiceGetFactorySummaryProcedure = "/converge.v1.ConvergeService/GetFactorySummary"
+	// ConvergeServiceGetRunDiffProcedure is the fully-qualified name of the ConvergeService's
+	// GetRunDiff RPC.
+	ConvergeServiceGetRunDiffProcedure = "/converge.v1.ConvergeService/GetRunDiff"
+	// ConvergeServiceGetRunArtifactProcedure is the fully-qualified name of the ConvergeService's
+	// GetRunArtifact RPC.
+	ConvergeServiceGetRunArtifactProcedure = "/converge.v1.ConvergeService/GetRunArtifact"
+	// ConvergeServiceWatchRunEventsProcedure is the fully-qualified name of the ConvergeService's
+	// WatchRunEvents RPC.
+	ConvergeServiceWatchRunEventsProcedure = "/converge.v1.ConvergeService/WatchRunEvents"
+	// ConvergeServiceSetControlFlagsProcedure is the fully-qualified name of the ConvergeService's
+	// SetControlFlags RPC.
+	ConvergeServiceSetControlFlagsProcedure = "/converge.v1.ConvergeService/SetControlFlags"
+	// ConvergeServiceResetCanaryCircuitProcedure is the fully-qualified name of the ConvergeService's
+	// ResetCanaryCircuit RPC.
+	ConvergeServiceResetCanaryCircuitProcedure = "/converge.v1.ConvergeService/ResetCanaryCircuit"
+	// ConvergeServiceVerifyAuditChainProcedure is the fully-qualified name of the ConvergeService's
+	// VerifyAuditChain RPC.
+	ConvergeServiceVerifyAuditChainProcedure = "/converge.v1.ConvergeService/VerifyAuditChain"
+	// ConvergeServiceRedactMissionContentProcedure is the fully-qualified name of the ConvergeService's
+	// RedactMissionContent RPC.
+	ConvergeServiceRedactMissionContentProcedure = "/converge.v1.ConvergeService/RedactMissionContent"
+	// ConvergeServiceCreateMissionProcedure is the fully-qualified name of the ConvergeService's
+	// CreateMission RPC.
+	ConvergeServiceCreateMissionProcedure = "/converge.v1.ConvergeService/CreateMission"
+	// ConvergeServiceListMissionsProcedure is the fully-qualified name of the ConvergeService's
+	// ListMissions RPC.
+	ConvergeServiceListMissionsProcedure = "/converge.v1.ConvergeService/ListMissions"
+	// ConvergeServiceGetMissionDetailProcedure is the fully-qualified name of the ConvergeService's
+	// GetMissionDetail RPC.
+	ConvergeServiceGetMissionDetailProcedure = "/converge.v1.ConvergeService/GetMissionDetail"
+	// ConvergeServiceAttachMissionSourceProcedure is the fully-qualified name of the ConvergeService's
+	// AttachMissionSource RPC.
+	ConvergeServiceAttachMissionSourceProcedure = "/converge.v1.ConvergeService/AttachMissionSource"
+	// ConvergeServiceSendMissionChatProcedure is the fully-qualified name of the ConvergeService's
+	// SendMissionChat RPC.
+	ConvergeServiceSendMissionChatProcedure = "/converge.v1.ConvergeService/SendMissionChat"
+	// ConvergeServiceWatchMissionProcedure is the fully-qualified name of the ConvergeService's
+	// WatchMission RPC.
+	ConvergeServiceWatchMissionProcedure = "/converge.v1.ConvergeService/WatchMission"
+	// ConvergeServiceAnswerClarificationProcedure is the fully-qualified name of the ConvergeService's
+	// AnswerClarification RPC.
+	ConvergeServiceAnswerClarificationProcedure = "/converge.v1.ConvergeService/AnswerClarification"
+	// ConvergeServiceMarkMissionReadyProcedure is the fully-qualified name of the ConvergeService's
+	// MarkMissionReady RPC.
+	ConvergeServiceMarkMissionReadyProcedure = "/converge.v1.ConvergeService/MarkMissionReady"
+	// ConvergeServiceApprovePlanProcedure is the fully-qualified name of the ConvergeService's
+	// ApprovePlan RPC.
+	ConvergeServiceApprovePlanProcedure = "/converge.v1.ConvergeService/ApprovePlan"
+	// ConvergeServiceRevisePlanProcedure is the fully-qualified name of the ConvergeService's
+	// RevisePlan RPC.
+	ConvergeServiceRevisePlanProcedure = "/converge.v1.ConvergeService/RevisePlan"
+	// ConvergeServicePreviewWorkOrderProcedure is the fully-qualified name of the ConvergeService's
+	// PreviewWorkOrder RPC.
+	ConvergeServicePreviewWorkOrderProcedure = "/converge.v1.ConvergeService/PreviewWorkOrder"
+	// ConvergeServiceCreateReviewThreadProcedure is the fully-qualified name of the ConvergeService's
+	// CreateReviewThread RPC.
+	ConvergeServiceCreateReviewThreadProcedure = "/converge.v1.ConvergeService/CreateReviewThread"
+	// ConvergeServiceSteerTaskProcedure is the fully-qualified name of the ConvergeService's SteerTask
+	// RPC.
+	ConvergeServiceSteerTaskProcedure = "/converge.v1.ConvergeService/SteerTask"
+	// ConvergeServiceControlRolloutProcedure is the fully-qualified name of the ConvergeService's
+	// ControlRollout RPC.
+	ConvergeServiceControlRolloutProcedure = "/converge.v1.ConvergeService/ControlRollout"
+	// ConvergeServiceApproveAndMergeProcedure is the fully-qualified name of the ConvergeService's
+	// ApproveAndMerge RPC.
+	ConvergeServiceApproveAndMergeProcedure = "/converge.v1.ConvergeService/ApproveAndMerge"
+	// ConvergeServiceListTemplatesProcedure is the fully-qualified name of the ConvergeService's
+	// ListTemplates RPC.
+	ConvergeServiceListTemplatesProcedure = "/converge.v1.ConvergeService/ListTemplates"
+	// ConvergeServiceSaveTemplateProcedure is the fully-qualified name of the ConvergeService's
+	// SaveTemplate RPC.
+	ConvergeServiceSaveTemplateProcedure = "/converge.v1.ConvergeService/SaveTemplate"
+	// ConvergeServiceProposeFactoryRuleProcedure is the fully-qualified name of the ConvergeService's
+	// ProposeFactoryRule RPC.
+	ConvergeServiceProposeFactoryRuleProcedure = "/converge.v1.ConvergeService/ProposeFactoryRule"
+	// ConvergeServiceEscalateRunProcedure is the fully-qualified name of the ConvergeService's
+	// EscalateRun RPC.
+	ConvergeServiceEscalateRunProcedure = "/converge.v1.ConvergeService/EscalateRun"
+	// ConvergeServiceListConnectedOAuthProcedure is the fully-qualified name of the ConvergeService's
+	// ListConnectedOAuth RPC.
+	ConvergeServiceListConnectedOAuthProcedure = "/converge.v1.ConvergeService/ListConnectedOAuth"
+	// ConvergeServiceRevokeConnectedOAuthProcedure is the fully-qualified name of the ConvergeService's
+	// RevokeConnectedOAuth RPC.
+	ConvergeServiceRevokeConnectedOAuthProcedure = "/converge.v1.ConvergeService/RevokeConnectedOAuth"
 )
 
 // ConvergeServiceClient is a client for the converge.v1.ConvergeService service.
@@ -61,6 +169,42 @@ type ConvergeServiceClient interface {
 	AbortTask(context.Context, *connect.Request[v1.AbortTaskRequest]) (*connect.Response[v1.AbortTaskResponse], error)
 	GetControlFlags(context.Context, *connect.Request[v1.GetControlFlagsRequest]) (*connect.Response[v1.GetControlFlagsResponse], error)
 	AbortChange(context.Context, *connect.Request[v1.AbortChangeRequest]) (*connect.Response[v1.AbortChangeResponse], error)
+	GetCallerIdentity(context.Context, *connect.Request[v1.GetCallerIdentityRequest]) (*connect.Response[v1.GetCallerIdentityResponse], error)
+	ExplainAuthz(context.Context, *connect.Request[v1.ExplainAuthzRequest]) (*connect.Response[v1.ExplainAuthzResponse], error)
+	ListRuns(context.Context, *connect.Request[v1.ListRunsRequest]) (*connect.Response[v1.ListRunsResponse], error)
+	GetRunDetail(context.Context, *connect.Request[v1.GetRunDetailRequest]) (*connect.Response[v1.GetRunDetailResponse], error)
+	ListActionInbox(context.Context, *connect.Request[v1.ListActionInboxRequest]) (*connect.Response[v1.ListActionInboxResponse], error)
+	ListLeases(context.Context, *connect.Request[v1.ListLeasesRequest]) (*connect.Response[v1.ListLeasesResponse], error)
+	ListCatalogRepos(context.Context, *connect.Request[v1.ListCatalogReposRequest]) (*connect.Response[v1.ListCatalogReposResponse], error)
+	GetFactorySummary(context.Context, *connect.Request[v1.GetFactorySummaryRequest]) (*connect.Response[v1.GetFactorySummaryResponse], error)
+	GetRunDiff(context.Context, *connect.Request[v1.GetRunDiffRequest]) (*connect.Response[v1.GetRunDiffResponse], error)
+	GetRunArtifact(context.Context, *connect.Request[v1.GetRunArtifactRequest]) (*connect.Response[v1.GetRunArtifactResponse], error)
+	WatchRunEvents(context.Context, *connect.Request[v1.WatchRunEventsRequest]) (*connect.ServerStreamForClient[v1.WatchRunEventsResponse], error)
+	SetControlFlags(context.Context, *connect.Request[v1.SetControlFlagsRequest]) (*connect.Response[v1.SetControlFlagsResponse], error)
+	ResetCanaryCircuit(context.Context, *connect.Request[v1.ResetCanaryCircuitRequest]) (*connect.Response[v1.ResetCanaryCircuitResponse], error)
+	VerifyAuditChain(context.Context, *connect.Request[v1.VerifyAuditChainRequest]) (*connect.Response[v1.VerifyAuditChainResponse], error)
+	RedactMissionContent(context.Context, *connect.Request[v1.RedactMissionContentRequest]) (*connect.Response[v1.RedactMissionContentResponse], error)
+	CreateMission(context.Context, *connect.Request[v1.CreateMissionRequest]) (*connect.Response[v1.CreateMissionResponse], error)
+	ListMissions(context.Context, *connect.Request[v1.ListMissionsRequest]) (*connect.Response[v1.ListMissionsResponse], error)
+	GetMissionDetail(context.Context, *connect.Request[v1.GetMissionDetailRequest]) (*connect.Response[v1.GetMissionDetailResponse], error)
+	AttachMissionSource(context.Context, *connect.Request[v1.AttachMissionSourceRequest]) (*connect.Response[v1.AttachMissionSourceResponse], error)
+	SendMissionChat(context.Context, *connect.Request[v1.SendMissionChatRequest]) (*connect.Response[v1.SendMissionChatResponse], error)
+	WatchMission(context.Context, *connect.Request[v1.WatchMissionRequest]) (*connect.ServerStreamForClient[v1.WatchMissionResponse], error)
+	AnswerClarification(context.Context, *connect.Request[v1.AnswerClarificationRequest]) (*connect.Response[v1.AnswerClarificationResponse], error)
+	MarkMissionReady(context.Context, *connect.Request[v1.MarkMissionReadyRequest]) (*connect.Response[v1.MarkMissionReadyResponse], error)
+	ApprovePlan(context.Context, *connect.Request[v1.ApprovePlanRequest]) (*connect.Response[v1.ApprovePlanResponse], error)
+	RevisePlan(context.Context, *connect.Request[v1.RevisePlanRequest]) (*connect.Response[v1.RevisePlanResponse], error)
+	PreviewWorkOrder(context.Context, *connect.Request[v1.PreviewWorkOrderRequest]) (*connect.Response[v1.PreviewWorkOrderResponse], error)
+	CreateReviewThread(context.Context, *connect.Request[v1.CreateReviewThreadRequest]) (*connect.Response[v1.CreateReviewThreadResponse], error)
+	SteerTask(context.Context, *connect.Request[v1.SteerTaskRequest]) (*connect.Response[v1.SteerTaskResponse], error)
+	ControlRollout(context.Context, *connect.Request[v1.ControlRolloutRequest]) (*connect.Response[v1.ControlRolloutResponse], error)
+	ApproveAndMerge(context.Context, *connect.Request[v1.ApproveAndMergeRequest]) (*connect.Response[v1.ApproveAndMergeResponse], error)
+	ListTemplates(context.Context, *connect.Request[v1.ListTemplatesRequest]) (*connect.Response[v1.ListTemplatesResponse], error)
+	SaveTemplate(context.Context, *connect.Request[v1.SaveTemplateRequest]) (*connect.Response[v1.SaveTemplateResponse], error)
+	ProposeFactoryRule(context.Context, *connect.Request[v1.ProposeFactoryRuleRequest]) (*connect.Response[v1.ProposeFactoryRuleResponse], error)
+	EscalateRun(context.Context, *connect.Request[v1.EscalateRunRequest]) (*connect.Response[v1.EscalateRunResponse], error)
+	ListConnectedOAuth(context.Context, *connect.Request[v1.ListConnectedOAuthRequest]) (*connect.Response[v1.ListConnectedOAuthResponse], error)
+	RevokeConnectedOAuth(context.Context, *connect.Request[v1.RevokeConnectedOAuthRequest]) (*connect.Response[v1.RevokeConnectedOAuthResponse], error)
 }
 
 // NewConvergeServiceClient constructs a client for the converge.v1.ConvergeService service. By
@@ -110,17 +254,269 @@ func NewConvergeServiceClient(httpClient connect.HTTPClient, baseURL string, opt
 			connect.WithSchema(convergeServiceMethods.ByName("AbortChange")),
 			connect.WithClientOptions(opts...),
 		),
+		getCallerIdentity: connect.NewClient[v1.GetCallerIdentityRequest, v1.GetCallerIdentityResponse](
+			httpClient,
+			baseURL+ConvergeServiceGetCallerIdentityProcedure,
+			connect.WithSchema(convergeServiceMethods.ByName("GetCallerIdentity")),
+			connect.WithClientOptions(opts...),
+		),
+		explainAuthz: connect.NewClient[v1.ExplainAuthzRequest, v1.ExplainAuthzResponse](
+			httpClient,
+			baseURL+ConvergeServiceExplainAuthzProcedure,
+			connect.WithSchema(convergeServiceMethods.ByName("ExplainAuthz")),
+			connect.WithClientOptions(opts...),
+		),
+		listRuns: connect.NewClient[v1.ListRunsRequest, v1.ListRunsResponse](
+			httpClient,
+			baseURL+ConvergeServiceListRunsProcedure,
+			connect.WithSchema(convergeServiceMethods.ByName("ListRuns")),
+			connect.WithClientOptions(opts...),
+		),
+		getRunDetail: connect.NewClient[v1.GetRunDetailRequest, v1.GetRunDetailResponse](
+			httpClient,
+			baseURL+ConvergeServiceGetRunDetailProcedure,
+			connect.WithSchema(convergeServiceMethods.ByName("GetRunDetail")),
+			connect.WithClientOptions(opts...),
+		),
+		listActionInbox: connect.NewClient[v1.ListActionInboxRequest, v1.ListActionInboxResponse](
+			httpClient,
+			baseURL+ConvergeServiceListActionInboxProcedure,
+			connect.WithSchema(convergeServiceMethods.ByName("ListActionInbox")),
+			connect.WithClientOptions(opts...),
+		),
+		listLeases: connect.NewClient[v1.ListLeasesRequest, v1.ListLeasesResponse](
+			httpClient,
+			baseURL+ConvergeServiceListLeasesProcedure,
+			connect.WithSchema(convergeServiceMethods.ByName("ListLeases")),
+			connect.WithClientOptions(opts...),
+		),
+		listCatalogRepos: connect.NewClient[v1.ListCatalogReposRequest, v1.ListCatalogReposResponse](
+			httpClient,
+			baseURL+ConvergeServiceListCatalogReposProcedure,
+			connect.WithSchema(convergeServiceMethods.ByName("ListCatalogRepos")),
+			connect.WithClientOptions(opts...),
+		),
+		getFactorySummary: connect.NewClient[v1.GetFactorySummaryRequest, v1.GetFactorySummaryResponse](
+			httpClient,
+			baseURL+ConvergeServiceGetFactorySummaryProcedure,
+			connect.WithSchema(convergeServiceMethods.ByName("GetFactorySummary")),
+			connect.WithClientOptions(opts...),
+		),
+		getRunDiff: connect.NewClient[v1.GetRunDiffRequest, v1.GetRunDiffResponse](
+			httpClient,
+			baseURL+ConvergeServiceGetRunDiffProcedure,
+			connect.WithSchema(convergeServiceMethods.ByName("GetRunDiff")),
+			connect.WithClientOptions(opts...),
+		),
+		getRunArtifact: connect.NewClient[v1.GetRunArtifactRequest, v1.GetRunArtifactResponse](
+			httpClient,
+			baseURL+ConvergeServiceGetRunArtifactProcedure,
+			connect.WithSchema(convergeServiceMethods.ByName("GetRunArtifact")),
+			connect.WithClientOptions(opts...),
+		),
+		watchRunEvents: connect.NewClient[v1.WatchRunEventsRequest, v1.WatchRunEventsResponse](
+			httpClient,
+			baseURL+ConvergeServiceWatchRunEventsProcedure,
+			connect.WithSchema(convergeServiceMethods.ByName("WatchRunEvents")),
+			connect.WithClientOptions(opts...),
+		),
+		setControlFlags: connect.NewClient[v1.SetControlFlagsRequest, v1.SetControlFlagsResponse](
+			httpClient,
+			baseURL+ConvergeServiceSetControlFlagsProcedure,
+			connect.WithSchema(convergeServiceMethods.ByName("SetControlFlags")),
+			connect.WithClientOptions(opts...),
+		),
+		resetCanaryCircuit: connect.NewClient[v1.ResetCanaryCircuitRequest, v1.ResetCanaryCircuitResponse](
+			httpClient,
+			baseURL+ConvergeServiceResetCanaryCircuitProcedure,
+			connect.WithSchema(convergeServiceMethods.ByName("ResetCanaryCircuit")),
+			connect.WithClientOptions(opts...),
+		),
+		verifyAuditChain: connect.NewClient[v1.VerifyAuditChainRequest, v1.VerifyAuditChainResponse](
+			httpClient,
+			baseURL+ConvergeServiceVerifyAuditChainProcedure,
+			connect.WithSchema(convergeServiceMethods.ByName("VerifyAuditChain")),
+			connect.WithClientOptions(opts...),
+		),
+		redactMissionContent: connect.NewClient[v1.RedactMissionContentRequest, v1.RedactMissionContentResponse](
+			httpClient,
+			baseURL+ConvergeServiceRedactMissionContentProcedure,
+			connect.WithSchema(convergeServiceMethods.ByName("RedactMissionContent")),
+			connect.WithClientOptions(opts...),
+		),
+		createMission: connect.NewClient[v1.CreateMissionRequest, v1.CreateMissionResponse](
+			httpClient,
+			baseURL+ConvergeServiceCreateMissionProcedure,
+			connect.WithSchema(convergeServiceMethods.ByName("CreateMission")),
+			connect.WithClientOptions(opts...),
+		),
+		listMissions: connect.NewClient[v1.ListMissionsRequest, v1.ListMissionsResponse](
+			httpClient,
+			baseURL+ConvergeServiceListMissionsProcedure,
+			connect.WithSchema(convergeServiceMethods.ByName("ListMissions")),
+			connect.WithClientOptions(opts...),
+		),
+		getMissionDetail: connect.NewClient[v1.GetMissionDetailRequest, v1.GetMissionDetailResponse](
+			httpClient,
+			baseURL+ConvergeServiceGetMissionDetailProcedure,
+			connect.WithSchema(convergeServiceMethods.ByName("GetMissionDetail")),
+			connect.WithClientOptions(opts...),
+		),
+		attachMissionSource: connect.NewClient[v1.AttachMissionSourceRequest, v1.AttachMissionSourceResponse](
+			httpClient,
+			baseURL+ConvergeServiceAttachMissionSourceProcedure,
+			connect.WithSchema(convergeServiceMethods.ByName("AttachMissionSource")),
+			connect.WithClientOptions(opts...),
+		),
+		sendMissionChat: connect.NewClient[v1.SendMissionChatRequest, v1.SendMissionChatResponse](
+			httpClient,
+			baseURL+ConvergeServiceSendMissionChatProcedure,
+			connect.WithSchema(convergeServiceMethods.ByName("SendMissionChat")),
+			connect.WithClientOptions(opts...),
+		),
+		watchMission: connect.NewClient[v1.WatchMissionRequest, v1.WatchMissionResponse](
+			httpClient,
+			baseURL+ConvergeServiceWatchMissionProcedure,
+			connect.WithSchema(convergeServiceMethods.ByName("WatchMission")),
+			connect.WithClientOptions(opts...),
+		),
+		answerClarification: connect.NewClient[v1.AnswerClarificationRequest, v1.AnswerClarificationResponse](
+			httpClient,
+			baseURL+ConvergeServiceAnswerClarificationProcedure,
+			connect.WithSchema(convergeServiceMethods.ByName("AnswerClarification")),
+			connect.WithClientOptions(opts...),
+		),
+		markMissionReady: connect.NewClient[v1.MarkMissionReadyRequest, v1.MarkMissionReadyResponse](
+			httpClient,
+			baseURL+ConvergeServiceMarkMissionReadyProcedure,
+			connect.WithSchema(convergeServiceMethods.ByName("MarkMissionReady")),
+			connect.WithClientOptions(opts...),
+		),
+		approvePlan: connect.NewClient[v1.ApprovePlanRequest, v1.ApprovePlanResponse](
+			httpClient,
+			baseURL+ConvergeServiceApprovePlanProcedure,
+			connect.WithSchema(convergeServiceMethods.ByName("ApprovePlan")),
+			connect.WithClientOptions(opts...),
+		),
+		revisePlan: connect.NewClient[v1.RevisePlanRequest, v1.RevisePlanResponse](
+			httpClient,
+			baseURL+ConvergeServiceRevisePlanProcedure,
+			connect.WithSchema(convergeServiceMethods.ByName("RevisePlan")),
+			connect.WithClientOptions(opts...),
+		),
+		previewWorkOrder: connect.NewClient[v1.PreviewWorkOrderRequest, v1.PreviewWorkOrderResponse](
+			httpClient,
+			baseURL+ConvergeServicePreviewWorkOrderProcedure,
+			connect.WithSchema(convergeServiceMethods.ByName("PreviewWorkOrder")),
+			connect.WithClientOptions(opts...),
+		),
+		createReviewThread: connect.NewClient[v1.CreateReviewThreadRequest, v1.CreateReviewThreadResponse](
+			httpClient,
+			baseURL+ConvergeServiceCreateReviewThreadProcedure,
+			connect.WithSchema(convergeServiceMethods.ByName("CreateReviewThread")),
+			connect.WithClientOptions(opts...),
+		),
+		steerTask: connect.NewClient[v1.SteerTaskRequest, v1.SteerTaskResponse](
+			httpClient,
+			baseURL+ConvergeServiceSteerTaskProcedure,
+			connect.WithSchema(convergeServiceMethods.ByName("SteerTask")),
+			connect.WithClientOptions(opts...),
+		),
+		controlRollout: connect.NewClient[v1.ControlRolloutRequest, v1.ControlRolloutResponse](
+			httpClient,
+			baseURL+ConvergeServiceControlRolloutProcedure,
+			connect.WithSchema(convergeServiceMethods.ByName("ControlRollout")),
+			connect.WithClientOptions(opts...),
+		),
+		approveAndMerge: connect.NewClient[v1.ApproveAndMergeRequest, v1.ApproveAndMergeResponse](
+			httpClient,
+			baseURL+ConvergeServiceApproveAndMergeProcedure,
+			connect.WithSchema(convergeServiceMethods.ByName("ApproveAndMerge")),
+			connect.WithClientOptions(opts...),
+		),
+		listTemplates: connect.NewClient[v1.ListTemplatesRequest, v1.ListTemplatesResponse](
+			httpClient,
+			baseURL+ConvergeServiceListTemplatesProcedure,
+			connect.WithSchema(convergeServiceMethods.ByName("ListTemplates")),
+			connect.WithClientOptions(opts...),
+		),
+		saveTemplate: connect.NewClient[v1.SaveTemplateRequest, v1.SaveTemplateResponse](
+			httpClient,
+			baseURL+ConvergeServiceSaveTemplateProcedure,
+			connect.WithSchema(convergeServiceMethods.ByName("SaveTemplate")),
+			connect.WithClientOptions(opts...),
+		),
+		proposeFactoryRule: connect.NewClient[v1.ProposeFactoryRuleRequest, v1.ProposeFactoryRuleResponse](
+			httpClient,
+			baseURL+ConvergeServiceProposeFactoryRuleProcedure,
+			connect.WithSchema(convergeServiceMethods.ByName("ProposeFactoryRule")),
+			connect.WithClientOptions(opts...),
+		),
+		escalateRun: connect.NewClient[v1.EscalateRunRequest, v1.EscalateRunResponse](
+			httpClient,
+			baseURL+ConvergeServiceEscalateRunProcedure,
+			connect.WithSchema(convergeServiceMethods.ByName("EscalateRun")),
+			connect.WithClientOptions(opts...),
+		),
+		listConnectedOAuth: connect.NewClient[v1.ListConnectedOAuthRequest, v1.ListConnectedOAuthResponse](
+			httpClient,
+			baseURL+ConvergeServiceListConnectedOAuthProcedure,
+			connect.WithSchema(convergeServiceMethods.ByName("ListConnectedOAuth")),
+			connect.WithClientOptions(opts...),
+		),
+		revokeConnectedOAuth: connect.NewClient[v1.RevokeConnectedOAuthRequest, v1.RevokeConnectedOAuthResponse](
+			httpClient,
+			baseURL+ConvergeServiceRevokeConnectedOAuthProcedure,
+			connect.WithSchema(convergeServiceMethods.ByName("RevokeConnectedOAuth")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
 // convergeServiceClient implements ConvergeServiceClient.
 type convergeServiceClient struct {
-	submitWorkOrder  *connect.Client[v1.SubmitWorkOrderRequest, v1.SubmitWorkOrderResponse]
-	getTaskStatus    *connect.Client[v1.GetTaskStatusRequest, v1.GetTaskStatusResponse]
-	getRolloutStatus *connect.Client[v1.GetRolloutStatusRequest, v1.GetRolloutStatusResponse]
-	abortTask        *connect.Client[v1.AbortTaskRequest, v1.AbortTaskResponse]
-	getControlFlags  *connect.Client[v1.GetControlFlagsRequest, v1.GetControlFlagsResponse]
-	abortChange      *connect.Client[v1.AbortChangeRequest, v1.AbortChangeResponse]
+	submitWorkOrder      *connect.Client[v1.SubmitWorkOrderRequest, v1.SubmitWorkOrderResponse]
+	getTaskStatus        *connect.Client[v1.GetTaskStatusRequest, v1.GetTaskStatusResponse]
+	getRolloutStatus     *connect.Client[v1.GetRolloutStatusRequest, v1.GetRolloutStatusResponse]
+	abortTask            *connect.Client[v1.AbortTaskRequest, v1.AbortTaskResponse]
+	getControlFlags      *connect.Client[v1.GetControlFlagsRequest, v1.GetControlFlagsResponse]
+	abortChange          *connect.Client[v1.AbortChangeRequest, v1.AbortChangeResponse]
+	getCallerIdentity    *connect.Client[v1.GetCallerIdentityRequest, v1.GetCallerIdentityResponse]
+	explainAuthz         *connect.Client[v1.ExplainAuthzRequest, v1.ExplainAuthzResponse]
+	listRuns             *connect.Client[v1.ListRunsRequest, v1.ListRunsResponse]
+	getRunDetail         *connect.Client[v1.GetRunDetailRequest, v1.GetRunDetailResponse]
+	listActionInbox      *connect.Client[v1.ListActionInboxRequest, v1.ListActionInboxResponse]
+	listLeases           *connect.Client[v1.ListLeasesRequest, v1.ListLeasesResponse]
+	listCatalogRepos     *connect.Client[v1.ListCatalogReposRequest, v1.ListCatalogReposResponse]
+	getFactorySummary    *connect.Client[v1.GetFactorySummaryRequest, v1.GetFactorySummaryResponse]
+	getRunDiff           *connect.Client[v1.GetRunDiffRequest, v1.GetRunDiffResponse]
+	getRunArtifact       *connect.Client[v1.GetRunArtifactRequest, v1.GetRunArtifactResponse]
+	watchRunEvents       *connect.Client[v1.WatchRunEventsRequest, v1.WatchRunEventsResponse]
+	setControlFlags      *connect.Client[v1.SetControlFlagsRequest, v1.SetControlFlagsResponse]
+	resetCanaryCircuit   *connect.Client[v1.ResetCanaryCircuitRequest, v1.ResetCanaryCircuitResponse]
+	verifyAuditChain     *connect.Client[v1.VerifyAuditChainRequest, v1.VerifyAuditChainResponse]
+	redactMissionContent *connect.Client[v1.RedactMissionContentRequest, v1.RedactMissionContentResponse]
+	createMission        *connect.Client[v1.CreateMissionRequest, v1.CreateMissionResponse]
+	listMissions         *connect.Client[v1.ListMissionsRequest, v1.ListMissionsResponse]
+	getMissionDetail     *connect.Client[v1.GetMissionDetailRequest, v1.GetMissionDetailResponse]
+	attachMissionSource  *connect.Client[v1.AttachMissionSourceRequest, v1.AttachMissionSourceResponse]
+	sendMissionChat      *connect.Client[v1.SendMissionChatRequest, v1.SendMissionChatResponse]
+	watchMission         *connect.Client[v1.WatchMissionRequest, v1.WatchMissionResponse]
+	answerClarification  *connect.Client[v1.AnswerClarificationRequest, v1.AnswerClarificationResponse]
+	markMissionReady     *connect.Client[v1.MarkMissionReadyRequest, v1.MarkMissionReadyResponse]
+	approvePlan          *connect.Client[v1.ApprovePlanRequest, v1.ApprovePlanResponse]
+	revisePlan           *connect.Client[v1.RevisePlanRequest, v1.RevisePlanResponse]
+	previewWorkOrder     *connect.Client[v1.PreviewWorkOrderRequest, v1.PreviewWorkOrderResponse]
+	createReviewThread   *connect.Client[v1.CreateReviewThreadRequest, v1.CreateReviewThreadResponse]
+	steerTask            *connect.Client[v1.SteerTaskRequest, v1.SteerTaskResponse]
+	controlRollout       *connect.Client[v1.ControlRolloutRequest, v1.ControlRolloutResponse]
+	approveAndMerge      *connect.Client[v1.ApproveAndMergeRequest, v1.ApproveAndMergeResponse]
+	listTemplates        *connect.Client[v1.ListTemplatesRequest, v1.ListTemplatesResponse]
+	saveTemplate         *connect.Client[v1.SaveTemplateRequest, v1.SaveTemplateResponse]
+	proposeFactoryRule   *connect.Client[v1.ProposeFactoryRuleRequest, v1.ProposeFactoryRuleResponse]
+	escalateRun          *connect.Client[v1.EscalateRunRequest, v1.EscalateRunResponse]
+	listConnectedOAuth   *connect.Client[v1.ListConnectedOAuthRequest, v1.ListConnectedOAuthResponse]
+	revokeConnectedOAuth *connect.Client[v1.RevokeConnectedOAuthRequest, v1.RevokeConnectedOAuthResponse]
 }
 
 // SubmitWorkOrder calls converge.v1.ConvergeService.SubmitWorkOrder.
@@ -153,6 +549,186 @@ func (c *convergeServiceClient) AbortChange(ctx context.Context, req *connect.Re
 	return c.abortChange.CallUnary(ctx, req)
 }
 
+// GetCallerIdentity calls converge.v1.ConvergeService.GetCallerIdentity.
+func (c *convergeServiceClient) GetCallerIdentity(ctx context.Context, req *connect.Request[v1.GetCallerIdentityRequest]) (*connect.Response[v1.GetCallerIdentityResponse], error) {
+	return c.getCallerIdentity.CallUnary(ctx, req)
+}
+
+// ExplainAuthz calls converge.v1.ConvergeService.ExplainAuthz.
+func (c *convergeServiceClient) ExplainAuthz(ctx context.Context, req *connect.Request[v1.ExplainAuthzRequest]) (*connect.Response[v1.ExplainAuthzResponse], error) {
+	return c.explainAuthz.CallUnary(ctx, req)
+}
+
+// ListRuns calls converge.v1.ConvergeService.ListRuns.
+func (c *convergeServiceClient) ListRuns(ctx context.Context, req *connect.Request[v1.ListRunsRequest]) (*connect.Response[v1.ListRunsResponse], error) {
+	return c.listRuns.CallUnary(ctx, req)
+}
+
+// GetRunDetail calls converge.v1.ConvergeService.GetRunDetail.
+func (c *convergeServiceClient) GetRunDetail(ctx context.Context, req *connect.Request[v1.GetRunDetailRequest]) (*connect.Response[v1.GetRunDetailResponse], error) {
+	return c.getRunDetail.CallUnary(ctx, req)
+}
+
+// ListActionInbox calls converge.v1.ConvergeService.ListActionInbox.
+func (c *convergeServiceClient) ListActionInbox(ctx context.Context, req *connect.Request[v1.ListActionInboxRequest]) (*connect.Response[v1.ListActionInboxResponse], error) {
+	return c.listActionInbox.CallUnary(ctx, req)
+}
+
+// ListLeases calls converge.v1.ConvergeService.ListLeases.
+func (c *convergeServiceClient) ListLeases(ctx context.Context, req *connect.Request[v1.ListLeasesRequest]) (*connect.Response[v1.ListLeasesResponse], error) {
+	return c.listLeases.CallUnary(ctx, req)
+}
+
+// ListCatalogRepos calls converge.v1.ConvergeService.ListCatalogRepos.
+func (c *convergeServiceClient) ListCatalogRepos(ctx context.Context, req *connect.Request[v1.ListCatalogReposRequest]) (*connect.Response[v1.ListCatalogReposResponse], error) {
+	return c.listCatalogRepos.CallUnary(ctx, req)
+}
+
+// GetFactorySummary calls converge.v1.ConvergeService.GetFactorySummary.
+func (c *convergeServiceClient) GetFactorySummary(ctx context.Context, req *connect.Request[v1.GetFactorySummaryRequest]) (*connect.Response[v1.GetFactorySummaryResponse], error) {
+	return c.getFactorySummary.CallUnary(ctx, req)
+}
+
+// GetRunDiff calls converge.v1.ConvergeService.GetRunDiff.
+func (c *convergeServiceClient) GetRunDiff(ctx context.Context, req *connect.Request[v1.GetRunDiffRequest]) (*connect.Response[v1.GetRunDiffResponse], error) {
+	return c.getRunDiff.CallUnary(ctx, req)
+}
+
+// GetRunArtifact calls converge.v1.ConvergeService.GetRunArtifact.
+func (c *convergeServiceClient) GetRunArtifact(ctx context.Context, req *connect.Request[v1.GetRunArtifactRequest]) (*connect.Response[v1.GetRunArtifactResponse], error) {
+	return c.getRunArtifact.CallUnary(ctx, req)
+}
+
+// WatchRunEvents calls converge.v1.ConvergeService.WatchRunEvents.
+func (c *convergeServiceClient) WatchRunEvents(ctx context.Context, req *connect.Request[v1.WatchRunEventsRequest]) (*connect.ServerStreamForClient[v1.WatchRunEventsResponse], error) {
+	return c.watchRunEvents.CallServerStream(ctx, req)
+}
+
+// SetControlFlags calls converge.v1.ConvergeService.SetControlFlags.
+func (c *convergeServiceClient) SetControlFlags(ctx context.Context, req *connect.Request[v1.SetControlFlagsRequest]) (*connect.Response[v1.SetControlFlagsResponse], error) {
+	return c.setControlFlags.CallUnary(ctx, req)
+}
+
+// ResetCanaryCircuit calls converge.v1.ConvergeService.ResetCanaryCircuit.
+func (c *convergeServiceClient) ResetCanaryCircuit(ctx context.Context, req *connect.Request[v1.ResetCanaryCircuitRequest]) (*connect.Response[v1.ResetCanaryCircuitResponse], error) {
+	return c.resetCanaryCircuit.CallUnary(ctx, req)
+}
+
+// VerifyAuditChain calls converge.v1.ConvergeService.VerifyAuditChain.
+func (c *convergeServiceClient) VerifyAuditChain(ctx context.Context, req *connect.Request[v1.VerifyAuditChainRequest]) (*connect.Response[v1.VerifyAuditChainResponse], error) {
+	return c.verifyAuditChain.CallUnary(ctx, req)
+}
+
+// RedactMissionContent calls converge.v1.ConvergeService.RedactMissionContent.
+func (c *convergeServiceClient) RedactMissionContent(ctx context.Context, req *connect.Request[v1.RedactMissionContentRequest]) (*connect.Response[v1.RedactMissionContentResponse], error) {
+	return c.redactMissionContent.CallUnary(ctx, req)
+}
+
+// CreateMission calls converge.v1.ConvergeService.CreateMission.
+func (c *convergeServiceClient) CreateMission(ctx context.Context, req *connect.Request[v1.CreateMissionRequest]) (*connect.Response[v1.CreateMissionResponse], error) {
+	return c.createMission.CallUnary(ctx, req)
+}
+
+// ListMissions calls converge.v1.ConvergeService.ListMissions.
+func (c *convergeServiceClient) ListMissions(ctx context.Context, req *connect.Request[v1.ListMissionsRequest]) (*connect.Response[v1.ListMissionsResponse], error) {
+	return c.listMissions.CallUnary(ctx, req)
+}
+
+// GetMissionDetail calls converge.v1.ConvergeService.GetMissionDetail.
+func (c *convergeServiceClient) GetMissionDetail(ctx context.Context, req *connect.Request[v1.GetMissionDetailRequest]) (*connect.Response[v1.GetMissionDetailResponse], error) {
+	return c.getMissionDetail.CallUnary(ctx, req)
+}
+
+// AttachMissionSource calls converge.v1.ConvergeService.AttachMissionSource.
+func (c *convergeServiceClient) AttachMissionSource(ctx context.Context, req *connect.Request[v1.AttachMissionSourceRequest]) (*connect.Response[v1.AttachMissionSourceResponse], error) {
+	return c.attachMissionSource.CallUnary(ctx, req)
+}
+
+// SendMissionChat calls converge.v1.ConvergeService.SendMissionChat.
+func (c *convergeServiceClient) SendMissionChat(ctx context.Context, req *connect.Request[v1.SendMissionChatRequest]) (*connect.Response[v1.SendMissionChatResponse], error) {
+	return c.sendMissionChat.CallUnary(ctx, req)
+}
+
+// WatchMission calls converge.v1.ConvergeService.WatchMission.
+func (c *convergeServiceClient) WatchMission(ctx context.Context, req *connect.Request[v1.WatchMissionRequest]) (*connect.ServerStreamForClient[v1.WatchMissionResponse], error) {
+	return c.watchMission.CallServerStream(ctx, req)
+}
+
+// AnswerClarification calls converge.v1.ConvergeService.AnswerClarification.
+func (c *convergeServiceClient) AnswerClarification(ctx context.Context, req *connect.Request[v1.AnswerClarificationRequest]) (*connect.Response[v1.AnswerClarificationResponse], error) {
+	return c.answerClarification.CallUnary(ctx, req)
+}
+
+// MarkMissionReady calls converge.v1.ConvergeService.MarkMissionReady.
+func (c *convergeServiceClient) MarkMissionReady(ctx context.Context, req *connect.Request[v1.MarkMissionReadyRequest]) (*connect.Response[v1.MarkMissionReadyResponse], error) {
+	return c.markMissionReady.CallUnary(ctx, req)
+}
+
+// ApprovePlan calls converge.v1.ConvergeService.ApprovePlan.
+func (c *convergeServiceClient) ApprovePlan(ctx context.Context, req *connect.Request[v1.ApprovePlanRequest]) (*connect.Response[v1.ApprovePlanResponse], error) {
+	return c.approvePlan.CallUnary(ctx, req)
+}
+
+// RevisePlan calls converge.v1.ConvergeService.RevisePlan.
+func (c *convergeServiceClient) RevisePlan(ctx context.Context, req *connect.Request[v1.RevisePlanRequest]) (*connect.Response[v1.RevisePlanResponse], error) {
+	return c.revisePlan.CallUnary(ctx, req)
+}
+
+// PreviewWorkOrder calls converge.v1.ConvergeService.PreviewWorkOrder.
+func (c *convergeServiceClient) PreviewWorkOrder(ctx context.Context, req *connect.Request[v1.PreviewWorkOrderRequest]) (*connect.Response[v1.PreviewWorkOrderResponse], error) {
+	return c.previewWorkOrder.CallUnary(ctx, req)
+}
+
+// CreateReviewThread calls converge.v1.ConvergeService.CreateReviewThread.
+func (c *convergeServiceClient) CreateReviewThread(ctx context.Context, req *connect.Request[v1.CreateReviewThreadRequest]) (*connect.Response[v1.CreateReviewThreadResponse], error) {
+	return c.createReviewThread.CallUnary(ctx, req)
+}
+
+// SteerTask calls converge.v1.ConvergeService.SteerTask.
+func (c *convergeServiceClient) SteerTask(ctx context.Context, req *connect.Request[v1.SteerTaskRequest]) (*connect.Response[v1.SteerTaskResponse], error) {
+	return c.steerTask.CallUnary(ctx, req)
+}
+
+// ControlRollout calls converge.v1.ConvergeService.ControlRollout.
+func (c *convergeServiceClient) ControlRollout(ctx context.Context, req *connect.Request[v1.ControlRolloutRequest]) (*connect.Response[v1.ControlRolloutResponse], error) {
+	return c.controlRollout.CallUnary(ctx, req)
+}
+
+// ApproveAndMerge calls converge.v1.ConvergeService.ApproveAndMerge.
+func (c *convergeServiceClient) ApproveAndMerge(ctx context.Context, req *connect.Request[v1.ApproveAndMergeRequest]) (*connect.Response[v1.ApproveAndMergeResponse], error) {
+	return c.approveAndMerge.CallUnary(ctx, req)
+}
+
+// ListTemplates calls converge.v1.ConvergeService.ListTemplates.
+func (c *convergeServiceClient) ListTemplates(ctx context.Context, req *connect.Request[v1.ListTemplatesRequest]) (*connect.Response[v1.ListTemplatesResponse], error) {
+	return c.listTemplates.CallUnary(ctx, req)
+}
+
+// SaveTemplate calls converge.v1.ConvergeService.SaveTemplate.
+func (c *convergeServiceClient) SaveTemplate(ctx context.Context, req *connect.Request[v1.SaveTemplateRequest]) (*connect.Response[v1.SaveTemplateResponse], error) {
+	return c.saveTemplate.CallUnary(ctx, req)
+}
+
+// ProposeFactoryRule calls converge.v1.ConvergeService.ProposeFactoryRule.
+func (c *convergeServiceClient) ProposeFactoryRule(ctx context.Context, req *connect.Request[v1.ProposeFactoryRuleRequest]) (*connect.Response[v1.ProposeFactoryRuleResponse], error) {
+	return c.proposeFactoryRule.CallUnary(ctx, req)
+}
+
+// EscalateRun calls converge.v1.ConvergeService.EscalateRun.
+func (c *convergeServiceClient) EscalateRun(ctx context.Context, req *connect.Request[v1.EscalateRunRequest]) (*connect.Response[v1.EscalateRunResponse], error) {
+	return c.escalateRun.CallUnary(ctx, req)
+}
+
+// ListConnectedOAuth calls converge.v1.ConvergeService.ListConnectedOAuth.
+func (c *convergeServiceClient) ListConnectedOAuth(ctx context.Context, req *connect.Request[v1.ListConnectedOAuthRequest]) (*connect.Response[v1.ListConnectedOAuthResponse], error) {
+	return c.listConnectedOAuth.CallUnary(ctx, req)
+}
+
+// RevokeConnectedOAuth calls converge.v1.ConvergeService.RevokeConnectedOAuth.
+func (c *convergeServiceClient) RevokeConnectedOAuth(ctx context.Context, req *connect.Request[v1.RevokeConnectedOAuthRequest]) (*connect.Response[v1.RevokeConnectedOAuthResponse], error) {
+	return c.revokeConnectedOAuth.CallUnary(ctx, req)
+}
+
 // ConvergeServiceHandler is an implementation of the converge.v1.ConvergeService service.
 type ConvergeServiceHandler interface {
 	SubmitWorkOrder(context.Context, *connect.Request[v1.SubmitWorkOrderRequest]) (*connect.Response[v1.SubmitWorkOrderResponse], error)
@@ -161,6 +737,42 @@ type ConvergeServiceHandler interface {
 	AbortTask(context.Context, *connect.Request[v1.AbortTaskRequest]) (*connect.Response[v1.AbortTaskResponse], error)
 	GetControlFlags(context.Context, *connect.Request[v1.GetControlFlagsRequest]) (*connect.Response[v1.GetControlFlagsResponse], error)
 	AbortChange(context.Context, *connect.Request[v1.AbortChangeRequest]) (*connect.Response[v1.AbortChangeResponse], error)
+	GetCallerIdentity(context.Context, *connect.Request[v1.GetCallerIdentityRequest]) (*connect.Response[v1.GetCallerIdentityResponse], error)
+	ExplainAuthz(context.Context, *connect.Request[v1.ExplainAuthzRequest]) (*connect.Response[v1.ExplainAuthzResponse], error)
+	ListRuns(context.Context, *connect.Request[v1.ListRunsRequest]) (*connect.Response[v1.ListRunsResponse], error)
+	GetRunDetail(context.Context, *connect.Request[v1.GetRunDetailRequest]) (*connect.Response[v1.GetRunDetailResponse], error)
+	ListActionInbox(context.Context, *connect.Request[v1.ListActionInboxRequest]) (*connect.Response[v1.ListActionInboxResponse], error)
+	ListLeases(context.Context, *connect.Request[v1.ListLeasesRequest]) (*connect.Response[v1.ListLeasesResponse], error)
+	ListCatalogRepos(context.Context, *connect.Request[v1.ListCatalogReposRequest]) (*connect.Response[v1.ListCatalogReposResponse], error)
+	GetFactorySummary(context.Context, *connect.Request[v1.GetFactorySummaryRequest]) (*connect.Response[v1.GetFactorySummaryResponse], error)
+	GetRunDiff(context.Context, *connect.Request[v1.GetRunDiffRequest]) (*connect.Response[v1.GetRunDiffResponse], error)
+	GetRunArtifact(context.Context, *connect.Request[v1.GetRunArtifactRequest]) (*connect.Response[v1.GetRunArtifactResponse], error)
+	WatchRunEvents(context.Context, *connect.Request[v1.WatchRunEventsRequest], *connect.ServerStream[v1.WatchRunEventsResponse]) error
+	SetControlFlags(context.Context, *connect.Request[v1.SetControlFlagsRequest]) (*connect.Response[v1.SetControlFlagsResponse], error)
+	ResetCanaryCircuit(context.Context, *connect.Request[v1.ResetCanaryCircuitRequest]) (*connect.Response[v1.ResetCanaryCircuitResponse], error)
+	VerifyAuditChain(context.Context, *connect.Request[v1.VerifyAuditChainRequest]) (*connect.Response[v1.VerifyAuditChainResponse], error)
+	RedactMissionContent(context.Context, *connect.Request[v1.RedactMissionContentRequest]) (*connect.Response[v1.RedactMissionContentResponse], error)
+	CreateMission(context.Context, *connect.Request[v1.CreateMissionRequest]) (*connect.Response[v1.CreateMissionResponse], error)
+	ListMissions(context.Context, *connect.Request[v1.ListMissionsRequest]) (*connect.Response[v1.ListMissionsResponse], error)
+	GetMissionDetail(context.Context, *connect.Request[v1.GetMissionDetailRequest]) (*connect.Response[v1.GetMissionDetailResponse], error)
+	AttachMissionSource(context.Context, *connect.Request[v1.AttachMissionSourceRequest]) (*connect.Response[v1.AttachMissionSourceResponse], error)
+	SendMissionChat(context.Context, *connect.Request[v1.SendMissionChatRequest]) (*connect.Response[v1.SendMissionChatResponse], error)
+	WatchMission(context.Context, *connect.Request[v1.WatchMissionRequest], *connect.ServerStream[v1.WatchMissionResponse]) error
+	AnswerClarification(context.Context, *connect.Request[v1.AnswerClarificationRequest]) (*connect.Response[v1.AnswerClarificationResponse], error)
+	MarkMissionReady(context.Context, *connect.Request[v1.MarkMissionReadyRequest]) (*connect.Response[v1.MarkMissionReadyResponse], error)
+	ApprovePlan(context.Context, *connect.Request[v1.ApprovePlanRequest]) (*connect.Response[v1.ApprovePlanResponse], error)
+	RevisePlan(context.Context, *connect.Request[v1.RevisePlanRequest]) (*connect.Response[v1.RevisePlanResponse], error)
+	PreviewWorkOrder(context.Context, *connect.Request[v1.PreviewWorkOrderRequest]) (*connect.Response[v1.PreviewWorkOrderResponse], error)
+	CreateReviewThread(context.Context, *connect.Request[v1.CreateReviewThreadRequest]) (*connect.Response[v1.CreateReviewThreadResponse], error)
+	SteerTask(context.Context, *connect.Request[v1.SteerTaskRequest]) (*connect.Response[v1.SteerTaskResponse], error)
+	ControlRollout(context.Context, *connect.Request[v1.ControlRolloutRequest]) (*connect.Response[v1.ControlRolloutResponse], error)
+	ApproveAndMerge(context.Context, *connect.Request[v1.ApproveAndMergeRequest]) (*connect.Response[v1.ApproveAndMergeResponse], error)
+	ListTemplates(context.Context, *connect.Request[v1.ListTemplatesRequest]) (*connect.Response[v1.ListTemplatesResponse], error)
+	SaveTemplate(context.Context, *connect.Request[v1.SaveTemplateRequest]) (*connect.Response[v1.SaveTemplateResponse], error)
+	ProposeFactoryRule(context.Context, *connect.Request[v1.ProposeFactoryRuleRequest]) (*connect.Response[v1.ProposeFactoryRuleResponse], error)
+	EscalateRun(context.Context, *connect.Request[v1.EscalateRunRequest]) (*connect.Response[v1.EscalateRunResponse], error)
+	ListConnectedOAuth(context.Context, *connect.Request[v1.ListConnectedOAuthRequest]) (*connect.Response[v1.ListConnectedOAuthResponse], error)
+	RevokeConnectedOAuth(context.Context, *connect.Request[v1.RevokeConnectedOAuthRequest]) (*connect.Response[v1.RevokeConnectedOAuthResponse], error)
 }
 
 // NewConvergeServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -206,6 +818,222 @@ func NewConvergeServiceHandler(svc ConvergeServiceHandler, opts ...connect.Handl
 		connect.WithSchema(convergeServiceMethods.ByName("AbortChange")),
 		connect.WithHandlerOptions(opts...),
 	)
+	convergeServiceGetCallerIdentityHandler := connect.NewUnaryHandler(
+		ConvergeServiceGetCallerIdentityProcedure,
+		svc.GetCallerIdentity,
+		connect.WithSchema(convergeServiceMethods.ByName("GetCallerIdentity")),
+		connect.WithHandlerOptions(opts...),
+	)
+	convergeServiceExplainAuthzHandler := connect.NewUnaryHandler(
+		ConvergeServiceExplainAuthzProcedure,
+		svc.ExplainAuthz,
+		connect.WithSchema(convergeServiceMethods.ByName("ExplainAuthz")),
+		connect.WithHandlerOptions(opts...),
+	)
+	convergeServiceListRunsHandler := connect.NewUnaryHandler(
+		ConvergeServiceListRunsProcedure,
+		svc.ListRuns,
+		connect.WithSchema(convergeServiceMethods.ByName("ListRuns")),
+		connect.WithHandlerOptions(opts...),
+	)
+	convergeServiceGetRunDetailHandler := connect.NewUnaryHandler(
+		ConvergeServiceGetRunDetailProcedure,
+		svc.GetRunDetail,
+		connect.WithSchema(convergeServiceMethods.ByName("GetRunDetail")),
+		connect.WithHandlerOptions(opts...),
+	)
+	convergeServiceListActionInboxHandler := connect.NewUnaryHandler(
+		ConvergeServiceListActionInboxProcedure,
+		svc.ListActionInbox,
+		connect.WithSchema(convergeServiceMethods.ByName("ListActionInbox")),
+		connect.WithHandlerOptions(opts...),
+	)
+	convergeServiceListLeasesHandler := connect.NewUnaryHandler(
+		ConvergeServiceListLeasesProcedure,
+		svc.ListLeases,
+		connect.WithSchema(convergeServiceMethods.ByName("ListLeases")),
+		connect.WithHandlerOptions(opts...),
+	)
+	convergeServiceListCatalogReposHandler := connect.NewUnaryHandler(
+		ConvergeServiceListCatalogReposProcedure,
+		svc.ListCatalogRepos,
+		connect.WithSchema(convergeServiceMethods.ByName("ListCatalogRepos")),
+		connect.WithHandlerOptions(opts...),
+	)
+	convergeServiceGetFactorySummaryHandler := connect.NewUnaryHandler(
+		ConvergeServiceGetFactorySummaryProcedure,
+		svc.GetFactorySummary,
+		connect.WithSchema(convergeServiceMethods.ByName("GetFactorySummary")),
+		connect.WithHandlerOptions(opts...),
+	)
+	convergeServiceGetRunDiffHandler := connect.NewUnaryHandler(
+		ConvergeServiceGetRunDiffProcedure,
+		svc.GetRunDiff,
+		connect.WithSchema(convergeServiceMethods.ByName("GetRunDiff")),
+		connect.WithHandlerOptions(opts...),
+	)
+	convergeServiceGetRunArtifactHandler := connect.NewUnaryHandler(
+		ConvergeServiceGetRunArtifactProcedure,
+		svc.GetRunArtifact,
+		connect.WithSchema(convergeServiceMethods.ByName("GetRunArtifact")),
+		connect.WithHandlerOptions(opts...),
+	)
+	convergeServiceWatchRunEventsHandler := connect.NewServerStreamHandler(
+		ConvergeServiceWatchRunEventsProcedure,
+		svc.WatchRunEvents,
+		connect.WithSchema(convergeServiceMethods.ByName("WatchRunEvents")),
+		connect.WithHandlerOptions(opts...),
+	)
+	convergeServiceSetControlFlagsHandler := connect.NewUnaryHandler(
+		ConvergeServiceSetControlFlagsProcedure,
+		svc.SetControlFlags,
+		connect.WithSchema(convergeServiceMethods.ByName("SetControlFlags")),
+		connect.WithHandlerOptions(opts...),
+	)
+	convergeServiceResetCanaryCircuitHandler := connect.NewUnaryHandler(
+		ConvergeServiceResetCanaryCircuitProcedure,
+		svc.ResetCanaryCircuit,
+		connect.WithSchema(convergeServiceMethods.ByName("ResetCanaryCircuit")),
+		connect.WithHandlerOptions(opts...),
+	)
+	convergeServiceVerifyAuditChainHandler := connect.NewUnaryHandler(
+		ConvergeServiceVerifyAuditChainProcedure,
+		svc.VerifyAuditChain,
+		connect.WithSchema(convergeServiceMethods.ByName("VerifyAuditChain")),
+		connect.WithHandlerOptions(opts...),
+	)
+	convergeServiceRedactMissionContentHandler := connect.NewUnaryHandler(
+		ConvergeServiceRedactMissionContentProcedure,
+		svc.RedactMissionContent,
+		connect.WithSchema(convergeServiceMethods.ByName("RedactMissionContent")),
+		connect.WithHandlerOptions(opts...),
+	)
+	convergeServiceCreateMissionHandler := connect.NewUnaryHandler(
+		ConvergeServiceCreateMissionProcedure,
+		svc.CreateMission,
+		connect.WithSchema(convergeServiceMethods.ByName("CreateMission")),
+		connect.WithHandlerOptions(opts...),
+	)
+	convergeServiceListMissionsHandler := connect.NewUnaryHandler(
+		ConvergeServiceListMissionsProcedure,
+		svc.ListMissions,
+		connect.WithSchema(convergeServiceMethods.ByName("ListMissions")),
+		connect.WithHandlerOptions(opts...),
+	)
+	convergeServiceGetMissionDetailHandler := connect.NewUnaryHandler(
+		ConvergeServiceGetMissionDetailProcedure,
+		svc.GetMissionDetail,
+		connect.WithSchema(convergeServiceMethods.ByName("GetMissionDetail")),
+		connect.WithHandlerOptions(opts...),
+	)
+	convergeServiceAttachMissionSourceHandler := connect.NewUnaryHandler(
+		ConvergeServiceAttachMissionSourceProcedure,
+		svc.AttachMissionSource,
+		connect.WithSchema(convergeServiceMethods.ByName("AttachMissionSource")),
+		connect.WithHandlerOptions(opts...),
+	)
+	convergeServiceSendMissionChatHandler := connect.NewUnaryHandler(
+		ConvergeServiceSendMissionChatProcedure,
+		svc.SendMissionChat,
+		connect.WithSchema(convergeServiceMethods.ByName("SendMissionChat")),
+		connect.WithHandlerOptions(opts...),
+	)
+	convergeServiceWatchMissionHandler := connect.NewServerStreamHandler(
+		ConvergeServiceWatchMissionProcedure,
+		svc.WatchMission,
+		connect.WithSchema(convergeServiceMethods.ByName("WatchMission")),
+		connect.WithHandlerOptions(opts...),
+	)
+	convergeServiceAnswerClarificationHandler := connect.NewUnaryHandler(
+		ConvergeServiceAnswerClarificationProcedure,
+		svc.AnswerClarification,
+		connect.WithSchema(convergeServiceMethods.ByName("AnswerClarification")),
+		connect.WithHandlerOptions(opts...),
+	)
+	convergeServiceMarkMissionReadyHandler := connect.NewUnaryHandler(
+		ConvergeServiceMarkMissionReadyProcedure,
+		svc.MarkMissionReady,
+		connect.WithSchema(convergeServiceMethods.ByName("MarkMissionReady")),
+		connect.WithHandlerOptions(opts...),
+	)
+	convergeServiceApprovePlanHandler := connect.NewUnaryHandler(
+		ConvergeServiceApprovePlanProcedure,
+		svc.ApprovePlan,
+		connect.WithSchema(convergeServiceMethods.ByName("ApprovePlan")),
+		connect.WithHandlerOptions(opts...),
+	)
+	convergeServiceRevisePlanHandler := connect.NewUnaryHandler(
+		ConvergeServiceRevisePlanProcedure,
+		svc.RevisePlan,
+		connect.WithSchema(convergeServiceMethods.ByName("RevisePlan")),
+		connect.WithHandlerOptions(opts...),
+	)
+	convergeServicePreviewWorkOrderHandler := connect.NewUnaryHandler(
+		ConvergeServicePreviewWorkOrderProcedure,
+		svc.PreviewWorkOrder,
+		connect.WithSchema(convergeServiceMethods.ByName("PreviewWorkOrder")),
+		connect.WithHandlerOptions(opts...),
+	)
+	convergeServiceCreateReviewThreadHandler := connect.NewUnaryHandler(
+		ConvergeServiceCreateReviewThreadProcedure,
+		svc.CreateReviewThread,
+		connect.WithSchema(convergeServiceMethods.ByName("CreateReviewThread")),
+		connect.WithHandlerOptions(opts...),
+	)
+	convergeServiceSteerTaskHandler := connect.NewUnaryHandler(
+		ConvergeServiceSteerTaskProcedure,
+		svc.SteerTask,
+		connect.WithSchema(convergeServiceMethods.ByName("SteerTask")),
+		connect.WithHandlerOptions(opts...),
+	)
+	convergeServiceControlRolloutHandler := connect.NewUnaryHandler(
+		ConvergeServiceControlRolloutProcedure,
+		svc.ControlRollout,
+		connect.WithSchema(convergeServiceMethods.ByName("ControlRollout")),
+		connect.WithHandlerOptions(opts...),
+	)
+	convergeServiceApproveAndMergeHandler := connect.NewUnaryHandler(
+		ConvergeServiceApproveAndMergeProcedure,
+		svc.ApproveAndMerge,
+		connect.WithSchema(convergeServiceMethods.ByName("ApproveAndMerge")),
+		connect.WithHandlerOptions(opts...),
+	)
+	convergeServiceListTemplatesHandler := connect.NewUnaryHandler(
+		ConvergeServiceListTemplatesProcedure,
+		svc.ListTemplates,
+		connect.WithSchema(convergeServiceMethods.ByName("ListTemplates")),
+		connect.WithHandlerOptions(opts...),
+	)
+	convergeServiceSaveTemplateHandler := connect.NewUnaryHandler(
+		ConvergeServiceSaveTemplateProcedure,
+		svc.SaveTemplate,
+		connect.WithSchema(convergeServiceMethods.ByName("SaveTemplate")),
+		connect.WithHandlerOptions(opts...),
+	)
+	convergeServiceProposeFactoryRuleHandler := connect.NewUnaryHandler(
+		ConvergeServiceProposeFactoryRuleProcedure,
+		svc.ProposeFactoryRule,
+		connect.WithSchema(convergeServiceMethods.ByName("ProposeFactoryRule")),
+		connect.WithHandlerOptions(opts...),
+	)
+	convergeServiceEscalateRunHandler := connect.NewUnaryHandler(
+		ConvergeServiceEscalateRunProcedure,
+		svc.EscalateRun,
+		connect.WithSchema(convergeServiceMethods.ByName("EscalateRun")),
+		connect.WithHandlerOptions(opts...),
+	)
+	convergeServiceListConnectedOAuthHandler := connect.NewUnaryHandler(
+		ConvergeServiceListConnectedOAuthProcedure,
+		svc.ListConnectedOAuth,
+		connect.WithSchema(convergeServiceMethods.ByName("ListConnectedOAuth")),
+		connect.WithHandlerOptions(opts...),
+	)
+	convergeServiceRevokeConnectedOAuthHandler := connect.NewUnaryHandler(
+		ConvergeServiceRevokeConnectedOAuthProcedure,
+		svc.RevokeConnectedOAuth,
+		connect.WithSchema(convergeServiceMethods.ByName("RevokeConnectedOAuth")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/converge.v1.ConvergeService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case ConvergeServiceSubmitWorkOrderProcedure:
@@ -220,6 +1048,78 @@ func NewConvergeServiceHandler(svc ConvergeServiceHandler, opts ...connect.Handl
 			convergeServiceGetControlFlagsHandler.ServeHTTP(w, r)
 		case ConvergeServiceAbortChangeProcedure:
 			convergeServiceAbortChangeHandler.ServeHTTP(w, r)
+		case ConvergeServiceGetCallerIdentityProcedure:
+			convergeServiceGetCallerIdentityHandler.ServeHTTP(w, r)
+		case ConvergeServiceExplainAuthzProcedure:
+			convergeServiceExplainAuthzHandler.ServeHTTP(w, r)
+		case ConvergeServiceListRunsProcedure:
+			convergeServiceListRunsHandler.ServeHTTP(w, r)
+		case ConvergeServiceGetRunDetailProcedure:
+			convergeServiceGetRunDetailHandler.ServeHTTP(w, r)
+		case ConvergeServiceListActionInboxProcedure:
+			convergeServiceListActionInboxHandler.ServeHTTP(w, r)
+		case ConvergeServiceListLeasesProcedure:
+			convergeServiceListLeasesHandler.ServeHTTP(w, r)
+		case ConvergeServiceListCatalogReposProcedure:
+			convergeServiceListCatalogReposHandler.ServeHTTP(w, r)
+		case ConvergeServiceGetFactorySummaryProcedure:
+			convergeServiceGetFactorySummaryHandler.ServeHTTP(w, r)
+		case ConvergeServiceGetRunDiffProcedure:
+			convergeServiceGetRunDiffHandler.ServeHTTP(w, r)
+		case ConvergeServiceGetRunArtifactProcedure:
+			convergeServiceGetRunArtifactHandler.ServeHTTP(w, r)
+		case ConvergeServiceWatchRunEventsProcedure:
+			convergeServiceWatchRunEventsHandler.ServeHTTP(w, r)
+		case ConvergeServiceSetControlFlagsProcedure:
+			convergeServiceSetControlFlagsHandler.ServeHTTP(w, r)
+		case ConvergeServiceResetCanaryCircuitProcedure:
+			convergeServiceResetCanaryCircuitHandler.ServeHTTP(w, r)
+		case ConvergeServiceVerifyAuditChainProcedure:
+			convergeServiceVerifyAuditChainHandler.ServeHTTP(w, r)
+		case ConvergeServiceRedactMissionContentProcedure:
+			convergeServiceRedactMissionContentHandler.ServeHTTP(w, r)
+		case ConvergeServiceCreateMissionProcedure:
+			convergeServiceCreateMissionHandler.ServeHTTP(w, r)
+		case ConvergeServiceListMissionsProcedure:
+			convergeServiceListMissionsHandler.ServeHTTP(w, r)
+		case ConvergeServiceGetMissionDetailProcedure:
+			convergeServiceGetMissionDetailHandler.ServeHTTP(w, r)
+		case ConvergeServiceAttachMissionSourceProcedure:
+			convergeServiceAttachMissionSourceHandler.ServeHTTP(w, r)
+		case ConvergeServiceSendMissionChatProcedure:
+			convergeServiceSendMissionChatHandler.ServeHTTP(w, r)
+		case ConvergeServiceWatchMissionProcedure:
+			convergeServiceWatchMissionHandler.ServeHTTP(w, r)
+		case ConvergeServiceAnswerClarificationProcedure:
+			convergeServiceAnswerClarificationHandler.ServeHTTP(w, r)
+		case ConvergeServiceMarkMissionReadyProcedure:
+			convergeServiceMarkMissionReadyHandler.ServeHTTP(w, r)
+		case ConvergeServiceApprovePlanProcedure:
+			convergeServiceApprovePlanHandler.ServeHTTP(w, r)
+		case ConvergeServiceRevisePlanProcedure:
+			convergeServiceRevisePlanHandler.ServeHTTP(w, r)
+		case ConvergeServicePreviewWorkOrderProcedure:
+			convergeServicePreviewWorkOrderHandler.ServeHTTP(w, r)
+		case ConvergeServiceCreateReviewThreadProcedure:
+			convergeServiceCreateReviewThreadHandler.ServeHTTP(w, r)
+		case ConvergeServiceSteerTaskProcedure:
+			convergeServiceSteerTaskHandler.ServeHTTP(w, r)
+		case ConvergeServiceControlRolloutProcedure:
+			convergeServiceControlRolloutHandler.ServeHTTP(w, r)
+		case ConvergeServiceApproveAndMergeProcedure:
+			convergeServiceApproveAndMergeHandler.ServeHTTP(w, r)
+		case ConvergeServiceListTemplatesProcedure:
+			convergeServiceListTemplatesHandler.ServeHTTP(w, r)
+		case ConvergeServiceSaveTemplateProcedure:
+			convergeServiceSaveTemplateHandler.ServeHTTP(w, r)
+		case ConvergeServiceProposeFactoryRuleProcedure:
+			convergeServiceProposeFactoryRuleHandler.ServeHTTP(w, r)
+		case ConvergeServiceEscalateRunProcedure:
+			convergeServiceEscalateRunHandler.ServeHTTP(w, r)
+		case ConvergeServiceListConnectedOAuthProcedure:
+			convergeServiceListConnectedOAuthHandler.ServeHTTP(w, r)
+		case ConvergeServiceRevokeConnectedOAuthProcedure:
+			convergeServiceRevokeConnectedOAuthHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -251,4 +1151,148 @@ func (UnimplementedConvergeServiceHandler) GetControlFlags(context.Context, *con
 
 func (UnimplementedConvergeServiceHandler) AbortChange(context.Context, *connect.Request[v1.AbortChangeRequest]) (*connect.Response[v1.AbortChangeResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("converge.v1.ConvergeService.AbortChange is not implemented"))
+}
+
+func (UnimplementedConvergeServiceHandler) GetCallerIdentity(context.Context, *connect.Request[v1.GetCallerIdentityRequest]) (*connect.Response[v1.GetCallerIdentityResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("converge.v1.ConvergeService.GetCallerIdentity is not implemented"))
+}
+
+func (UnimplementedConvergeServiceHandler) ExplainAuthz(context.Context, *connect.Request[v1.ExplainAuthzRequest]) (*connect.Response[v1.ExplainAuthzResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("converge.v1.ConvergeService.ExplainAuthz is not implemented"))
+}
+
+func (UnimplementedConvergeServiceHandler) ListRuns(context.Context, *connect.Request[v1.ListRunsRequest]) (*connect.Response[v1.ListRunsResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("converge.v1.ConvergeService.ListRuns is not implemented"))
+}
+
+func (UnimplementedConvergeServiceHandler) GetRunDetail(context.Context, *connect.Request[v1.GetRunDetailRequest]) (*connect.Response[v1.GetRunDetailResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("converge.v1.ConvergeService.GetRunDetail is not implemented"))
+}
+
+func (UnimplementedConvergeServiceHandler) ListActionInbox(context.Context, *connect.Request[v1.ListActionInboxRequest]) (*connect.Response[v1.ListActionInboxResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("converge.v1.ConvergeService.ListActionInbox is not implemented"))
+}
+
+func (UnimplementedConvergeServiceHandler) ListLeases(context.Context, *connect.Request[v1.ListLeasesRequest]) (*connect.Response[v1.ListLeasesResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("converge.v1.ConvergeService.ListLeases is not implemented"))
+}
+
+func (UnimplementedConvergeServiceHandler) ListCatalogRepos(context.Context, *connect.Request[v1.ListCatalogReposRequest]) (*connect.Response[v1.ListCatalogReposResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("converge.v1.ConvergeService.ListCatalogRepos is not implemented"))
+}
+
+func (UnimplementedConvergeServiceHandler) GetFactorySummary(context.Context, *connect.Request[v1.GetFactorySummaryRequest]) (*connect.Response[v1.GetFactorySummaryResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("converge.v1.ConvergeService.GetFactorySummary is not implemented"))
+}
+
+func (UnimplementedConvergeServiceHandler) GetRunDiff(context.Context, *connect.Request[v1.GetRunDiffRequest]) (*connect.Response[v1.GetRunDiffResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("converge.v1.ConvergeService.GetRunDiff is not implemented"))
+}
+
+func (UnimplementedConvergeServiceHandler) GetRunArtifact(context.Context, *connect.Request[v1.GetRunArtifactRequest]) (*connect.Response[v1.GetRunArtifactResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("converge.v1.ConvergeService.GetRunArtifact is not implemented"))
+}
+
+func (UnimplementedConvergeServiceHandler) WatchRunEvents(context.Context, *connect.Request[v1.WatchRunEventsRequest], *connect.ServerStream[v1.WatchRunEventsResponse]) error {
+	return connect.NewError(connect.CodeUnimplemented, errors.New("converge.v1.ConvergeService.WatchRunEvents is not implemented"))
+}
+
+func (UnimplementedConvergeServiceHandler) SetControlFlags(context.Context, *connect.Request[v1.SetControlFlagsRequest]) (*connect.Response[v1.SetControlFlagsResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("converge.v1.ConvergeService.SetControlFlags is not implemented"))
+}
+
+func (UnimplementedConvergeServiceHandler) ResetCanaryCircuit(context.Context, *connect.Request[v1.ResetCanaryCircuitRequest]) (*connect.Response[v1.ResetCanaryCircuitResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("converge.v1.ConvergeService.ResetCanaryCircuit is not implemented"))
+}
+
+func (UnimplementedConvergeServiceHandler) VerifyAuditChain(context.Context, *connect.Request[v1.VerifyAuditChainRequest]) (*connect.Response[v1.VerifyAuditChainResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("converge.v1.ConvergeService.VerifyAuditChain is not implemented"))
+}
+
+func (UnimplementedConvergeServiceHandler) RedactMissionContent(context.Context, *connect.Request[v1.RedactMissionContentRequest]) (*connect.Response[v1.RedactMissionContentResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("converge.v1.ConvergeService.RedactMissionContent is not implemented"))
+}
+
+func (UnimplementedConvergeServiceHandler) CreateMission(context.Context, *connect.Request[v1.CreateMissionRequest]) (*connect.Response[v1.CreateMissionResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("converge.v1.ConvergeService.CreateMission is not implemented"))
+}
+
+func (UnimplementedConvergeServiceHandler) ListMissions(context.Context, *connect.Request[v1.ListMissionsRequest]) (*connect.Response[v1.ListMissionsResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("converge.v1.ConvergeService.ListMissions is not implemented"))
+}
+
+func (UnimplementedConvergeServiceHandler) GetMissionDetail(context.Context, *connect.Request[v1.GetMissionDetailRequest]) (*connect.Response[v1.GetMissionDetailResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("converge.v1.ConvergeService.GetMissionDetail is not implemented"))
+}
+
+func (UnimplementedConvergeServiceHandler) AttachMissionSource(context.Context, *connect.Request[v1.AttachMissionSourceRequest]) (*connect.Response[v1.AttachMissionSourceResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("converge.v1.ConvergeService.AttachMissionSource is not implemented"))
+}
+
+func (UnimplementedConvergeServiceHandler) SendMissionChat(context.Context, *connect.Request[v1.SendMissionChatRequest]) (*connect.Response[v1.SendMissionChatResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("converge.v1.ConvergeService.SendMissionChat is not implemented"))
+}
+
+func (UnimplementedConvergeServiceHandler) WatchMission(context.Context, *connect.Request[v1.WatchMissionRequest], *connect.ServerStream[v1.WatchMissionResponse]) error {
+	return connect.NewError(connect.CodeUnimplemented, errors.New("converge.v1.ConvergeService.WatchMission is not implemented"))
+}
+
+func (UnimplementedConvergeServiceHandler) AnswerClarification(context.Context, *connect.Request[v1.AnswerClarificationRequest]) (*connect.Response[v1.AnswerClarificationResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("converge.v1.ConvergeService.AnswerClarification is not implemented"))
+}
+
+func (UnimplementedConvergeServiceHandler) MarkMissionReady(context.Context, *connect.Request[v1.MarkMissionReadyRequest]) (*connect.Response[v1.MarkMissionReadyResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("converge.v1.ConvergeService.MarkMissionReady is not implemented"))
+}
+
+func (UnimplementedConvergeServiceHandler) ApprovePlan(context.Context, *connect.Request[v1.ApprovePlanRequest]) (*connect.Response[v1.ApprovePlanResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("converge.v1.ConvergeService.ApprovePlan is not implemented"))
+}
+
+func (UnimplementedConvergeServiceHandler) RevisePlan(context.Context, *connect.Request[v1.RevisePlanRequest]) (*connect.Response[v1.RevisePlanResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("converge.v1.ConvergeService.RevisePlan is not implemented"))
+}
+
+func (UnimplementedConvergeServiceHandler) PreviewWorkOrder(context.Context, *connect.Request[v1.PreviewWorkOrderRequest]) (*connect.Response[v1.PreviewWorkOrderResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("converge.v1.ConvergeService.PreviewWorkOrder is not implemented"))
+}
+
+func (UnimplementedConvergeServiceHandler) CreateReviewThread(context.Context, *connect.Request[v1.CreateReviewThreadRequest]) (*connect.Response[v1.CreateReviewThreadResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("converge.v1.ConvergeService.CreateReviewThread is not implemented"))
+}
+
+func (UnimplementedConvergeServiceHandler) SteerTask(context.Context, *connect.Request[v1.SteerTaskRequest]) (*connect.Response[v1.SteerTaskResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("converge.v1.ConvergeService.SteerTask is not implemented"))
+}
+
+func (UnimplementedConvergeServiceHandler) ControlRollout(context.Context, *connect.Request[v1.ControlRolloutRequest]) (*connect.Response[v1.ControlRolloutResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("converge.v1.ConvergeService.ControlRollout is not implemented"))
+}
+
+func (UnimplementedConvergeServiceHandler) ApproveAndMerge(context.Context, *connect.Request[v1.ApproveAndMergeRequest]) (*connect.Response[v1.ApproveAndMergeResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("converge.v1.ConvergeService.ApproveAndMerge is not implemented"))
+}
+
+func (UnimplementedConvergeServiceHandler) ListTemplates(context.Context, *connect.Request[v1.ListTemplatesRequest]) (*connect.Response[v1.ListTemplatesResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("converge.v1.ConvergeService.ListTemplates is not implemented"))
+}
+
+func (UnimplementedConvergeServiceHandler) SaveTemplate(context.Context, *connect.Request[v1.SaveTemplateRequest]) (*connect.Response[v1.SaveTemplateResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("converge.v1.ConvergeService.SaveTemplate is not implemented"))
+}
+
+func (UnimplementedConvergeServiceHandler) ProposeFactoryRule(context.Context, *connect.Request[v1.ProposeFactoryRuleRequest]) (*connect.Response[v1.ProposeFactoryRuleResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("converge.v1.ConvergeService.ProposeFactoryRule is not implemented"))
+}
+
+func (UnimplementedConvergeServiceHandler) EscalateRun(context.Context, *connect.Request[v1.EscalateRunRequest]) (*connect.Response[v1.EscalateRunResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("converge.v1.ConvergeService.EscalateRun is not implemented"))
+}
+
+func (UnimplementedConvergeServiceHandler) ListConnectedOAuth(context.Context, *connect.Request[v1.ListConnectedOAuthRequest]) (*connect.Response[v1.ListConnectedOAuthResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("converge.v1.ConvergeService.ListConnectedOAuth is not implemented"))
+}
+
+func (UnimplementedConvergeServiceHandler) RevokeConnectedOAuth(context.Context, *connect.Request[v1.RevokeConnectedOAuthRequest]) (*connect.Response[v1.RevokeConnectedOAuthResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("converge.v1.ConvergeService.RevokeConnectedOAuth is not implemented"))
 }

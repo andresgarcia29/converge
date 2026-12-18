@@ -66,6 +66,10 @@ type WorkOrder struct {
 	BudgetCentsUSD    int
 	MaxRepairAttempts int
 	AllowAutoMerge    bool
+	DataRegion        string
+	Environment       string
+	TenantID          string
+	MissionID         string
 }
 
 // CriterionProof records evidence for one acceptance criterion.
@@ -90,6 +94,7 @@ type ProofBundle struct {
 	TouchedProtectedPaths bool
 	Results               []CriterionProof
 	SpendCentsUSD         int
+	DataRegion            string
 }
 
 // ReviewDecision captures the independent judge outcome for a change request head.

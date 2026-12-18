@@ -1,0 +1,705 @@
+package auth
+
+import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"math/big"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/divergedev/converge/pkg/converge"
+)
+
+func TestGatewayHeaderAuthenticator_AntiSpoofingAndVerifiedExtraction(t *testing.T) {
+	now := time.Date(2026, 12, 17, 15, 0, 0, 0, time.UTC)
+
+	// Fail closed when no verifier (HMAC/CIDR/VerifyProxy) is configured.
+	noVerifier, err := NewGatewayHeaderAuthenticator(GatewayHeaderConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/", nil)
+	req.Header.Set("X-Auth-Request-Email", "alice@example.com")
+	req.Header.Set("X-Verified-Principal", "admin@example.com")
+	if _, err := noVerifier.Authenticate(t.Context(), req); !errors.Is(err, ErrUntrustedGateway) {
+		t.Fatalf("expected ErrUntrustedGateway when no verifier configured, got %v", err)
+	}
+	if req.Header.Get("X-Verified-Principal") != "" {
+		t.Fatal("expected inbound X-Verified-Principal header to be stripped unconditionally")
+	}
+
+	// HMAC verification: rejects wrong/missing signature, accepts valid signature.
+	hmacAuth, err := NewGatewayHeaderAuthenticator(GatewayHeaderConfig{
+		HMACSecret:        "proxy-secret-key",
+		SessionRefreshURL: "https://auth.example.com/refresh",
+		Now:               func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	badHMACReq := httptest.NewRequest(http.MethodPost, "/", nil)
+	badHMACReq.Header.Set("X-Auth-Request-Email", "alice@example.com")
+	badHMACReq.Header.Set("X-Auth-Request-Groups", "platform-admin")
+	badHMACReq.Header.Set("X-Converge-Proxy-Signature", "sha256=deadbeef")
+	if _, err := hmacAuth.Authenticate(t.Context(), badHMACReq); !errors.Is(err, ErrUntrustedGateway) {
+		t.Fatalf("expected ErrUntrustedGateway on bad HMAC, got %v", err)
+	}
+
+	tsStr := now.Format(time.RFC3339)
+	goodReq := httptest.NewRequest(http.MethodPost, "/", nil)
+	goodReq.Header.Set("X-Auth-Request-Email", "alice@example.com")
+	goodReq.Header.Set("X-Auth-Request-User", "alice-sub")
+	goodReq.Header.Set("X-Auth-Request-Groups", "engineer, viewer")
+	goodReq.Header.Set("X-Auth-Request-Regions", "eu")
+	goodReq.Header.Set("X-Auth-Request-Auth-Time", tsStr)
+	goodReq.Header.Set("X-Converge-Proxy-Timestamp", tsStr)
+	goodReq.Header.Set("X-Converge-Proxy-Signature", SignGatewayHeaders("proxy-secret-key", GatewaySignedHeaders{
+		Timestamp: tsStr,
+		Email:     "alice@example.com",
+		Subject:   "alice-sub",
+		Groups:    "engineer, viewer",
+		Regions:   "eu",
+		AuthTime:  tsStr,
+	}))
+	goodReq.Header.Set("X-Verified-Role", "platform-admin")
+
+	p, err := hmacAuth.Authenticate(t.Context(), goodReq)
+	if err != nil {
+		t.Fatalf("expected valid HMAC auth, got %v", err)
+	}
+	if goodReq.Header.Get("X-Verified-Role") != "" {
+		t.Fatal("expected X-Verified-Role header stripped")
+	}
+	if p.ID != "alice@example.com" || p.Kind != PrincipalHuman || p.Channel != ChannelWebInteractive || p.AuthMode != "gateway-sso" {
+		t.Fatalf("unexpected principal: %+v", p)
+	}
+	if len(p.GlobalRoles) != 2 || p.GlobalRoles[0] != "engineer" || len(p.AllowedRegions) != 1 || p.AllowedRegions[0] != "eu" {
+		t.Fatalf("unexpected roles/regions: %+v", p)
+	}
+
+	// Missing X-Converge-Proxy-Timestamp fails closed when HMACSecret is set.
+	missingTSReq := goodReq.Clone(t.Context())
+	missingTSReq.Header.Del("X-Converge-Proxy-Timestamp")
+	missingTSReq.Header.Set("X-Converge-Proxy-Signature", SignGatewayHeaders("proxy-secret-key", GatewaySignedHeaders{
+		Email:    "alice@example.com",
+		Subject:  "alice-sub",
+		Groups:   "engineer, viewer",
+		Regions:  "eu",
+		AuthTime: tsStr,
+	}))
+	if _, err := hmacAuth.Authenticate(t.Context(), missingTSReq); !errors.Is(err, ErrUntrustedGateway) {
+		t.Fatalf("expected ErrUntrustedGateway when timestamp missing, got %v", err)
+	}
+
+	// Tampering with regions, auth_time, or subject invalidates HMAC.
+	for _, tc := range []struct {
+		name   string
+		header string
+		value  string
+	}{
+		{name: "tampered regions", header: "X-Auth-Request-Regions", value: "us"},
+		{name: "tampered auth_time", header: "X-Auth-Request-Auth-Time", value: now.Add(time.Minute).Format(time.RFC3339)},
+		{name: "tampered subject", header: "X-Auth-Request-User", value: "spoofed-sub"},
+	} {
+		tampered := goodReq.Clone(t.Context())
+		tampered.Header.Set(tc.header, tc.value)
+		if _, err := hmacAuth.Authenticate(t.Context(), tampered); !errors.Is(err, ErrUntrustedGateway) {
+			t.Fatalf("%s: expected ErrUntrustedGateway, got %v", tc.name, err)
+		}
+	}
+
+	// Newline in header value cannot forge another signed field.
+	nlSig := SignGatewayHeaders("proxy-secret-key", GatewaySignedHeaders{
+		Timestamp: tsStr,
+		Email:     "alice@example.com\nadmin",
+		Subject:   "alice-sub",
+		Groups:    "viewer",
+	})
+	forgedSig := SignGatewayHeaders("proxy-secret-key", GatewaySignedHeaders{
+		Timestamp: tsStr,
+		Email:     "alice@example.com",
+		Subject:   "admin\nalice-sub",
+		Groups:    "viewer",
+	})
+	if nlSig == forgedSig {
+		t.Fatal("expected length-prefixed canonical HMAC to prevent newline field-boundary forgery")
+	}
+
+	// FallbackAuthTimeToNow populates AuthTime from verified timestamp when AuthTimeHeader is absent.
+	fallbackAuth, err := NewGatewayHeaderAuthenticator(GatewayHeaderConfig{
+		HMACSecret:            "proxy-secret-key",
+		FallbackAuthTimeToNow: true,
+		Now:                   func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	noATReq := httptest.NewRequest(http.MethodPost, "/", nil)
+	noATReq.Header.Set("X-Auth-Request-Email", "alice@example.com")
+	noATReq.Header.Set("X-Converge-Proxy-Timestamp", tsStr)
+	noATReq.Header.Set("X-Converge-Proxy-Signature", SignGatewayHeaders("proxy-secret-key", GatewaySignedHeaders{
+		Timestamp: tsStr,
+		Email:     "alice@example.com",
+	}))
+	fallbackP, err := fallbackAuth.Authenticate(t.Context(), noATReq)
+	if err != nil {
+		t.Fatalf("expected FallbackAuthTimeToNow auth to succeed, got %v", err)
+	}
+	if !fallbackP.AuthTime.Equal(now) {
+		t.Fatalf("expected AuthTime=%v when FallbackAuthTimeToNow=true, got %v", now, fallbackP.AuthTime)
+	}
+
+	// CIDR verification: rejects untrusted RemoteAddr, accepts trusted CIDR.
+	cidrAuth, err := NewGatewayHeaderAuthenticator(GatewayHeaderConfig{
+		TrustedCIDRs: []string{"10.20.0.0/16"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	untrustedIPReq := httptest.NewRequest(http.MethodGet, "/", nil)
+	untrustedIPReq.RemoteAddr = "203.0.113.9:44321"
+	untrustedIPReq.Header.Set("X-Auth-Request-Email", "alice@example.com")
+	if _, err := cidrAuth.Authenticate(t.Context(), untrustedIPReq); !errors.Is(err, ErrUntrustedGateway) {
+		t.Fatalf("expected ErrUntrustedGateway from untrusted CIDR, got %v", err)
+	}
+	trustedIPReq := httptest.NewRequest(http.MethodGet, "/", nil)
+	trustedIPReq.RemoteAddr = "10.20.5.12:12345"
+	trustedIPReq.Header.Set("X-Auth-Request-Email", "alice@example.com")
+	if _, err := cidrAuth.Authenticate(t.Context(), trustedIPReq); err != nil {
+		t.Fatalf("expected trusted CIDR auth to succeed, got %v", err)
+	}
+}
+
+func TestChainAuthenticator_StripsHeadersAndFallsBack(t *testing.T) {
+	hmacAuth, err := NewGatewayHeaderAuthenticator(GatewayHeaderConfig{HMACSecret: "s"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	chain := &ChainAuthenticator{
+		Authenticators: []Authenticator{
+			hmacAuth,
+			NewStaticTokenAuthenticator("svc-tok"),
+		},
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/", nil)
+	req.Header.Set("Authorization", "Bearer svc-tok")
+	req.Header.Set("X-Verified-Actor", "spoofed")
+	p, err := chain.Authenticate(t.Context(), req)
+	if err != nil {
+		t.Fatalf("expected fallback to static token, got %v", err)
+	}
+	if req.Header.Get("X-Verified-Actor") != "" {
+		t.Fatal("expected ChainAuthenticator to strip X-Verified-Actor")
+	}
+	if p.Kind != PrincipalService || p.Channel != ChannelService {
+		t.Fatalf("unexpected static service principal: %+v", p)
+	}
+}
+
+func TestOIDCJWTAuthenticator_RS256_ES256_JWKS_AndChannels(t *testing.T) {
+	now := time.Date(2026, 12, 17, 15, 0, 0, 0, time.UTC)
+	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ecPubBytes, err := ecKey.PublicKey.Bytes()
+	if err != nil || len(ecPubBytes) != 65 {
+		t.Fatalf("unexpected ECDSA public key bytes: len=%d err=%v", len(ecPubBytes), err)
+	}
+
+	jwksSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		doc := map[string]any{
+			"keys": []map[string]any{
+				{
+					"kty": "EC",
+					"kid": "ec-1",
+					"crv": "P-256",
+					"x":   base64.RawURLEncoding.EncodeToString(ecPubBytes[1:33]),
+					"y":   base64.RawURLEncoding.EncodeToString(ecPubBytes[33:65]),
+				},
+				{
+					"kty": "RSA",
+					"kid": "rsa-1",
+					"n":   base64.RawURLEncoding.EncodeToString(rsaKey.N.Bytes()),
+					"e":   base64.RawURLEncoding.EncodeToString(big.NewInt(int64(rsaKey.E)).Bytes()),
+				},
+			},
+		}
+		_ = json.NewEncoder(w).Encode(doc)
+	}))
+	defer jwksSrv.Close()
+
+	authn := NewOIDCJWTAuthenticator(OIDCJWTConfig{
+		Issuer:   "https://idp.example.com",
+		Audience: "converge-eu",
+		JWKSURL:  jwksSrv.URL,
+		Now:      func() time.Time { return now },
+	})
+
+	signES256 := func(claims map[string]any) string {
+		hdr, _ := json.Marshal(map[string]string{"alg": "ES256", "kid": "ec-1", "typ": "JWT"})
+		pld, _ := json.Marshal(claims)
+		input := base64.RawURLEncoding.EncodeToString(hdr) + "." + base64.RawURLEncoding.EncodeToString(pld)
+		h := sha256.Sum256([]byte(input))
+		r, s, signErr := ecdsa.Sign(rand.Reader, ecKey, h[:])
+		if signErr != nil {
+			t.Fatal(signErr)
+		}
+		sig := append(r.FillBytes(make([]byte, 32)), s.FillBytes(make([]byte, 32))...)
+		return input + "." + base64.RawURLEncoding.EncodeToString(sig)
+	}
+	signRS256 := func(claims map[string]any) string {
+		hdr, _ := json.Marshal(map[string]string{"alg": "RS256", "kid": "rsa-1", "typ": "JWT"})
+		pld, _ := json.Marshal(claims)
+		input := base64.RawURLEncoding.EncodeToString(hdr) + "." + base64.RawURLEncoding.EncodeToString(pld)
+		h := sha256.Sum256([]byte(input))
+		sig, signErr := rsa.SignPKCS1v15(rand.Reader, rsaKey, 5 /* crypto.SHA256 */, h[:])
+		if signErr != nil {
+			t.Fatal(signErr)
+		}
+		return input + "." + base64.RawURLEncoding.EncodeToString(sig)
+	}
+
+	// CLI JWT (ES256)
+	cliTok := signES256(map[string]any{
+		"iss":       "https://idp.example.com",
+		"aud":       "converge-eu",
+		"sub":       "u-123",
+		"email":     "dev@example.com",
+		"roles":     []string{"lead"},
+		"regions":   []string{"eu"},
+		"auth_time": now.Add(-5 * time.Minute).Unix(),
+		"exp":       now.Add(time.Hour).Unix(),
+	})
+	req := httptest.NewRequest(http.MethodPost, "/", nil)
+	req.Header.Set("Authorization", "Bearer "+cliTok)
+	p, err := authn.Authenticate(t.Context(), req)
+	if err != nil {
+		t.Fatalf("ES256 auth failed: %v", err)
+	}
+	if p.Channel != ChannelCLIJWT || p.AuthMode != "oidc-jwt" || p.ID != "dev@example.com" {
+		t.Fatalf("unexpected CLI principal: %+v", p)
+	}
+
+	// AGENT_OBO JWT (RS256 with RFC 8693 act claim)
+	oboTok := signRS256(map[string]any{
+		"iss":   "https://idp.example.com",
+		"aud":   []string{"converge-eu"},
+		"sub":   "u-123",
+		"email": "dev@example.com",
+		"act":   map[string]string{"sub": "ide-agent"},
+		"exp":   now.Add(time.Hour).Unix(),
+	})
+	oboReq := httptest.NewRequest(http.MethodPost, "/", nil)
+	oboReq.Header.Set("Authorization", "Bearer "+oboTok)
+	oboP, err := authn.Authenticate(t.Context(), oboReq)
+	if err != nil {
+		t.Fatalf("RS256 OBO auth failed: %v", err)
+	}
+	if oboP.Channel != ChannelAgentOBO || oboP.DelegatedByAgent != "ide-agent" {
+		t.Fatalf("unexpected OBO principal: %+v", oboP)
+	}
+
+	// Wrong audience rejected.
+	wrongAudTok := signES256(map[string]any{
+		"iss": "https://idp.example.com",
+		"aud": "converge-us",
+		"sub": "u-123",
+		"exp": now.Add(time.Hour).Unix(),
+	})
+	badReq := httptest.NewRequest(http.MethodPost, "/", nil)
+	badReq.Header.Set("Authorization", "Bearer "+wrongAudTok)
+	if _, err := authn.Authenticate(t.Context(), badReq); !errors.Is(err, ErrInvalidToken) {
+		t.Fatalf("expected ErrInvalidToken on wrong audience, got %v", err)
+	}
+}
+
+func TestCLITokenAndMCPRejectedOnCriticalGates(t *testing.T) {
+	eng, err := NewPolicyEngine(DefaultPolicy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 17, 15, 0, 0, 0, time.UTC)
+
+	criticalActions := []Action{
+		ActionPlanApprove,
+		ActionChangeMerge,
+		ActionFlagsWrite,
+		ActionCanaryReset,
+		ActionFleetRollout,
+		ActionMissionRedact,
+	}
+
+	for _, channel := range []CallerChannel{ChannelCLIJWT, ChannelAgentOBO} {
+		for _, act := range criticalActions {
+			dec, err := eng.Authorize(t.Context(), AuthzRequest{
+				Principal: Principal{
+					ID:          "admin@example.com",
+					Kind:        PrincipalHuman,
+					Channel:     channel,
+					AuthTime:    now.Add(-2 * time.Minute),
+					GlobalRoles: []string{"platform-admin"},
+				},
+				Action:              act,
+				ResourceID:          "res-1",
+				ConfirmationBaseURL: "https://studio.example.com",
+				Now:                 now,
+			})
+			if err != nil {
+				t.Fatalf("Authorize error: %v", err)
+			}
+			if dec.Allowed || dec.Code != "HUMAN_CONFIRMATION_REQUIRED" || dec.ConfirmationURL == "" {
+				t.Fatalf("channel=%s action=%s: expected HUMAN_CONFIRMATION_REQUIRED + ConfirmationURL, got %+v", channel, act, dec)
+			}
+		}
+	}
+
+	// Interactive web session succeeds on critical gates.
+	for _, act := range criticalActions {
+		dec, err := eng.Authorize(t.Context(), AuthzRequest{
+			Principal: Principal{
+				ID:          "admin@example.com",
+				Kind:        PrincipalHuman,
+				Channel:     ChannelWebInteractive,
+				AuthTime:    now.Add(-2 * time.Minute),
+				GlobalRoles: []string{"platform-admin"},
+			},
+			Action: act,
+			Now:    now,
+		})
+		if err != nil {
+			t.Fatalf("Authorize error: %v", err)
+		}
+		if !dec.Allowed {
+			t.Fatalf("expected WEB_INTERACTIVE to pass action=%s, got %+v", act, dec)
+		}
+	}
+}
+
+func TestTenantScopeIsolationAnd404Masking(t *testing.T) {
+	eng, err := NewPolicyEngine(DefaultPolicy())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	hospAUser := Principal{
+		ID:          "alice@example.com",
+		Kind:        PrincipalHuman,
+		Channel:     ChannelWebInteractive,
+		ScopedRoles: map[string]string{"team:platform": "engineer", "tenant:hosp-a": "lead"},
+	}
+
+	// Allowed on hosp-a, denied on hosp-b.
+	decA, err := eng.Authorize(t.Context(), AuthzRequest{
+		Principal: hospAUser,
+		Action:    ActionMissionRead,
+		Team:      "platform",
+		TenantID:  "hosp-a",
+	})
+	if err != nil || !decA.Allowed {
+		t.Fatalf("expected hosp-a read allowed, got %+v err=%v", decA, err)
+	}
+
+	decB, err := eng.Authorize(t.Context(), AuthzRequest{
+		Principal: hospAUser,
+		Action:    ActionMissionRead,
+		Team:      "platform",
+		TenantID:  "hosp-b",
+	})
+	if err != nil || decB.Allowed || decB.Code != "TENANT_ACCESS_DENIED" {
+		t.Fatalf("expected TENANT_ACCESS_DENIED for hosp-b, got %+v err=%v", decB, err)
+	}
+
+	// Security auditor has global read across tenants.
+	auditor := Principal{
+		ID:          "sec@example.com",
+		Kind:        PrincipalHuman,
+		Channel:     ChannelWebInteractive,
+		GlobalRoles: []string{"security-auditor"},
+	}
+	decAudit, err := eng.Authorize(t.Context(), AuthzRequest{
+		Principal: auditor,
+		Action:    ActionMissionRead,
+		Team:      "platform",
+		TenantID:  "hosp-b",
+	})
+	if err != nil || !decAudit.Allowed {
+		t.Fatalf("expected security-auditor global read, got %+v err=%v", decAudit, err)
+	}
+
+	rs, err := eng.ReadScope(t.Context(), hospAUser)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rs.GlobalRead || len(rs.ReadableTenants) != 1 || rs.ReadableTenants[0] != "hosp-a" || len(rs.ReadableTeams) != 1 || rs.ReadableTeams[0] != "platform" {
+		t.Fatalf("unexpected ReadScope: %+v", rs)
+	}
+}
+
+func TestPolicyEngine_SoD_FreshAuth_Inheritance_Predicates_AndExplain(t *testing.T) {
+	eng, err := NewPolicyEngine(DefaultPolicy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 17, 15, 0, 0, 0, time.UTC)
+
+	// Non-self-approval on merge & Tier 3 plan ack.
+	lead := Principal{
+		ID:          "lead@example.com",
+		Kind:        PrincipalHuman,
+		Channel:     ChannelWebInteractive,
+		AuthTime:    now.Add(-5 * time.Minute),
+		ScopedRoles: map[string]string{"team:platform": "lead"},
+	}
+	if d, _ := eng.Authorize(t.Context(), AuthzRequest{
+		Principal:   lead,
+		Action:      ActionChangeMerge,
+		Team:        "platform",
+		AuthorActor: "lead@example.com",
+		Now:         now,
+	}); d.Allowed || d.Code != "SEPARATION_OF_DUTIES" {
+		t.Fatalf("expected SEPARATION_OF_DUTIES on self-merge, got %+v", d)
+	}
+	if d, _ := eng.Authorize(t.Context(), AuthzRequest{
+		Principal:     lead,
+		Action:        ActionPlanApprove,
+		Team:          "platform",
+		Tier:          converge.AutonomyTier3HighAssurance,
+		ProposerActor: "lead@example.com",
+		Now:           now,
+	}); d.Allowed || d.Code != "SEPARATION_OF_DUTIES" {
+		t.Fatalf("expected SEPARATION_OF_DUTIES on Tier 3 self plan-ack, got %+v", d)
+	}
+
+	// Fresh auth check (flags:write requires <= 15m).
+	staleAdmin := Principal{
+		ID:          "admin@example.com",
+		Kind:        PrincipalHuman,
+		Channel:     ChannelWebInteractive,
+		AuthTime:    now.Add(-30 * time.Minute),
+		GlobalRoles: []string{"platform-admin"},
+	}
+	if d, _ := eng.Authorize(t.Context(), AuthzRequest{
+		Principal: staleAdmin,
+		Action:    ActionFlagsWrite,
+		Now:       now,
+	}); d.Allowed || d.Code != "FRESH_AUTH_REQUIRED" {
+		t.Fatalf("expected FRESH_AUTH_REQUIRED, got %+v", d)
+	}
+
+	// Engineer inherits spec-contributor (which denies task:*) but explicitly allows task:submit.
+	engUser := Principal{
+		ID:          "eng@example.com",
+		Kind:        PrincipalHuman,
+		Channel:     ChannelWebInteractive,
+		ScopedRoles: map[string]string{"team:platform": "engineer"},
+	}
+	if d, _ := eng.Authorize(t.Context(), AuthzRequest{
+		Principal:      engUser,
+		Action:         ActionTaskSubmit,
+		Team:           "platform",
+		Tier:           converge.AutonomyTier2MultiRepo,
+		BudgetCentsUSD: 300,
+	}); !d.Allowed {
+		t.Fatalf("expected engineer task:submit allowed, got %+v", d)
+	}
+	// Tier 3 exceeds engineer max_tier.
+	if d, _ := eng.Authorize(t.Context(), AuthzRequest{
+		Principal: engUser,
+		Action:    ActionTaskSubmit,
+		Team:      "platform",
+		Tier:      converge.AutonomyTier3HighAssurance,
+	}); d.Allowed || d.Code != "TIER_EXCEEDED" {
+		t.Fatalf("expected TIER_EXCEEDED for engineer at Tier 3, got %+v", d)
+	}
+
+	// Explain returns trace and JIT elevation hint for fleet:rollout.
+	exp, err := eng.Explain(t.Context(), AuthzRequest{
+		Principal: Principal{
+			ID:          "eng@example.com",
+			Kind:        PrincipalHuman,
+			Channel:     ChannelWebInteractive,
+			GlobalRoles: []string{"viewer"},
+		},
+		Action: ActionFleetRollout,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exp.Decision.Allowed || exp.Decision.RequiredRole != "factory-fleet-operator" || exp.Decision.ElevationHint == "" || len(exp.EvaluationTrace) == 0 {
+		t.Fatalf("unexpected ExplainResult: %+v", exp)
+	}
+
+	// Pure-Go force_restricted_when predicate check.
+	if got := eng.effectiveVisibility(AuthzRequest{Visibility: VisibilityOrgWide, Environment: "prd"}); got != VisibilityRestricted {
+		t.Fatalf("expected prd forced restricted, got %q", got)
+	}
+	if got := eng.effectiveVisibility(AuthzRequest{Visibility: VisibilityOrgWide, Environment: "dev", Priority: converge.PriorityP0Security}); got != VisibilityRestricted {
+		t.Fatalf("expected P0 forced restricted, got %q", got)
+	}
+}
+
+func TestCheckSameOriginCSRF(t *testing.T) {
+	allowed := []string{"https://studio.example.com"}
+
+	good := httptest.NewRequest(http.MethodPost, "https://studio.example.com/rpc", nil)
+	good.Host = "studio.example.com"
+	good.Header.Set("Origin", "https://studio.example.com")
+	good.Header.Set("Sec-Fetch-Site", "same-origin")
+	if err := CheckSameOriginCSRF(good, allowed); err != nil {
+		t.Fatalf("expected valid same-origin request, got %v", err)
+	}
+
+	crossSite := httptest.NewRequest(http.MethodPost, "https://studio.example.com/rpc", nil)
+	crossSite.Host = "studio.example.com"
+	crossSite.Header.Set("Origin", "https://evil.example.com")
+	crossSite.Header.Set("Sec-Fetch-Site", "cross-site")
+	if err := CheckSameOriginCSRF(crossSite, allowed); !errors.Is(err, ErrCSRFFailed) {
+		t.Fatalf("expected ErrCSRFFailed on cross-site request, got %v", err)
+	}
+
+	missing := httptest.NewRequest(http.MethodPost, "https://studio.example.com/rpc", nil)
+	if err := CheckSameOriginCSRF(missing, allowed); !errors.Is(err, ErrCSRFFailed) {
+		t.Fatalf("expected ErrCSRFFailed on missing origin headers, got %v", err)
+	}
+}
+
+func TestPolicyEngine_MultiTenantEscalationAndUnmappedRepoLeak(t *testing.T) {
+	eng, err := NewPolicyEngine(DefaultPolicy())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Principal holds team:platform=[engineer] AND tenant:hosp-a=[viewer].
+	// Must be allowed mission:read on tenant:hosp-a, but DENIED task:submit on tenant:hosp-a.
+	mixedUser := Principal{
+		ID:      "mixed@example.com",
+		Kind:    PrincipalHuman,
+		Channel: ChannelWebInteractive,
+		ScopedRoles: map[string]string{
+			"team:platform": "engineer",
+			"tenant:hosp-a": "viewer",
+		},
+	}
+	if d, err := eng.Authorize(t.Context(), AuthzRequest{
+		Principal: mixedUser,
+		Action:    ActionMissionRead,
+		Team:      "platform",
+		TenantID:  "hosp-a",
+	}); err != nil || !d.Allowed {
+		t.Fatalf("expected viewer grant on tenant:hosp-a to allow mission:read, got %+v err=%v", d, err)
+	}
+	if d, err := eng.Authorize(t.Context(), AuthzRequest{
+		Principal: mixedUser,
+		Action:    ActionTaskSubmit,
+		Team:      "platform",
+		TenantID:  "hosp-a",
+	}); err != nil || d.Allowed {
+		t.Fatalf("expected team:platform engineer NOT to escalate onto tenant:hosp-a viewer grant, got %+v err=%v", d, err)
+	}
+
+	// Principal with scope:scoped role ("engineer") in GlobalRoles must NOT authorize unmapped repos (Team == "").
+	scopedInGlobal := Principal{
+		ID:          "unmapped@example.com",
+		Kind:        PrincipalHuman,
+		Channel:     ChannelWebInteractive,
+		GlobalRoles: []string{"engineer"},
+	}
+	if d, err := eng.Authorize(t.Context(), AuthzRequest{
+		Principal: scopedInGlobal,
+		Action:    ActionTaskSubmit,
+		RepoPath:  "acme/unmapped",
+	}); err != nil || d.Allowed {
+		t.Fatalf("expected scope:scoped role in GlobalRoles to be denied on unmapped repo, got %+v err=%v", d, err)
+	}
+}
+
+func TestDefaultPolicy_ControlWaveGuardrails(t *testing.T) {
+	eng, err := NewPolicyEngine(DefaultPolicy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	ctx := t.Context()
+
+	// AGENT_OBO / CLI_JWT / stale AuthTime MUST be denied on fleet:control_wave.
+	for _, tc := range []struct {
+		name      string
+		principal Principal
+		wantCode  string
+	}{
+		{
+			name: "agent_obo_denied",
+			principal: Principal{
+				ID:          "fleet@example.com",
+				Kind:        PrincipalHuman,
+				Channel:     ChannelAgentOBO,
+				AuthTime:    now,
+				GlobalRoles: []string{"factory-fleet-operator"},
+			},
+			wantCode: "HUMAN_CONFIRMATION_REQUIRED",
+		},
+		{
+			name: "cli_jwt_requires_web",
+			principal: Principal{
+				ID:          "fleet@example.com",
+				Kind:        PrincipalHuman,
+				Channel:     ChannelCLIJWT,
+				AuthTime:    now,
+				GlobalRoles: []string{"factory-fleet-operator"},
+			},
+			wantCode: "HUMAN_CONFIRMATION_REQUIRED",
+		},
+		{
+			name: "stale_auth_time",
+			principal: Principal{
+				ID:          "fleet@example.com",
+				Kind:        PrincipalHuman,
+				Channel:     ChannelWebInteractive,
+				AuthTime:    now.Add(-30 * time.Minute),
+				GlobalRoles: []string{"factory-fleet-operator"},
+			},
+			wantCode: "FRESH_AUTH_REQUIRED",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, err := eng.Authorize(ctx, AuthzRequest{
+				Principal: tc.principal,
+				Action:    ActionFleetControlWave,
+			})
+			if err != nil || d.Allowed || d.Code != tc.wantCode {
+				t.Fatalf("expected denied (%s) on fleet:control_wave, got %+v err=%v", tc.wantCode, d, err)
+			}
+		})
+	}
+
+	// Fresh WEB_INTERACTIVE human operator succeeds.
+	d, err := eng.Authorize(ctx, AuthzRequest{
+		Principal: Principal{
+			ID:          "fleet@example.com",
+			Kind:        PrincipalHuman,
+			Channel:     ChannelWebInteractive,
+			AuthTime:    now,
+			GlobalRoles: []string{"factory-fleet-operator"},
+		},
+		Action: ActionFleetControlWave,
+	})
+	if err != nil || !d.Allowed {
+		t.Fatalf("expected fresh WEB_INTERACTIVE fleet:control_wave allowed, got %+v err=%v", d, err)
+	}
+}

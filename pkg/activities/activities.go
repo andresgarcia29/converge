@@ -2,7 +2,11 @@ package activities
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -11,6 +15,8 @@ import (
 	"go.temporal.io/sdk/temporal"
 
 	"github.com/divergedev/converge/pkg/converge"
+	"github.com/divergedev/converge/pkg/index"
+	"github.com/divergedev/converge/pkg/residency"
 )
 
 // ControlFlags represents emergency kill switches checked before mutations.
@@ -97,12 +103,17 @@ type DigestReporter interface {
 
 // AuditRecord stores zero-snippet provenance hashes and metadata for compliance archiving.
 type AuditRecord struct {
-	Timestamp time.Time            `json:"timestamp"`
-	Order     converge.WorkOrder   `json:"workOrder"`
-	Proof     converge.ProofBundle `json:"proofBundle"`
-	Outcome   string               `json:"outcome"`
-	ChangeID  string               `json:"changeId,omitempty"`
-	Reason    string               `json:"reason,omitempty"`
+	Timestamp           time.Time            `json:"timestamp"`
+	Order               converge.WorkOrder   `json:"workOrder"`
+	Proof               converge.ProofBundle `json:"proofBundle"`
+	Outcome             string               `json:"outcome"`
+	ChangeID            string               `json:"changeId,omitempty"`
+	Reason              string               `json:"reason,omitempty"`
+	IntentSummarySHA256 string               `json:"intentSummarySha256,omitempty"`
+	ReasonCode          string               `json:"reasonCode,omitempty"`
+	DataRegion          string               `json:"dataRegion,omitempty"`
+	AuthMode            string               `json:"authMode,omitempty"`
+	Actor               string               `json:"actor,omitempty"`
 }
 
 // AuditArchiver writes immutable zero-snippet provenance records.
@@ -145,6 +156,12 @@ type Activities struct {
 	ProofCollector           ProofCollector
 	TraceSink                converge.TraceSink
 	Janitor                  JanitorSweeper
+	Residency                *residency.Config
+	RunIndex                 index.RunIndex
+	Stream                   index.StreamBroker
+	MissionIndex             index.MissionIndex
+	MissionStream            index.MissionStreamBroker
+	Milestones               MilestoneNotifier
 	OnAudit                  func(rec AuditRecord)
 	OnAutoMergeDenial        func(reason string)
 	OnSandboxComplete        func(res converge.SandboxResult, err error)
@@ -551,4 +568,166 @@ func (a *Activities) RecordTraceEvent(ctx context.Context, ev converge.TraceEven
 		return nil
 	}
 	return a.TraceSink.Record(ctx, ev)
+}
+
+// ValidateRepoRegionRequest identifies a repository and its data_region for cell residency enforcement.
+type ValidateRepoRegionRequest struct {
+	RepoPath   string `json:"repoPath,omitempty"`
+	DataRegion string `json:"dataRegion,omitempty"`
+}
+
+// ValidateRepoRegion enforces configured cell residency on repository data_region when present.
+func (a *Activities) ValidateRepoRegion(_ context.Context, req ValidateRepoRegionRequest) error {
+	if a.Residency == nil {
+		return nil
+	}
+	if err := residency.CheckRepoRegion(a.Residency, req.DataRegion); err != nil {
+		return temporal.NewNonRetryableApplicationError(err.Error(), "ERR_RESIDENCY", err)
+	}
+	return nil
+}
+
+// UpsertRunSnapshot idempotently projects workflow state into RunIndex (no-op when RunIndex is nil).
+func (a *Activities) UpsertRunSnapshot(ctx context.Context, rec index.RunRecord) error {
+	if a.RunIndex == nil {
+		return nil
+	}
+	if rec.IntentSummarySHA256 == "" && len(rec.SnapshotJSON) > 0 {
+		sum := sha256.Sum256(rec.SnapshotJSON)
+		rec.IntentSummarySHA256 = hex.EncodeToString(sum[:])
+	}
+	return a.RunIndex.UpsertRun(ctx, rec)
+}
+
+// AppendRunEventRequest appends a workflow timeline event into RunIndex and notifies StreamBroker.
+type AppendRunEventRequest struct {
+	WorkflowID  string          `json:"workflowId"`
+	EventType   string          `json:"eventType"`
+	PayloadJSON json.RawMessage `json:"payloadJson,omitempty"`
+}
+
+// AppendRunEvent persists an execution event to RunIndex and publishes to StreamBroker (no-op when RunIndex is nil).
+func (a *Activities) AppendRunEvent(ctx context.Context, req AppendRunEventRequest) error {
+	if a.RunIndex == nil {
+		return nil
+	}
+	ev, err := a.RunIndex.AppendRunEvent(ctx, req.WorkflowID, req.EventType, req.PayloadJSON)
+	if err != nil {
+		return err
+	}
+	if a.Stream != nil {
+		_ = a.Stream.Publish(ctx, req.WorkflowID, ev)
+	}
+	return nil
+}
+
+// UpsertMissionSnapshot idempotently projects mission state into MissionIndex (no-op when MissionIndex is nil).
+func (a *Activities) UpsertMissionSnapshot(ctx context.Context, rec index.MissionRecord) error {
+	if a.MissionIndex == nil {
+		return nil
+	}
+	return a.MissionIndex.UpsertMission(ctx, rec)
+}
+
+// AppendMissionEventRequest appends a timeline message to MissionIndex and notifies MissionStreamBroker.
+type AppendMissionEventRequest struct {
+	MissionID          string          `json:"missionId"`
+	Role               string          `json:"role"` // human | planner | system
+	Actor              string          `json:"actor"`
+	BodyMarkdown       string          `json:"bodyMarkdown"`
+	StructuredCardJSON json.RawMessage `json:"structuredCardJson,omitempty"`
+}
+
+// AppendMissionEvent persists a mission timeline message and publishes to MissionStreamBroker (no-op when nil).
+func (a *Activities) AppendMissionEvent(ctx context.Context, req AppendMissionEventRequest) error {
+	if a.MissionIndex == nil {
+		return nil
+	}
+	msg, err := a.MissionIndex.AppendMissionMessage(ctx, index.MissionMessageRecord{
+		MissionID:          req.MissionID,
+		Role:               req.Role,
+		Actor:              req.Actor,
+		BodyMarkdown:       req.BodyMarkdown,
+		StructuredCardJSON: req.StructuredCardJSON,
+	})
+	if err != nil {
+		return err
+	}
+	if a.MissionStream != nil {
+		_ = a.MissionStream.PublishMission(ctx, req.MissionID, msg)
+	}
+	return nil
+}
+
+// MilestoneStage bounds the lifecycle stages emitted by the 1-way zero-PII MilestoneNotifier.
+type MilestoneStage string
+
+const (
+	MilestoneStagePlanReady MilestoneStage = "PLAN_READY"
+	MilestoneStageEscalated MilestoneStage = "ESCALATED"
+	MilestoneStageMerged    MilestoneStage = "MERGED"
+	MilestoneStageConverged MilestoneStage = "CONVERGED"
+)
+
+// MilestoneEvent is a strict Class B notification payload containing zero free-text PII/PHI.
+type MilestoneEvent struct {
+	EventID    string         `json:"eventId"`
+	MissionID  string         `json:"missionId,omitempty"`
+	WorkflowID string         `json:"workflowId,omitempty"`
+	RepoPath   string         `json:"repoPath,omitempty"`
+	Stage      MilestoneStage `json:"stage"`
+	Outcome    string         `json:"outcome,omitempty"`
+	DataRegion string         `json:"dataRegion,omitempty"`
+	StudioURL  string         `json:"studioUrl,omitempty"`
+	ChangeURL  string         `json:"changeUrl,omitempty"`
+	OccurredAt time.Time      `json:"occurredAt"`
+}
+
+// MilestoneNotifier delivers 1-way zero-PII lifecycle events to external notification sinks.
+type MilestoneNotifier interface {
+	NotifyMilestone(ctx context.Context, ev MilestoneEvent) error
+}
+
+// NotifyMilestone emits a validated zero-PII milestone notification (no-op when Milestones == nil).
+func (a *Activities) NotifyMilestone(ctx context.Context, ev MilestoneEvent) error {
+	switch ev.Stage {
+	case MilestoneStagePlanReady, MilestoneStageEscalated, MilestoneStageMerged, MilestoneStageConverged:
+	default:
+		return temporal.NewNonRetryableApplicationError(
+			fmt.Sprintf("invalid milestone stage %q", ev.Stage),
+			"ERR_MILESTONE_INVALID",
+			nil,
+		)
+	}
+	if strings.TrimSpace(ev.WorkflowID) == "" && strings.TrimSpace(ev.MissionID) == "" {
+		return temporal.NewNonRetryableApplicationError(
+			"milestone event requires workflowId or missionId",
+			"ERR_MILESTONE_INVALID",
+			nil,
+		)
+	}
+	ev.StudioURL = sanitizeMilestoneURL(ev.StudioURL)
+	ev.ChangeURL = sanitizeMilestoneURL(ev.ChangeURL)
+	if ev.OccurredAt.IsZero() {
+		ev.OccurredAt = time.Now().UTC()
+	}
+	if a.Milestones == nil {
+		return nil
+	}
+	return a.Milestones.NotifyMilestone(ctx, ev)
+}
+
+func sanitizeMilestoneURL(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	u.User = nil
+	u.RawQuery = ""
+	u.Fragment = ""
+	return u.String()
 }

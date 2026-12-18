@@ -43,15 +43,21 @@ func TestProtoNDJSONArchiver_ChainVerifyTamperAndReopen(t *testing.T) {
 				Status:      converge.ProofProven,
 			}},
 		},
-		Outcome:  "MERGED",
-		ChangeID: "19",
-		Reason:   "auto-merged",
+		Outcome:             "MERGED",
+		ChangeID:            "19",
+		Reason:              "auto-merged",
+		IntentSummarySHA256: "precomputed",
+		ReasonCode:          "auto_merged",
+		DataRegion:          "eu",
+		AuthMode:            "gateway-sso",
+		Actor:               "user@example.com",
 	}
 	rec2 := rec1
 	rec2.Timestamp = rec1.Timestamp.Add(time.Minute)
 	rec2.Outcome = "ESCALATED"
 	rec2.Reason = "awaiting human approval"
 
+	rec1.ReasonCode = "auto-merged" // NormalizeAuditReason preserves on Archive; round-trip checks exact proto fidelity.
 	if rt := AuditRecordFromProto(AuditRecordToProto(rec1)); !reflect.DeepEqual(rt, rec1) {
 		t.Fatalf("AuditRecord round-trip mismatch:\ngot:  %+v\nwant: %+v", rt, rec1)
 	}

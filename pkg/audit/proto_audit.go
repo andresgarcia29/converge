@@ -23,8 +23,12 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
-// ProtoAuditSchemaVersion identifies the protobuf-backed hash-chained NDJSON schema.
-const ProtoAuditSchemaVersion = "converge.v1.AuditChainRecord"
+const (
+	// ProtoAuditSchemaVersion identifies the zero-free-text protobuf-backed hash-chained NDJSON schema.
+	ProtoAuditSchemaVersion = "converge.v1.AuditChainRecord.v2"
+	// LegacyProtoAuditSchemaVersion identifies v0.14/v0.15 protobuf audit records accepted by VerifyProtoChain.
+	LegacyProtoAuditSchemaVersion = "converge.v1.AuditChainRecord"
+)
 
 var (
 	deterministicProtoMarshal = proto.MarshalOptions{Deterministic: true}
@@ -39,12 +43,17 @@ func AuditRecordToProto(rec activities.AuditRecord) *convergev1.AuditRecord {
 		ts = timestamppb.New(rec.Timestamp.UTC())
 	}
 	return &convergev1.AuditRecord{
-		Order:     converge.WorkOrderToProto(rec.Order),
-		Proof:     converge.ProofBundleToProto(rec.Proof),
-		Outcome:   rec.Outcome,
-		Reason:    rec.Reason,
-		ChangeId:  rec.ChangeID,
-		Timestamp: ts,
+		Order:               converge.WorkOrderToProto(rec.Order),
+		Proof:               converge.ProofBundleToProto(rec.Proof),
+		Outcome:             rec.Outcome,
+		Reason:              rec.Reason,
+		ChangeId:            rec.ChangeID,
+		Timestamp:           ts,
+		DataRegion:          rec.DataRegion,
+		AuthMode:            rec.AuthMode,
+		IntentSummarySha256: rec.IntentSummarySHA256,
+		ReasonCode:          rec.ReasonCode,
+		Actor:               rec.Actor,
 	}
 }
 
@@ -54,11 +63,16 @@ func AuditRecordFromProto(p *convergev1.AuditRecord) activities.AuditRecord {
 		return activities.AuditRecord{}
 	}
 	out := activities.AuditRecord{
-		Order:    converge.WorkOrderFromProto(p.GetOrder()),
-		Proof:    converge.ProofBundleFromProto(p.GetProof()),
-		Outcome:  p.GetOutcome(),
-		Reason:   p.GetReason(),
-		ChangeID: p.GetChangeId(),
+		Order:               converge.WorkOrderFromProto(p.GetOrder()),
+		Proof:               converge.ProofBundleFromProto(p.GetProof()),
+		Outcome:             p.GetOutcome(),
+		Reason:              p.GetReason(),
+		ChangeID:            p.GetChangeId(),
+		DataRegion:          p.GetDataRegion(),
+		AuthMode:            p.GetAuthMode(),
+		IntentSummarySHA256: p.GetIntentSummarySha256(),
+		ReasonCode:          p.GetReasonCode(),
+		Actor:               p.GetActor(),
 	}
 	if p.GetTimestamp() != nil {
 		out.Timestamp = p.GetTimestamp().AsTime().UTC()
@@ -125,6 +139,7 @@ func (a *ProtoNDJSONArchiver) Archive(ctx context.Context, rec activities.AuditR
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	rec = SanitizeForWORM(rec)
 	if rec.Timestamp.IsZero() {
 		rec.Timestamp = time.Now().UTC()
 	} else {
@@ -196,7 +211,9 @@ func verifyProtoChainTail(r io.Reader) (int, string, error) {
 		if err := protoAuditUnmarshal.Unmarshal(line, entry); err != nil {
 			return count, "", fmt.Errorf("%w: line %d decode: %v", ErrChainBroken, lineNo, err)
 		}
-		if entry.GetSchemaVersion() != ProtoAuditSchemaVersion {
+		switch entry.GetSchemaVersion() {
+		case ProtoAuditSchemaVersion, LegacyProtoAuditSchemaVersion:
+		default:
 			return count, "", fmt.Errorf("%w: line %d unexpected schema version %q", ErrChainBroken, lineNo, entry.GetSchemaVersion())
 		}
 		if entry.GetIndex() != expectedIndex {
