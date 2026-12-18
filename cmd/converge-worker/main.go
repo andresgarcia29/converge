@@ -25,9 +25,11 @@ import (
 	"github.com/divergedev/converge/pkg/converge"
 	"github.com/divergedev/converge/pkg/egress"
 	"github.com/divergedev/converge/pkg/index"
+	"github.com/divergedev/converge/pkg/ingest"
 	"github.com/divergedev/converge/pkg/inspector"
 	"github.com/divergedev/converge/pkg/janitor"
 	"github.com/divergedev/converge/pkg/metrics"
+	"github.com/divergedev/converge/pkg/planner"
 	"github.com/divergedev/converge/pkg/policy"
 	"github.com/divergedev/converge/pkg/residency"
 	"github.com/divergedev/converge/pkg/sandbox"
@@ -50,6 +52,8 @@ type WorkerConfig struct {
 	SandboxTaskQueue            string
 	IndexDriver                 string
 	IndexDSN                    string
+	PlannerEndpoint             string
+	PlannerModel                string
 	PolicyFile                  string
 	AuthzPolicyFile             string
 	ResidencyFile               string
@@ -122,6 +126,8 @@ func ParseFlags(args []string) (WorkerConfig, error) {
 	fs.StringVar(&cfg.SandboxTaskQueue, "sandbox-task-queue", "", "Optional Temporal task queue for isolated sandbox activities")
 	fs.StringVar(&cfg.IndexDriver, "index-driver", cfg.IndexDriver, "RunIndex storage driver (memory|sqlite|postgres)")
 	fs.StringVar(&cfg.IndexDSN, "index-dsn", "", "RunIndex database DSN (required for postgres; optional path for sqlite)")
+	fs.StringVar(&cfg.PlannerEndpoint, "planner-endpoint", "", "Optional regional OpenAI-compatible LLM endpoint for SpecPlanner")
+	fs.StringVar(&cfg.PlannerModel, "planner-model", "", "Model name passed to HTTP SpecPlanner when --planner-endpoint is set")
 	fs.StringVar(&cfg.PolicyFile, "policy-file", "", "Path to JSON repository policy file")
 	fs.StringVar(&cfg.AuthzPolicyFile, "authz-policy-file", "", "Path to YAML/JSON AuthzPolicy file")
 	fs.StringVar(&cfg.ResidencyFile, "residency-file", "", "Path to YAML/JSON ResidencyConfig file")
@@ -209,6 +215,9 @@ func (c WorkerConfig) Validate() error {
 		}
 	default:
 		return fmt.Errorf("unsupported vcs-provider %q (expected gitlab or github)", c.VCSProvider)
+	}
+	if strings.TrimSpace(c.PlannerEndpoint) != "" && !isValidHTTPURL(c.PlannerEndpoint) {
+		return errors.New("planner-endpoint must be a valid HTTP(S) URL")
 	}
 	for flagName, raw := range map[string]string{
 		"sandbox-endpoint":   c.SandboxEndpoint,
@@ -383,13 +392,33 @@ func run(ctx context.Context, args []string) error {
 	if runIdx != nil {
 		defer func() { _ = runIdx.Close() }()
 	}
+	missionIdx, _ := runIdx.(index.MissionIndex)
+	missionStream, _ := streamBroker.(index.MissionStreamBroker)
+
+	var specPlanner planner.SpecPlanner = planner.NewHeuristicPlanner()
+	if strings.TrimSpace(cfg.PlannerEndpoint) != "" {
+		hp, err := planner.NewHTTPPlanner(planner.HTTPPlannerConfig{
+			Endpoint:  cfg.PlannerEndpoint,
+			Model:     cfg.PlannerModel,
+			APIKey:    os.Getenv("CONVERGE_PLANNER_API_KEY"),
+			Residency: residencyCfg,
+			Budget:    budgetStore,
+		})
+		if err != nil {
+			return fmt.Errorf("init http planner: %w", err)
+		}
+		specPlanner = hp
+	}
+	readBroker := ingest.NewReadBroker(nil, &ingest.UploadConnector{}, &ingest.VCSChangeConnector{}, &ingest.APIContractConnector{})
 
 	var notePoster *vcs.GitLabNotePoster
 	acts := &activities.Activities{
-		Budget:       budgetStore,
-		Control:      circuitBreaker,
-		RunIndex:     runIdx,
-		Stream:       streamBroker,
+		Budget:        budgetStore,
+		Control:       circuitBreaker,
+		RunIndex:      runIdx,
+		Stream:        streamBroker,
+		MissionIndex:  missionIdx,
+		MissionStream: missionStream,
 		Janitor:      janitorSweeper,
 		LeaseEnsurer: cvClient,
 		Residency:    residencyCfg,
@@ -482,13 +511,18 @@ func run(ctx context.Context, args []string) error {
 	}
 	if len(authenticators) > 0 {
 		apiServer = api.NewServer(api.Config{
-			Authenticator: &auth.ChainAuthenticator{Authenticators: authenticators},
-			Authorizer:    authorizer,
-			Residency:     residencyCfg,
-			Controller:    cvClient,
-			ControlFlags:  circuitBreaker,
-			RunIndex:      runIdx,
-			Stream:        streamBroker,
+			Authenticator:     &auth.ChainAuthenticator{Authenticators: authenticators},
+			Authorizer:        authorizer,
+			Residency:         residencyCfg,
+			Controller:        cvClient,
+			ControlFlags:      circuitBreaker,
+			RunIndex:          runIdx,
+			Stream:            streamBroker,
+			MissionController: cvClient,
+			MissionIndex:      missionIdx,
+			MissionStream:     missionStream,
+			ReadBroker:        readBroker,
+			SpecPlanner:       specPlanner,
 		})
 	}
 

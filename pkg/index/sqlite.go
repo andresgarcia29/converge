@@ -43,14 +43,19 @@ func NewSQLiteStore(ctx context.Context, dsn string) (*SQLiteStore, error) {
 			return nil, fmt.Errorf("index/sqlite: pragma %q: %w", pragma, err)
 		}
 	}
-	ddl, err := migrationsFS.ReadFile("migrations/0001_init_sqlite.sql")
-	if err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("index/sqlite: read migration: %w", err)
-	}
-	if _, err := db.ExecContext(ctx, string(ddl)); err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("index/sqlite: apply migration: %w", err)
+	for _, mig := range []string{
+		"migrations/0001_init_sqlite.sql",
+		"migrations/0002_mission_templates_sqlite.sql",
+	} {
+		ddl, err := migrationsFS.ReadFile(mig)
+		if err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("index/sqlite: read migration %s: %w", mig, err)
+		}
+		if _, err := db.ExecContext(ctx, string(ddl)); err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("index/sqlite: apply migration %s: %w", mig, err)
+		}
 	}
 	return &SQLiteStore{
 		db:  db,

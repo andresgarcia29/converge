@@ -19,6 +19,8 @@ import (
 	"github.com/divergedev/converge/pkg/converge"
 	"github.com/divergedev/converge/pkg/dlp"
 	"github.com/divergedev/converge/pkg/index"
+	"github.com/divergedev/converge/pkg/ingest"
+	"github.com/divergedev/converge/pkg/planner"
 	"github.com/divergedev/converge/pkg/residency"
 	"github.com/divergedev/converge/pkg/workflows"
 	sdkclient "go.temporal.io/sdk/client"
@@ -89,6 +91,13 @@ type Config struct {
 	ArtifactReader      ArtifactReader
 	LeaseLister         LeaseLister
 	CatalogLister       CatalogLister
+	MissionController   MissionController
+	MissionIndex        index.MissionIndex
+	MissionStream       index.MissionStreamBroker
+	ReadBroker          *ingest.ReadBroker
+	SpecPlanner         planner.SpecPlanner
+	MergeExecutor       MergeExecutor
+	DAGPlanner          DAGPlanner
 	PreflightChecks     []TaskPreflightCheck
 	MaxBodyBytes        int64
 }

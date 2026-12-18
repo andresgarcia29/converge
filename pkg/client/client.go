@@ -210,3 +210,36 @@ func (c *Client) EnsureRepoLease(ctx context.Context, repoPath, leaseWorkflowID 
 	}
 	return nil
 }
+
+// StartMission starts workflows.MissionWorkflow with duplicate-ID rejection.
+func (c *Client) StartMission(ctx context.Context, in workflows.MissionInput) (sdkclient.WorkflowRun, error) {
+	id := strings.TrimSpace(in.MissionID)
+	if id == "" {
+		return nil, errors.New("MissionInput MissionID is required")
+	}
+	return c.temporal.ExecuteWorkflow(ctx, c.startOptions("wf-"+id), workflows.MissionWorkflow, in)
+}
+
+// SignalMission forwards a lifecycle governance signal to a running MissionWorkflow.
+func (c *Client) SignalMission(ctx context.Context, workflowID, signalName string, arg any) error {
+	if strings.TrimSpace(workflowID) == "" || strings.TrimSpace(signalName) == "" {
+		return errors.New("workflowID and signalName are required")
+	}
+	return c.temporal.SignalWorkflow(ctx, workflowID, "", signalName, arg)
+}
+
+// QueryMissionState reads live governance state from a running MissionWorkflow.
+func (c *Client) QueryMissionState(ctx context.Context, workflowID string) (workflows.MissionStateSnapshot, error) {
+	if strings.TrimSpace(workflowID) == "" {
+		return workflows.MissionStateSnapshot{}, errors.New("workflowID is required")
+	}
+	val, err := c.temporal.QueryWorkflow(ctx, workflowID, "", workflows.QueryMissionState)
+	if err != nil {
+		return workflows.MissionStateSnapshot{}, err
+	}
+	var snap workflows.MissionStateSnapshot
+	if err := val.Get(&snap); err != nil {
+		return workflows.MissionStateSnapshot{}, fmt.Errorf("decode mission state snapshot: %w", err)
+	}
+	return snap, nil
+}

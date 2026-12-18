@@ -12,21 +12,33 @@ import (
 	"github.com/divergedev/converge/pkg/auth"
 )
 
-// MemoryStore is an in-memory, concurrency-safe RunIndex implementation for tests and local runs.
+// MemoryStore is an in-memory, concurrency-safe RunIndex & MissionIndex implementation for tests and local runs.
 type MemoryStore struct {
-	mu          sync.RWMutex
-	runs        map[string]RunRecord
-	events      map[string][]RunEvent
-	authzEvents []AuthzAuditEvent
-	now         func() time.Time
+	mu             sync.RWMutex
+	runs           map[string]RunRecord
+	events         map[string][]RunEvent
+	authzEvents    []AuthzAuditEvent
+	missions       map[string]MissionRecord
+	missionSources map[string]map[string]MissionSourceRecord
+	missionSpecs   map[string]map[int32]MissionSpecVersionRecord
+	missionMsgs    map[string][]MissionMessageRecord
+	reviewThreads  map[string]map[string]ReviewThreadRecord
+	templates      map[string]MissionTemplateRecord
+	now            func() time.Time
 }
 
 // NewMemoryStore constructs an initialized MemoryStore.
 func NewMemoryStore() *MemoryStore {
 	return &MemoryStore{
-		runs:   make(map[string]RunRecord),
-		events: make(map[string][]RunEvent),
-		now:    func() time.Time { return time.Now().UTC() },
+		runs:           make(map[string]RunRecord),
+		events:         make(map[string][]RunEvent),
+		missions:       make(map[string]MissionRecord),
+		missionSources: make(map[string]map[string]MissionSourceRecord),
+		missionSpecs:   make(map[string]map[int32]MissionSpecVersionRecord),
+		missionMsgs:    make(map[string][]MissionMessageRecord),
+		reviewThreads:  make(map[string]map[string]ReviewThreadRecord),
+		templates:      make(map[string]MissionTemplateRecord),
+		now:            func() time.Time { return time.Now().UTC() },
 	}
 }
 
@@ -240,13 +252,19 @@ func (s *MemoryStore) RedactMissionContent(_ context.Context, scope auth.ReadSco
 	targetID = strings.TrimSpace(targetID)
 	now := s.now()
 	var matchedIDs []string
+	var matchedMissions []string
 	var rows int64
 	for wfID, rec := range s.runs {
 		if (rec.WorkflowID == targetID || rec.MissionID == targetID) && ScopeAllows(scope, rec) {
 			matchedIDs = append(matchedIDs, wfID)
 		}
 	}
-	if len(matchedIDs) == 0 {
+	for mID, m := range s.missions {
+		if (m.MissionID == targetID || m.WorkflowID == targetID) && ScopeAllowsMission(scope, m) {
+			matchedMissions = append(matchedMissions, mID)
+		}
+	}
+	if len(matchedIDs) == 0 && len(matchedMissions) == 0 {
 		return RedactResult{}, ErrNotFound
 	}
 	for _, wfID := range matchedIDs {
@@ -263,6 +281,9 @@ func (s *MemoryStore) RedactMissionContent(_ context.Context, scope auth.ReadSco
 			rows++
 		}
 		s.events[wfID] = evs
+	}
+	for _, mID := range matchedMissions {
+		rows += s.redactOneMissionLocked(mID, now)
 	}
 	return RedactResult{
 		TargetID:     targetID,
@@ -296,6 +317,12 @@ func (s *MemoryStore) PurgeExpiredContent(_ context.Context, now time.Time) (int
 			rows++
 		}
 		s.events[wfID] = evs
+	}
+	for mID, m := range s.missions {
+		if m.ContentRedacted || m.ContentExpiresAt == nil || m.ContentExpiresAt.After(now) {
+			continue
+		}
+		rows += s.redactOneMissionLocked(mID, now)
 	}
 	return rows, nil
 }

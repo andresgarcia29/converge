@@ -33,7 +33,9 @@ tla:
 		$(TLA_DIR)/FactoryControlPlane_train_liveness.cfg; do \
 		echo "=== TLC: $$cfg ==="; \
 		tlc -workers auto -metadir "$$tmpdir" -config "$$cfg" $(TLA_SPEC); \
-	done
+	done; \
+	echo "=== TLC: $(TLA_DIR)/MissionGovernance.cfg ==="; \
+	tlc -workers auto -metadir "$$tmpdir" -config $(TLA_DIR)/MissionGovernance.cfg $(TLA_DIR)/MissionGovernance.tla
 
 check: vet lint build test proto-lint tla
 

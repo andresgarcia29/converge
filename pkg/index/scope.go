@@ -234,6 +234,81 @@ func BuildListRunsWhere(dialect SQLDialect, scope auth.ReadScope, filter ListRun
 	return strings.Join(clauses, " AND "), args, argIdx
 }
 
+func normalizeMissionRecord(rec MissionRecord, now time.Time) MissionRecord {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	rec.MissionID = strings.TrimSpace(rec.MissionID)
+	rec.Visibility = strings.ToLower(strings.TrimSpace(rec.Visibility))
+	if rec.Visibility == "" {
+		rec.Visibility = auth.VisibilityTeamScoped
+	}
+	if strings.TrimSpace(rec.Environment) == "" {
+		rec.Environment = "dev"
+	}
+	if strings.TrimSpace(rec.Lane) == "" {
+		rec.Lane = "SPEC"
+	}
+	if strings.TrimSpace(rec.State) == "" {
+		rec.State = "DRAFT"
+	}
+	if rec.UpdatedAt.IsZero() {
+		rec.UpdatedAt = now.UTC()
+	} else {
+		rec.UpdatedAt = rec.UpdatedAt.UTC()
+	}
+	if rec.CreatedAt.IsZero() {
+		rec.CreatedAt = rec.UpdatedAt
+	} else {
+		rec.CreatedAt = rec.CreatedAt.UTC()
+	}
+	return rec
+}
+
+// ScopeAllowsMission reports whether a mission record is readable under scope using identical rules to RunRecord.
+func ScopeAllowsMission(scope auth.ReadScope, rec MissionRecord) bool {
+	return ScopeAllows(scope, RunRecord{
+		DataRegion: rec.DataRegion,
+		Team:       rec.Team,
+		TenantID:   rec.TenantID,
+		Visibility: rec.Visibility,
+	})
+}
+
+// BuildListMissionsWhere builds the parameterized SQL WHERE clause combining ReadScope and ListMissionsFilter.
+func BuildListMissionsWhere(dialect SQLDialect, scope auth.ReadScope, filter ListMissionsFilter, startArg int) (string, []any, int) {
+	scopeWhere, args, argIdx := BuildRunScopeWhere(dialect, scope, startArg)
+	clauses := []string{scopeWhere}
+
+	if len(filter.States) > 0 {
+		phs := make([]string, 0, len(filter.States))
+		for _, s := range filter.States {
+			phs = append(phs, dialect.placeholder(argIdx))
+			args = append(args, strings.TrimSpace(s))
+			argIdx++
+		}
+		clauses = append(clauses, "state IN ("+strings.Join(phs, ", ")+")")
+	}
+	addEq := func(col, val string) {
+		val = strings.TrimSpace(val)
+		if val == "" {
+			return
+		}
+		clauses = append(clauses, col+" = "+dialect.placeholder(argIdx))
+		args = append(args, val)
+		argIdx++
+	}
+	addEq("team", filter.Team)
+	addEq("tenant_id", filter.TenantID)
+	if strings.TrimSpace(filter.DataRegion) != "" {
+		clauses = append(clauses, "LOWER(data_region) = "+dialect.placeholder(argIdx))
+		args = append(args, strings.ToLower(strings.TrimSpace(filter.DataRegion)))
+		argIdx++
+	}
+	addEq("lane", filter.Lane)
+	return strings.Join(clauses, " AND "), args, argIdx
+}
+
 func parsePageOffset(token string) int {
 	if strings.TrimSpace(token) == "" {
 		return 0

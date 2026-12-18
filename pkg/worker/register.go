@@ -19,6 +19,7 @@ func Register(r sdkworker.Registry, acts *activities.Activities) {
 	r.RegisterWorkflow(workflows.FleetRolloutWorkflow)
 	r.RegisterWorkflow(workflows.FactoryRunWorkflow)
 	r.RegisterWorkflow(workflows.JanitorWorkflow)
+	r.RegisterWorkflow(workflows.MissionWorkflow)
 
 	if acts != nil {
 		r.RegisterActivity(acts)

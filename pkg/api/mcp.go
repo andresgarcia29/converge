@@ -160,6 +160,70 @@ func (b *serverMCPBridge) RedactMissionContent(ctx context.Context, req *converg
 	return callMCP(ctx, b.authToken, req, b.srv.RedactMissionContent)
 }
 
+func (b *serverMCPBridge) CreateMission(ctx context.Context, req *convergev1.CreateMissionRequest) (*convergev1.CreateMissionResponse, error) {
+	return callMCP(ctx, b.authToken, req, b.srv.CreateMission)
+}
+
+func (b *serverMCPBridge) ListMissions(ctx context.Context, req *convergev1.ListMissionsRequest) (*convergev1.ListMissionsResponse, error) {
+	return callMCP(ctx, b.authToken, req, b.srv.ListMissions)
+}
+
+func (b *serverMCPBridge) GetMissionDetail(ctx context.Context, req *convergev1.GetMissionDetailRequest) (*convergev1.GetMissionDetailResponse, error) {
+	return callMCP(ctx, b.authToken, req, b.srv.GetMissionDetail)
+}
+
+func (b *serverMCPBridge) AttachMissionSource(ctx context.Context, req *convergev1.AttachMissionSourceRequest) (*convergev1.AttachMissionSourceResponse, error) {
+	return callMCP(ctx, b.authToken, req, b.srv.AttachMissionSource)
+}
+
+func (b *serverMCPBridge) SendMissionChat(ctx context.Context, req *convergev1.SendMissionChatRequest) (*convergev1.SendMissionChatResponse, error) {
+	return callMCP(ctx, b.authToken, req, b.srv.SendMissionChat)
+}
+
+func (b *serverMCPBridge) AnswerClarification(ctx context.Context, req *convergev1.AnswerClarificationRequest) (*convergev1.AnswerClarificationResponse, error) {
+	return callMCP(ctx, b.authToken, req, b.srv.AnswerClarification)
+}
+
+func (b *serverMCPBridge) MarkMissionReady(ctx context.Context, req *convergev1.MarkMissionReadyRequest) (*convergev1.MarkMissionReadyResponse, error) {
+	return callMCP(ctx, b.authToken, req, b.srv.MarkMissionReady)
+}
+
+func (b *serverMCPBridge) ApprovePlan(ctx context.Context, req *convergev1.ApprovePlanRequest) (*convergev1.ApprovePlanResponse, error) {
+	return callMCP(ctx, b.authToken, req, b.srv.ApprovePlan)
+}
+
+func (b *serverMCPBridge) RevisePlan(ctx context.Context, req *convergev1.RevisePlanRequest) (*convergev1.RevisePlanResponse, error) {
+	return callMCP(ctx, b.authToken, req, b.srv.RevisePlan)
+}
+
+func (b *serverMCPBridge) PreviewWorkOrder(ctx context.Context, req *convergev1.PreviewWorkOrderRequest) (*convergev1.PreviewWorkOrderResponse, error) {
+	return callMCP(ctx, b.authToken, req, b.srv.PreviewWorkOrder)
+}
+
+func (b *serverMCPBridge) CreateReviewThread(ctx context.Context, req *convergev1.CreateReviewThreadRequest) (*convergev1.CreateReviewThreadResponse, error) {
+	return callMCP(ctx, b.authToken, req, b.srv.CreateReviewThread)
+}
+
+func (b *serverMCPBridge) SteerTask(ctx context.Context, req *convergev1.SteerTaskRequest) (*convergev1.SteerTaskResponse, error) {
+	return callMCP(ctx, b.authToken, req, b.srv.SteerTask)
+}
+
+func (b *serverMCPBridge) ControlRollout(ctx context.Context, req *convergev1.ControlRolloutRequest) (*convergev1.ControlRolloutResponse, error) {
+	return callMCP(ctx, b.authToken, req, b.srv.ControlRollout)
+}
+
+func (b *serverMCPBridge) ApproveAndMerge(ctx context.Context, req *convergev1.ApproveAndMergeRequest) (*convergev1.ApproveAndMergeResponse, error) {
+	return callMCP(ctx, b.authToken, req, b.srv.ApproveAndMerge)
+}
+
+func (b *serverMCPBridge) ListTemplates(ctx context.Context, req *convergev1.ListTemplatesRequest) (*convergev1.ListTemplatesResponse, error) {
+	return callMCP(ctx, b.authToken, req, b.srv.ListTemplates)
+}
+
+func (b *serverMCPBridge) SaveTemplate(ctx context.Context, req *convergev1.SaveTemplateRequest) (*convergev1.SaveTemplateResponse, error) {
+	return callMCP(ctx, b.authToken, req, b.srv.SaveTemplate)
+}
+
 // MCPHandler adapts Server onto the generated convergev1.ConvergeServiceMCPHandler interface.
 func (s *Server) MCPHandler(authToken string) convergev1.ConvergeServiceMCPHandler {
 	return &serverMCPBridge{srv: s, authToken: authToken}

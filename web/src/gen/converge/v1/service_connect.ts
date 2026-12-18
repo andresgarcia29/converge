@@ -7,6 +7,7 @@ import { AbortChangeRequest, AbortChangeResponse, AbortTaskRequest, AbortTaskRes
 import { MethodKind } from "@bufbuild/protobuf";
 import { ExplainAuthzRequest, ExplainAuthzResponse, GetCallerIdentityRequest, GetCallerIdentityResponse } from "./auth_pb.js";
 import { GetFactorySummaryRequest, GetFactorySummaryResponse, GetRunArtifactRequest, GetRunArtifactResponse, GetRunDetailRequest, GetRunDetailResponse, GetRunDiffRequest, GetRunDiffResponse, ListActionInboxRequest, ListActionInboxResponse, ListCatalogReposRequest, ListCatalogReposResponse, ListLeasesRequest, ListLeasesResponse, ListRunsRequest, ListRunsResponse, RedactMissionContentRequest, RedactMissionContentResponse, ResetCanaryCircuitRequest, ResetCanaryCircuitResponse, SetControlFlagsRequest, SetControlFlagsResponse, VerifyAuditChainRequest, VerifyAuditChainResponse, WatchRunEventsRequest, WatchRunEventsResponse } from "./studio_pb.js";
+import { AnswerClarificationRequest, AnswerClarificationResponse, ApproveAndMergeRequest, ApproveAndMergeResponse, ApprovePlanRequest, ApprovePlanResponse, AttachMissionSourceRequest, AttachMissionSourceResponse, ControlRolloutRequest, ControlRolloutResponse, CreateMissionRequest, CreateMissionResponse, CreateReviewThreadRequest, CreateReviewThreadResponse, GetMissionDetailRequest, GetMissionDetailResponse, ListMissionsRequest, ListMissionsResponse, ListTemplatesRequest, ListTemplatesResponse, MarkMissionReadyRequest, MarkMissionReadyResponse, PreviewWorkOrderRequest, PreviewWorkOrderResponse, RevisePlanRequest, RevisePlanResponse, SaveTemplateRequest, SaveTemplateResponse, SendMissionChatRequest, SendMissionChatResponse, SteerTaskRequest, SteerTaskResponse, WatchMissionRequest, WatchMissionResponse } from "./mission_pb.js";
 
 /**
  * ConvergeService exposes typed ConnectRPC (HTTP/JSON + binary Protobuf) operations
@@ -205,6 +206,159 @@ export const ConvergeService = {
       name: "RedactMissionContent",
       I: RedactMissionContentRequest,
       O: RedactMissionContentResponse,
+      kind: MethodKind.Unary,
+    },
+    /**
+     * @generated from rpc converge.v1.ConvergeService.CreateMission
+     */
+    createMission: {
+      name: "CreateMission",
+      I: CreateMissionRequest,
+      O: CreateMissionResponse,
+      kind: MethodKind.Unary,
+    },
+    /**
+     * @generated from rpc converge.v1.ConvergeService.ListMissions
+     */
+    listMissions: {
+      name: "ListMissions",
+      I: ListMissionsRequest,
+      O: ListMissionsResponse,
+      kind: MethodKind.Unary,
+    },
+    /**
+     * @generated from rpc converge.v1.ConvergeService.GetMissionDetail
+     */
+    getMissionDetail: {
+      name: "GetMissionDetail",
+      I: GetMissionDetailRequest,
+      O: GetMissionDetailResponse,
+      kind: MethodKind.Unary,
+    },
+    /**
+     * @generated from rpc converge.v1.ConvergeService.AttachMissionSource
+     */
+    attachMissionSource: {
+      name: "AttachMissionSource",
+      I: AttachMissionSourceRequest,
+      O: AttachMissionSourceResponse,
+      kind: MethodKind.Unary,
+    },
+    /**
+     * @generated from rpc converge.v1.ConvergeService.SendMissionChat
+     */
+    sendMissionChat: {
+      name: "SendMissionChat",
+      I: SendMissionChatRequest,
+      O: SendMissionChatResponse,
+      kind: MethodKind.Unary,
+    },
+    /**
+     * @generated from rpc converge.v1.ConvergeService.WatchMission
+     */
+    watchMission: {
+      name: "WatchMission",
+      I: WatchMissionRequest,
+      O: WatchMissionResponse,
+      kind: MethodKind.ServerStreaming,
+    },
+    /**
+     * @generated from rpc converge.v1.ConvergeService.AnswerClarification
+     */
+    answerClarification: {
+      name: "AnswerClarification",
+      I: AnswerClarificationRequest,
+      O: AnswerClarificationResponse,
+      kind: MethodKind.Unary,
+    },
+    /**
+     * @generated from rpc converge.v1.ConvergeService.MarkMissionReady
+     */
+    markMissionReady: {
+      name: "MarkMissionReady",
+      I: MarkMissionReadyRequest,
+      O: MarkMissionReadyResponse,
+      kind: MethodKind.Unary,
+    },
+    /**
+     * @generated from rpc converge.v1.ConvergeService.ApprovePlan
+     */
+    approvePlan: {
+      name: "ApprovePlan",
+      I: ApprovePlanRequest,
+      O: ApprovePlanResponse,
+      kind: MethodKind.Unary,
+    },
+    /**
+     * @generated from rpc converge.v1.ConvergeService.RevisePlan
+     */
+    revisePlan: {
+      name: "RevisePlan",
+      I: RevisePlanRequest,
+      O: RevisePlanResponse,
+      kind: MethodKind.Unary,
+    },
+    /**
+     * @generated from rpc converge.v1.ConvergeService.PreviewWorkOrder
+     */
+    previewWorkOrder: {
+      name: "PreviewWorkOrder",
+      I: PreviewWorkOrderRequest,
+      O: PreviewWorkOrderResponse,
+      kind: MethodKind.Unary,
+    },
+    /**
+     * @generated from rpc converge.v1.ConvergeService.CreateReviewThread
+     */
+    createReviewThread: {
+      name: "CreateReviewThread",
+      I: CreateReviewThreadRequest,
+      O: CreateReviewThreadResponse,
+      kind: MethodKind.Unary,
+    },
+    /**
+     * @generated from rpc converge.v1.ConvergeService.SteerTask
+     */
+    steerTask: {
+      name: "SteerTask",
+      I: SteerTaskRequest,
+      O: SteerTaskResponse,
+      kind: MethodKind.Unary,
+    },
+    /**
+     * @generated from rpc converge.v1.ConvergeService.ControlRollout
+     */
+    controlRollout: {
+      name: "ControlRollout",
+      I: ControlRolloutRequest,
+      O: ControlRolloutResponse,
+      kind: MethodKind.Unary,
+    },
+    /**
+     * @generated from rpc converge.v1.ConvergeService.ApproveAndMerge
+     */
+    approveAndMerge: {
+      name: "ApproveAndMerge",
+      I: ApproveAndMergeRequest,
+      O: ApproveAndMergeResponse,
+      kind: MethodKind.Unary,
+    },
+    /**
+     * @generated from rpc converge.v1.ConvergeService.ListTemplates
+     */
+    listTemplates: {
+      name: "ListTemplates",
+      I: ListTemplatesRequest,
+      O: ListTemplatesResponse,
+      kind: MethodKind.Unary,
+    },
+    /**
+     * @generated from rpc converge.v1.ConvergeService.SaveTemplate
+     */
+    saveTemplate: {
+      name: "SaveTemplate",
+      I: SaveTemplateRequest,
+      O: SaveTemplateResponse,
       kind: MethodKind.Unary,
     },
   }

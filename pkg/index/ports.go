@@ -27,3 +27,26 @@ type StreamBroker interface {
 	Publish(ctx context.Context, workflowID string, ev RunEvent) error
 	Subscribe(ctx context.Context, workflowID string, afterSeq int64) (<-chan RunEvent, func(), error)
 }
+
+// MissionIndex stores mission headers, source snapshots, versioned specs, message timelines, review threads, and templates.
+type MissionIndex interface {
+	UpsertMission(ctx context.Context, rec MissionRecord) error
+	GetMission(ctx context.Context, scope auth.ReadScope, missionID string) (MissionRecord, error)
+	ListMissions(ctx context.Context, scope auth.ReadScope, filter ListMissionsFilter) (ListMissionsPage, error)
+	UpsertMissionSource(ctx context.Context, src MissionSourceRecord) error
+	ListMissionSources(ctx context.Context, scope auth.ReadScope, missionID string) ([]MissionSourceRecord, error)
+	SaveSpecVersion(ctx context.Context, spec MissionSpecVersionRecord) error
+	ListSpecVersions(ctx context.Context, scope auth.ReadScope, missionID string) ([]MissionSpecVersionRecord, error)
+	AppendMissionMessage(ctx context.Context, msg MissionMessageRecord) (MissionMessageRecord, error)
+	ListMissionMessages(ctx context.Context, scope auth.ReadScope, missionID string, afterSeq int64, limit int) ([]MissionMessageRecord, error)
+	UpsertReviewThread(ctx context.Context, thread ReviewThreadRecord) error
+	ListReviewThreads(ctx context.Context, scope auth.ReadScope, missionID string) ([]ReviewThreadRecord, error)
+	SaveTemplate(ctx context.Context, tpl MissionTemplateRecord) error
+	ListTemplates(ctx context.Context) ([]MissionTemplateRecord, error)
+}
+
+// MissionStreamBroker delivers live MissionMessageRecord updates across in-process or multi-replica workers.
+type MissionStreamBroker interface {
+	PublishMission(ctx context.Context, missionID string, msg MissionMessageRecord) error
+	SubscribeMission(ctx context.Context, missionID string, afterSeq int64) (<-chan MissionMessageRecord, func(), error)
+}

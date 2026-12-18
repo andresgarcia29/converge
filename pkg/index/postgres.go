@@ -27,14 +27,19 @@ func NewPostgresStore(ctx context.Context, dsn string) (*PostgresStore, error) {
 	if err != nil {
 		return nil, fmt.Errorf("index/postgres: connect: %w", err)
 	}
-	ddl, err := migrationsFS.ReadFile("migrations/0001_init_postgres.sql")
-	if err != nil {
-		pool.Close()
-		return nil, fmt.Errorf("index/postgres: read migration: %w", err)
-	}
-	if _, err := pool.Exec(ctx, string(ddl)); err != nil {
-		pool.Close()
-		return nil, fmt.Errorf("index/postgres: apply migration: %w", err)
+	for _, mig := range []string{
+		"migrations/0001_init_postgres.sql",
+		"migrations/0002_mission_templates_postgres.sql",
+	} {
+		ddl, err := migrationsFS.ReadFile(mig)
+		if err != nil {
+			pool.Close()
+			return nil, fmt.Errorf("index/postgres: read migration %s: %w", mig, err)
+		}
+		if _, err := pool.Exec(ctx, string(ddl)); err != nil {
+			pool.Close()
+			return nil, fmt.Errorf("index/postgres: apply migration %s: %w", mig, err)
+		}
 	}
 	return &PostgresStore{
 		pool: pool,

@@ -29,6 +29,22 @@ type ConvergeServiceMCPHandler interface {
 	ResetCanaryCircuit(ctx context.Context, req *ResetCanaryCircuitRequest) (*ResetCanaryCircuitResponse, error)
 	VerifyAuditChain(ctx context.Context, req *VerifyAuditChainRequest) (*VerifyAuditChainResponse, error)
 	RedactMissionContent(ctx context.Context, req *RedactMissionContentRequest) (*RedactMissionContentResponse, error)
+	CreateMission(ctx context.Context, req *CreateMissionRequest) (*CreateMissionResponse, error)
+	ListMissions(ctx context.Context, req *ListMissionsRequest) (*ListMissionsResponse, error)
+	GetMissionDetail(ctx context.Context, req *GetMissionDetailRequest) (*GetMissionDetailResponse, error)
+	AttachMissionSource(ctx context.Context, req *AttachMissionSourceRequest) (*AttachMissionSourceResponse, error)
+	SendMissionChat(ctx context.Context, req *SendMissionChatRequest) (*SendMissionChatResponse, error)
+	AnswerClarification(ctx context.Context, req *AnswerClarificationRequest) (*AnswerClarificationResponse, error)
+	MarkMissionReady(ctx context.Context, req *MarkMissionReadyRequest) (*MarkMissionReadyResponse, error)
+	ApprovePlan(ctx context.Context, req *ApprovePlanRequest) (*ApprovePlanResponse, error)
+	RevisePlan(ctx context.Context, req *RevisePlanRequest) (*RevisePlanResponse, error)
+	PreviewWorkOrder(ctx context.Context, req *PreviewWorkOrderRequest) (*PreviewWorkOrderResponse, error)
+	CreateReviewThread(ctx context.Context, req *CreateReviewThreadRequest) (*CreateReviewThreadResponse, error)
+	SteerTask(ctx context.Context, req *SteerTaskRequest) (*SteerTaskResponse, error)
+	ControlRollout(ctx context.Context, req *ControlRolloutRequest) (*ControlRolloutResponse, error)
+	ApproveAndMerge(ctx context.Context, req *ApproveAndMergeRequest) (*ApproveAndMergeResponse, error)
+	ListTemplates(ctx context.Context, req *ListTemplatesRequest) (*ListTemplatesResponse, error)
+	SaveTemplate(ctx context.Context, req *SaveTemplateRequest) (*SaveTemplateResponse, error)
 }
 
 const ConvergeService_SubmitWorkOrderName = "ConvergeService_SubmitWorkOrder"
@@ -130,6 +146,86 @@ const ConvergeService_RedactMissionContentName = "ConvergeService_RedactMissionC
 const ConvergeService_RedactMissionContentDescription = ""
 
 var ConvergeService_RedactMissionContentSchema = []byte("{\"type\":\"object\",\"properties\":{\"reason\":{\"type\":\"string\"},\"targetId\":{\"type\":\"string\"}},\"additionalProperties\":false}")
+
+const ConvergeService_CreateMissionName = "ConvergeService_CreateMission"
+const ConvergeService_CreateMissionDescription = ""
+
+var ConvergeService_CreateMissionSchema = []byte("{\"type\":\"object\",\"properties\":{\"dataRegion\":{\"type\":\"string\"},\"environment\":{\"type\":\"string\"},\"initialPrompt\":{\"type\":\"string\"},\"lane\":{\"enum\":[\"MISSION_LANE_UNSPECIFIED\",\"MISSION_LANE_FAST\",\"MISSION_LANE_SPEC\",\"MISSION_LANE_HIGH_ASSURANCE\"],\"type\":\"string\"},\"planningBudgetCents\":{\"type\":\"integer\"},\"priority\":{\"enum\":[\"PRIORITY_UNSPECIFIED\",\"PRIORITY_P0_SECURITY\",\"PRIORITY_P1_FLEET\",\"PRIORITY_P2_PRODUCT\"],\"type\":\"string\"},\"targetRepos\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"team\":{\"type\":\"string\"},\"templateId\":{\"type\":\"string\"},\"tenantId\":{\"type\":\"string\"},\"tier\":{\"enum\":[\"AUTONOMY_TIER_UNSPECIFIED\",\"AUTONOMY_TIER_0_AUTOMATED\",\"AUTONOMY_TIER_1_SCOPED\",\"AUTONOMY_TIER_2_MULTI_REPO\",\"AUTONOMY_TIER_3_HIGH_ASSURANCE\"],\"type\":\"string\"},\"title\":{\"type\":\"string\"},\"visibility\":{\"type\":\"string\"}},\"additionalProperties\":false}")
+
+const ConvergeService_ListMissionsName = "ConvergeService_ListMissions"
+const ConvergeService_ListMissionsDescription = ""
+
+var ConvergeService_ListMissionsSchema = []byte("{\"type\":\"object\",\"properties\":{\"dataRegion\":{\"type\":\"string\"},\"pageSize\":{\"type\":\"integer\"},\"pageToken\":{\"type\":\"string\"},\"states\":{\"items\":{\"enum\":[\"MISSION_STATE_UNSPECIFIED\",\"MISSION_STATE_DRAFT\",\"MISSION_STATE_CLARIFYING\",\"MISSION_STATE_READY_FOR_BUILD\",\"MISSION_STATE_PLAN_REVIEW\",\"MISSION_STATE_EXECUTING\",\"MISSION_STATE_REVIEWING\",\"MISSION_STATE_CONVERGED\",\"MISSION_STATE_ABORTED\"],\"type\":\"string\"},\"type\":\"array\"},\"team\":{\"type\":\"string\"},\"tenantId\":{\"type\":\"string\"}},\"additionalProperties\":false}")
+
+const ConvergeService_GetMissionDetailName = "ConvergeService_GetMissionDetail"
+const ConvergeService_GetMissionDetailDescription = ""
+
+var ConvergeService_GetMissionDetailSchema = []byte("{\"type\":\"object\",\"properties\":{\"missionId\":{\"type\":\"string\"}},\"additionalProperties\":false}")
+
+const ConvergeService_AttachMissionSourceName = "ConvergeService_AttachMissionSource"
+const ConvergeService_AttachMissionSourceDescription = ""
+
+var ConvergeService_AttachMissionSourceSchema = []byte("{\"type\":\"object\",\"properties\":{\"content\":{\"type\":\"string\"},\"contentType\":{\"type\":\"string\"},\"data\":{\"description\":\"(binary data serialized as base64-encoded string)\",\"format\":\"byte\",\"type\":\"string\"},\"kind\":{\"type\":\"string\"},\"missionId\":{\"type\":\"string\"},\"revision\":{\"type\":\"string\"},\"title\":{\"type\":\"string\"},\"url\":{\"type\":\"string\"}},\"additionalProperties\":false}")
+
+const ConvergeService_SendMissionChatName = "ConvergeService_SendMissionChat"
+const ConvergeService_SendMissionChatDescription = ""
+
+var ConvergeService_SendMissionChatSchema = []byte("{\"type\":\"object\",\"properties\":{\"bodyMarkdown\":{\"type\":\"string\"},\"missionId\":{\"type\":\"string\"}},\"additionalProperties\":false}")
+
+const ConvergeService_AnswerClarificationName = "ConvergeService_AnswerClarification"
+const ConvergeService_AnswerClarificationDescription = ""
+
+var ConvergeService_AnswerClarificationSchema = []byte("{\"type\":\"object\",\"properties\":{\"freeTextAnswer\":{\"type\":\"string\"},\"missionId\":{\"type\":\"string\"},\"questionId\":{\"type\":\"string\"},\"selectedOptionId\":{\"type\":\"string\"}},\"additionalProperties\":false}")
+
+const ConvergeService_MarkMissionReadyName = "ConvergeService_MarkMissionReady"
+const ConvergeService_MarkMissionReadyDescription = ""
+
+var ConvergeService_MarkMissionReadySchema = []byte("{\"type\":\"object\",\"properties\":{\"missionId\":{\"type\":\"string\"}},\"additionalProperties\":false}")
+
+const ConvergeService_ApprovePlanName = "ConvergeService_ApprovePlan"
+const ConvergeService_ApprovePlanDescription = ""
+
+var ConvergeService_ApprovePlanSchema = []byte("{\"type\":\"object\",\"properties\":{\"comment\":{\"type\":\"string\"},\"expectedSpecSha256\":{\"type\":\"string\"},\"missionId\":{\"type\":\"string\"}},\"additionalProperties\":false}")
+
+const ConvergeService_RevisePlanName = "ConvergeService_RevisePlan"
+const ConvergeService_RevisePlanDescription = ""
+
+var ConvergeService_RevisePlanSchema = []byte("{\"type\":\"object\",\"properties\":{\"feedback\":{\"type\":\"string\"},\"missionId\":{\"type\":\"string\"}},\"additionalProperties\":false}")
+
+const ConvergeService_PreviewWorkOrderName = "ConvergeService_PreviewWorkOrder"
+const ConvergeService_PreviewWorkOrderDescription = ""
+
+var ConvergeService_PreviewWorkOrderSchema = []byte("{\"type\":\"object\",\"properties\":{\"missionId\":{\"type\":\"string\"}},\"additionalProperties\":false}")
+
+const ConvergeService_CreateReviewThreadName = "ConvergeService_CreateReviewThread"
+const ConvergeService_CreateReviewThreadDescription = ""
+
+var ConvergeService_CreateReviewThreadSchema = []byte("{\"type\":\"object\",\"properties\":{\"anchorKind\":{\"type\":\"string\"},\"anchorRef\":{\"type\":\"string\"},\"body\":{\"type\":\"string\"},\"missionId\":{\"type\":\"string\"},\"workflowId\":{\"type\":\"string\"}},\"additionalProperties\":false}")
+
+const ConvergeService_SteerTaskName = "ConvergeService_SteerTask"
+const ConvergeService_SteerTaskDescription = ""
+
+var ConvergeService_SteerTaskSchema = []byte("{\"type\":\"object\",\"properties\":{\"expectedHeadSha\":{\"type\":\"string\"},\"instructions\":{\"type\":\"string\"},\"missionId\":{\"type\":\"string\"},\"workflowId\":{\"type\":\"string\"}},\"additionalProperties\":false}")
+
+const ConvergeService_ControlRolloutName = "ConvergeService_ControlRollout"
+const ConvergeService_ControlRolloutDescription = ""
+
+var ConvergeService_ControlRolloutSchema = []byte("{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\"},\"missionId\":{\"type\":\"string\"},\"reason\":{\"type\":\"string\"},\"workflowId\":{\"type\":\"string\"}},\"additionalProperties\":false}")
+
+const ConvergeService_ApproveAndMergeName = "ConvergeService_ApproveAndMerge"
+const ConvergeService_ApproveAndMergeDescription = ""
+
+var ConvergeService_ApproveAndMergeSchema = []byte("{\"type\":\"object\",\"properties\":{\"changeId\":{\"type\":\"string\"},\"comment\":{\"type\":\"string\"},\"expectedHeadSha\":{\"type\":\"string\"},\"missionId\":{\"type\":\"string\"},\"repoPath\":{\"type\":\"string\"},\"workflowId\":{\"type\":\"string\"}},\"additionalProperties\":false}")
+
+const ConvergeService_ListTemplatesName = "ConvergeService_ListTemplates"
+const ConvergeService_ListTemplatesDescription = ""
+
+var ConvergeService_ListTemplatesSchema = []byte("{\"type\":\"object\",\"properties\":{\"lane\":{\"enum\":[\"MISSION_LANE_UNSPECIFIED\",\"MISSION_LANE_FAST\",\"MISSION_LANE_SPEC\",\"MISSION_LANE_HIGH_ASSURANCE\"],\"type\":\"string\"}},\"additionalProperties\":false}")
+
+const ConvergeService_SaveTemplateName = "ConvergeService_SaveTemplate"
+const ConvergeService_SaveTemplateDescription = ""
+
+var ConvergeService_SaveTemplateSchema = []byte("{\"type\":\"object\",\"properties\":{\"template\":{\"additionalProperties\":false,\"properties\":{\"createdBy\":{\"type\":\"string\"},\"defaultTier\":{\"enum\":[\"AUTONOMY_TIER_UNSPECIFIED\",\"AUTONOMY_TIER_0_AUTOMATED\",\"AUTONOMY_TIER_1_SCOPED\",\"AUTONOMY_TIER_2_MULTI_REPO\",\"AUTONOMY_TIER_3_HIGH_ASSURANCE\"],\"type\":\"string\"},\"description\":{\"type\":\"string\"},\"id\":{\"type\":\"string\"},\"lane\":{\"enum\":[\"MISSION_LANE_UNSPECIFIED\",\"MISSION_LANE_FAST\",\"MISSION_LANE_SPEC\",\"MISSION_LANE_HIGH_ASSURANCE\"],\"type\":\"string\"},\"name\":{\"type\":\"string\"},\"promptTemplate\":{\"type\":\"string\"},\"targetRepos\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"updatedAt\":{\"description\":\"RFC 3339 timestamp\",\"format\":\"date-time\",\"title\":\"Timestamp\",\"type\":\"string\"}},\"title\":\"MissionTemplate\",\"type\":\"object\"}},\"additionalProperties\":false}")
 
 func RegisterConvergeServiceMCP(registry mcpruntime.Registry, handler ConvergeServiceMCPHandler, opts ...mcpruntime.Option) {
 	if tr, ok := registry.(*mcpruntime.ToolRegistry); ok {
@@ -432,6 +528,246 @@ func RegisterConvergeServiceMCP(registry mcpruntime.Registry, handler ConvergeSe
 			return mcpruntime.InvalidParamsError(err), nil
 		}
 		resp, err := handler.RedactMissionContent(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_CreateMissionDescription,
+		InputSchema: json.RawMessage(ConvergeService_CreateMissionSchema),
+		Name:        ConvergeService_CreateMissionName,
+	}, cfg.WrapHandler(ConvergeService_CreateMissionName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input CreateMissionRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.CreateMission(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_ListMissionsDescription,
+		InputSchema: json.RawMessage(ConvergeService_ListMissionsSchema),
+		Name:        ConvergeService_ListMissionsName,
+	}, cfg.WrapHandler(ConvergeService_ListMissionsName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input ListMissionsRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.ListMissions(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_GetMissionDetailDescription,
+		InputSchema: json.RawMessage(ConvergeService_GetMissionDetailSchema),
+		Name:        ConvergeService_GetMissionDetailName,
+	}, cfg.WrapHandler(ConvergeService_GetMissionDetailName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input GetMissionDetailRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.GetMissionDetail(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_AttachMissionSourceDescription,
+		InputSchema: json.RawMessage(ConvergeService_AttachMissionSourceSchema),
+		Name:        ConvergeService_AttachMissionSourceName,
+	}, cfg.WrapHandler(ConvergeService_AttachMissionSourceName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input AttachMissionSourceRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.AttachMissionSource(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_SendMissionChatDescription,
+		InputSchema: json.RawMessage(ConvergeService_SendMissionChatSchema),
+		Name:        ConvergeService_SendMissionChatName,
+	}, cfg.WrapHandler(ConvergeService_SendMissionChatName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input SendMissionChatRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.SendMissionChat(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_AnswerClarificationDescription,
+		InputSchema: json.RawMessage(ConvergeService_AnswerClarificationSchema),
+		Name:        ConvergeService_AnswerClarificationName,
+	}, cfg.WrapHandler(ConvergeService_AnswerClarificationName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input AnswerClarificationRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.AnswerClarification(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_MarkMissionReadyDescription,
+		InputSchema: json.RawMessage(ConvergeService_MarkMissionReadySchema),
+		Name:        ConvergeService_MarkMissionReadyName,
+	}, cfg.WrapHandler(ConvergeService_MarkMissionReadyName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input MarkMissionReadyRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.MarkMissionReady(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_ApprovePlanDescription,
+		InputSchema: json.RawMessage(ConvergeService_ApprovePlanSchema),
+		Name:        ConvergeService_ApprovePlanName,
+	}, cfg.WrapHandler(ConvergeService_ApprovePlanName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input ApprovePlanRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.ApprovePlan(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_RevisePlanDescription,
+		InputSchema: json.RawMessage(ConvergeService_RevisePlanSchema),
+		Name:        ConvergeService_RevisePlanName,
+	}, cfg.WrapHandler(ConvergeService_RevisePlanName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input RevisePlanRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.RevisePlan(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_PreviewWorkOrderDescription,
+		InputSchema: json.RawMessage(ConvergeService_PreviewWorkOrderSchema),
+		Name:        ConvergeService_PreviewWorkOrderName,
+	}, cfg.WrapHandler(ConvergeService_PreviewWorkOrderName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input PreviewWorkOrderRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.PreviewWorkOrder(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_CreateReviewThreadDescription,
+		InputSchema: json.RawMessage(ConvergeService_CreateReviewThreadSchema),
+		Name:        ConvergeService_CreateReviewThreadName,
+	}, cfg.WrapHandler(ConvergeService_CreateReviewThreadName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input CreateReviewThreadRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.CreateReviewThread(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_SteerTaskDescription,
+		InputSchema: json.RawMessage(ConvergeService_SteerTaskSchema),
+		Name:        ConvergeService_SteerTaskName,
+	}, cfg.WrapHandler(ConvergeService_SteerTaskName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input SteerTaskRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.SteerTask(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_ControlRolloutDescription,
+		InputSchema: json.RawMessage(ConvergeService_ControlRolloutSchema),
+		Name:        ConvergeService_ControlRolloutName,
+	}, cfg.WrapHandler(ConvergeService_ControlRolloutName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input ControlRolloutRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.ControlRollout(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_ApproveAndMergeDescription,
+		InputSchema: json.RawMessage(ConvergeService_ApproveAndMergeSchema),
+		Name:        ConvergeService_ApproveAndMergeName,
+	}, cfg.WrapHandler(ConvergeService_ApproveAndMergeName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input ApproveAndMergeRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.ApproveAndMerge(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_ListTemplatesDescription,
+		InputSchema: json.RawMessage(ConvergeService_ListTemplatesSchema),
+		Name:        ConvergeService_ListTemplatesName,
+	}, cfg.WrapHandler(ConvergeService_ListTemplatesName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input ListTemplatesRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.ListTemplates(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_SaveTemplateDescription,
+		InputSchema: json.RawMessage(ConvergeService_SaveTemplateSchema),
+		Name:        ConvergeService_SaveTemplateName,
+	}, cfg.WrapHandler(ConvergeService_SaveTemplateName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input SaveTemplateRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.SaveTemplate(ctx, &input)
 		if err != nil {
 			return connectbridge.MapConnectError(err), nil
 		}

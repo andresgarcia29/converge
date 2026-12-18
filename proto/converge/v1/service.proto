@@ -3,6 +3,7 @@ package converge.v1;
 
 import "converge/v1/auth.proto";
 import "converge/v1/converge.proto";
+import "converge/v1/mission.proto";
 import "converge/v1/studio.proto";
 
 option go_package = "github.com/divergedev/converge/gen/converge/v1;convergev1";
@@ -87,4 +88,21 @@ service ConvergeService {
   rpc ResetCanaryCircuit(ResetCanaryCircuitRequest) returns (ResetCanaryCircuitResponse);
   rpc VerifyAuditChain(VerifyAuditChainRequest) returns (VerifyAuditChainResponse);
   rpc RedactMissionContent(RedactMissionContentRequest) returns (RedactMissionContentResponse);
+  rpc CreateMission(CreateMissionRequest) returns (CreateMissionResponse);
+  rpc ListMissions(ListMissionsRequest) returns (ListMissionsResponse);
+  rpc GetMissionDetail(GetMissionDetailRequest) returns (GetMissionDetailResponse);
+  rpc AttachMissionSource(AttachMissionSourceRequest) returns (AttachMissionSourceResponse);
+  rpc SendMissionChat(SendMissionChatRequest) returns (SendMissionChatResponse);
+  rpc WatchMission(WatchMissionRequest) returns (stream WatchMissionResponse);
+  rpc AnswerClarification(AnswerClarificationRequest) returns (AnswerClarificationResponse);
+  rpc MarkMissionReady(MarkMissionReadyRequest) returns (MarkMissionReadyResponse);
+  rpc ApprovePlan(ApprovePlanRequest) returns (ApprovePlanResponse);
+  rpc RevisePlan(RevisePlanRequest) returns (RevisePlanResponse);
+  rpc PreviewWorkOrder(PreviewWorkOrderRequest) returns (PreviewWorkOrderResponse);
+  rpc CreateReviewThread(CreateReviewThreadRequest) returns (CreateReviewThreadResponse);
+  rpc SteerTask(SteerTaskRequest) returns (SteerTaskResponse);
+  rpc ControlRollout(ControlRolloutRequest) returns (ControlRolloutResponse);
+  rpc ApproveAndMerge(ApproveAndMergeRequest) returns (ApproveAndMergeResponse);
+  rpc ListTemplates(ListTemplatesRequest) returns (ListTemplatesResponse);
+  rpc SaveTemplate(SaveTemplateRequest) returns (SaveTemplateResponse);
 }

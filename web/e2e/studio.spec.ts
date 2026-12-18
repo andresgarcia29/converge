@@ -228,6 +228,18 @@ async function installBaselineMocks(page: Page, opts?: { readonlyViewer?: boolea
             ],
           }),
         });
+      case 'ListMissions':
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ missions: [] }),
+        });
+      case 'ListTemplates':
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ templates: [] }),
+        });
       case 'GetRunDetail':
         return route.fulfill({
           status: 200,

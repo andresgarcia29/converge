@@ -560,3 +560,254 @@ func TestPostgresBrokerListenNotifyAndPollingFallback(t *testing.T) {
 		t.Fatal("timed out waiting for polling fallback event")
 	}
 }
+
+func runMissionIndexConformanceTests(t *testing.T, newStore func(t *testing.T) MissionIndex) {
+	t.Helper()
+	ctx := context.Background()
+	store := newStore(t)
+	if closer, ok := store.(interface{ Close() error }); ok {
+		t.Cleanup(func() { _ = closer.Close() })
+	}
+
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	m1 := MissionRecord{
+		MissionID:           "mission-a",
+		DataRegion:          "us-central1",
+		Team:                "platform",
+		TenantID:            "tenant-a",
+		Visibility:          auth.VisibilityTeamScoped,
+		Lane:                "SPEC",
+		State:               "PLAN_REVIEW",
+		Tier:                "tier_2",
+		Priority:            "p1",
+		Title:               "Harden OAuth callbacks",
+		TargetRepos:         []string{"github.com/org/api"},
+		CreatedBy:           "alice@example.com",
+		PlanningBudgetCents: 500,
+		CreatedAt:           now.Add(-2 * time.Minute),
+		UpdatedAt:           now.Add(-1 * time.Minute),
+	}
+	m2 := MissionRecord{
+		MissionID:   "mission-b",
+		DataRegion:  "eu-west4",
+		Team:        "platform",
+		TenantID:    "tenant-b",
+		Visibility:  auth.VisibilityRestricted,
+		Lane:        "HIGH_ASSURANCE",
+		State:       "DRAFT",
+		Tier:        "tier_3",
+		Priority:    "p0",
+		Title:       "Restricted EU mission",
+		TargetRepos: []string{"github.com/org/eu"},
+		CreatedBy:   "bob@example.com",
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}
+	if err := store.UpsertMission(ctx, m1); err != nil {
+		t.Fatalf("UpsertMission m1: %v", err)
+	}
+	if err := store.UpsertMission(ctx, m2); err != nil {
+		t.Fatalf("UpsertMission m2: %v", err)
+	}
+
+	scopeA := auth.ReadScope{
+		ReadableTeams:   []string{"platform"},
+		ReadableTenants: []string{"tenant-a"},
+		AllowedRegions:  []string{"us-central1"},
+	}
+	if _, err := store.GetMission(ctx, scopeA, "mission-b"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound for restricted/cross-region mission, got %v", err)
+	}
+	got, err := store.GetMission(ctx, scopeA, "mission-a")
+	if err != nil || got.Title != "Harden OAuth callbacks" {
+		t.Fatalf("GetMission m1 unexpected: %+v err=%v", got, err)
+	}
+	page, err := store.ListMissions(ctx, scopeA, ListMissionsFilter{})
+	if err != nil || len(page.Missions) != 1 || page.Missions[0].MissionID != "mission-a" {
+		t.Fatalf("ListMissions scoped unexpected: %+v err=%v", page, err)
+	}
+
+	if err := store.UpsertMissionSource(ctx, MissionSourceRecord{
+		ID:               "src-1",
+		MissionID:        "mission-a",
+		Kind:             "design_spec",
+		CanonicalURI:     "https://docs.example.com/spec/1",
+		ExternalRevision: "rev-1",
+		ContentSHA256:    "sha256-src",
+		Title:            "Spec 1",
+		SanitizedSummary: "Summary 1",
+		FetchedBy:        "alice@example.com",
+		FetchedAt:        now,
+	}); err != nil {
+		t.Fatalf("UpsertMissionSource: %v", err)
+	}
+	if _, err := store.ListMissionSources(ctx, auth.ReadScope{ReadableTeams: []string{"other"}}, "mission-a"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound for out-of-scope ListMissionSources")
+	}
+	srcs, err := store.ListMissionSources(ctx, scopeA, "mission-a")
+	if err != nil || len(srcs) != 1 || srcs[0].ContentSHA256 != "sha256-src" {
+		t.Fatalf("ListMissionSources unexpected: %+v err=%v", srcs, err)
+	}
+
+	approvedAt := now
+	if err := store.SaveSpecVersion(ctx, MissionSpecVersionRecord{
+		MissionID:   "mission-a",
+		Version:     1,
+		SpecSHA256:  "spec-sha-v1",
+		SpecJSON:    []byte(`{"problemStatement":"Fix OAuth"}`),
+		AuthorActor: "alice@example.com",
+		ApprovedBy:  "carol@example.com",
+		ApprovedAt:  &approvedAt,
+	}); err != nil {
+		t.Fatalf("SaveSpecVersion: %v", err)
+	}
+	specs, err := store.ListSpecVersions(ctx, scopeA, "mission-a")
+	if err != nil || len(specs) != 1 || specs[0].SpecSHA256 != "spec-sha-v1" {
+		t.Fatalf("ListSpecVersions unexpected: %+v err=%v", specs, err)
+	}
+
+	msg1, err := store.AppendMissionMessage(ctx, MissionMessageRecord{
+		MissionID:    "mission-a",
+		Role:         "human",
+		Actor:        "alice@example.com",
+		BodyMarkdown: "Please plan",
+		CreatedAt:    now,
+	})
+	if err != nil || msg1.Seq != 1 {
+		t.Fatalf("AppendMissionMessage 1 unexpected: %+v err=%v", msg1, err)
+	}
+	msg2, err := store.AppendMissionMessage(ctx, MissionMessageRecord{
+		MissionID:          "mission-a",
+		Role:               "planner",
+		Actor:              "converge-planner",
+		BodyMarkdown:       "Drafted plan",
+		StructuredCardJSON: []byte(`[{"id":"q1"}]`),
+		CreatedAt:          now.Add(time.Second),
+	})
+	if err != nil || msg2.Seq != 2 {
+		t.Fatalf("AppendMissionMessage 2 unexpected: %+v err=%v", msg2, err)
+	}
+	msgs, err := store.ListMissionMessages(ctx, scopeA, "mission-a", 1, 10)
+	if err != nil || len(msgs) != 1 || msgs[0].Seq != 2 {
+		t.Fatalf("ListMissionMessages unexpected: %+v err=%v", msgs, err)
+	}
+
+	if err := store.UpsertReviewThread(ctx, ReviewThreadRecord{
+		ID:          "th-1",
+		MissionID:   "mission-a",
+		WorkflowID:  "wf-1",
+		AnchorKind:  "diff",
+		AnchorRef:   "pkg/api/auth.go:12",
+		AuthorActor: "carol@example.com",
+		Body:        "Check error code",
+		Status:      "open",
+		CreatedAt:   now,
+	}); err != nil {
+		t.Fatalf("UpsertReviewThread: %v", err)
+	}
+	threads, err := store.ListReviewThreads(ctx, scopeA, "mission-a")
+	if err != nil || len(threads) != 1 || threads[0].AnchorRef != "pkg/api/auth.go:12" {
+		t.Fatalf("ListReviewThreads unexpected: %+v err=%v", threads, err)
+	}
+
+	if err := store.SaveTemplate(ctx, MissionTemplateRecord{
+		ID:             "tpl-1",
+		Name:           "Rotate JWT Signing Keys",
+		Description:    "Automated key rotation",
+		Lane:           "HIGH_ASSURANCE",
+		DefaultTier:    "tier_3",
+		PromptTemplate: "Rotate keys safely across services",
+		TargetRepos:    []string{"github.com/org/api"},
+		CreatedBy:      "alice@example.com",
+		UpdatedAt:      now,
+	}); err != nil {
+		t.Fatalf("SaveTemplate: %v", err)
+	}
+	tpls, err := store.ListTemplates(ctx)
+	if err != nil || len(tpls) != 1 || tpls[0].Name != "Rotate JWT Signing Keys" {
+		t.Fatalf("ListTemplates unexpected: %+v err=%v", tpls, err)
+	}
+}
+
+func TestMemoryMissionConformance(t *testing.T) {
+	runMissionIndexConformanceTests(t, func(_ *testing.T) MissionIndex {
+		return NewMemoryStore()
+	})
+}
+
+func TestSQLiteMissionConformance(t *testing.T) {
+	runMissionIndexConformanceTests(t, func(t *testing.T) MissionIndex {
+		s, err := NewSQLiteStore(context.Background(), filepath.Join(t.TempDir(), "missions-conformance.db"))
+		if err != nil {
+			t.Fatalf("NewSQLiteStore: %v", err)
+		}
+		return s
+	})
+}
+
+func TestPostgresMissionQueryBuilderAndMissionStream(t *testing.T) {
+	scope := auth.ReadScope{
+		ReadableTeams:   []string{"platform"},
+		ReadableTenants: []string{"hosp-a"},
+		AllowedRegions:  []string{"us-central1"},
+	}
+	where, args, nextArg := BuildListMissionsWhere(DialectPostgres, scope, ListMissionsFilter{
+		States: []string{"PLAN_REVIEW"},
+		Lane:   "SPEC",
+	}, 1)
+	if !strings.Contains(where, "LOWER(data_region) IN ($1)") || !strings.Contains(where, "lane = $") || len(args) == 0 || nextArg <= len(args) {
+		t.Fatalf("unexpected BuildListMissionsWhere: %s args=%v next=%d", where, args, nextArg)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	store := NewMemoryStore()
+	_ = store.UpsertMission(ctx, MissionRecord{
+		MissionID:  "m-pg",
+		DataRegion: "us-central1",
+		Team:       "platform",
+		Visibility: auth.VisibilityOrgWide,
+		Title:      "Stream test",
+		CreatedBy:  "alice",
+	})
+	conn := &fakeListenConn{
+		notifyCh: make(chan *pgconn.Notification, 4),
+		errAfter: 2,
+	}
+	broker := NewPostgresBroker(store, "postgres://unused")
+	broker.pollInterval = 25 * time.Millisecond
+	broker.dialListen = func(_ context.Context, _ string) (ListenConn, error) {
+		return conn, nil
+	}
+	broker.notifyMissionExec = func(_ context.Context, mID string) error {
+		conn.notifyCh <- &pgconn.Notification{Channel: pgMissionNotifyChannel, Payload: mID}
+		return nil
+	}
+
+	ch, unsub, err := broker.SubscribeMission(ctx, "m-pg", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unsub()
+
+	m1, _ := store.AppendMissionMessage(ctx, MissionMessageRecord{MissionID: "m-pg", Role: "human", Actor: "alice", BodyMarkdown: "hi"})
+	_ = broker.PublishMission(ctx, "m-pg", m1)
+	select {
+	case got := <-ch:
+		if got.Seq != m1.Seq {
+			t.Fatalf("expected NOTIFY mission msg seq 1, got %d", got.Seq)
+		}
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for NOTIFY mission msg")
+	}
+
+	m2, _ := store.AppendMissionMessage(ctx, MissionMessageRecord{MissionID: "m-pg", Role: "planner", Actor: "bot", BodyMarkdown: "poll fallback"})
+	select {
+	case got := <-ch:
+		if got.Seq != m2.Seq {
+			t.Fatalf("expected polling fallback mission msg seq 2, got %d", got.Seq)
+		}
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for polling fallback mission msg")
+	}
+}

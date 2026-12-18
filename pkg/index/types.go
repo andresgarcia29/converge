@@ -130,3 +130,114 @@ type RedactResult struct {
 	RowsAffected int64     `json:"rowsAffected"`
 	RedactedAt   time.Time `json:"redactedAt"`
 }
+
+// MissionRecord stores Class B mission metadata and current governance state.
+type MissionRecord struct {
+	MissionID           string     `json:"missionId"`
+	DataRegion          string     `json:"dataRegion"`
+	Team                string     `json:"team"`
+	Environment         string     `json:"environment,omitempty"`
+	TenantID            string     `json:"tenantId,omitempty"`
+	Visibility          string     `json:"visibility"`
+	Lane                string     `json:"lane"`
+	State               string     `json:"state"`
+	Tier                string     `json:"tier"`
+	Priority            string     `json:"priority"`
+	Title               string     `json:"title"`
+	TargetRepos         []string   `json:"targetRepos,omitempty"`
+	WaitingOn           string     `json:"waitingOn,omitempty"`
+	ActiveSpecVersion   int32      `json:"activeSpecVersion"`
+	ActiveSpecSHA256    string     `json:"activeSpecSha256,omitempty"`
+	WorkflowID          string     `json:"workflowId,omitempty"`
+	CreatedBy           string     `json:"createdBy"`
+	PlanningBudgetCents int32      `json:"planningBudgetCents"`
+	PlanningSpendCents  int32      `json:"planningSpendCents"`
+	ExecutionSpendCents int32      `json:"executionSpendCents"`
+	ContentRedacted     bool       `json:"contentRedacted"`
+	ContentExpiresAt    *time.Time `json:"contentExpiresAt,omitempty"`
+	CreatedAt           time.Time  `json:"createdAt"`
+	UpdatedAt           time.Time  `json:"updatedAt"`
+}
+
+// ListMissionsFilter scopes and paginates ListMissions queries.
+type ListMissionsFilter struct {
+	States     []string `json:"states,omitempty"`
+	Team       string   `json:"team,omitempty"`
+	TenantID   string   `json:"tenantId,omitempty"`
+	DataRegion string   `json:"dataRegion,omitempty"`
+	Lane       string   `json:"lane,omitempty"`
+	PageSize   int      `json:"pageSize,omitempty"`
+	PageToken  string   `json:"pageToken,omitempty"`
+}
+
+// ListMissionsPage returns a scoped page of mission records.
+type ListMissionsPage struct {
+	Missions      []MissionRecord `json:"missions"`
+	NextPageToken string          `json:"nextPageToken,omitempty"`
+	TotalCount    int             `json:"totalCount"`
+}
+
+// MissionSourceRecord persists an attached external context snapshot for a mission.
+type MissionSourceRecord struct {
+	ID               string    `json:"id"`
+	MissionID        string    `json:"missionId"`
+	Kind             string    `json:"kind"`
+	CanonicalURI     string    `json:"canonicalUri"`
+	ExternalRevision string    `json:"externalRevision"`
+	ContentSHA256    string    `json:"contentSha256"`
+	Title            string    `json:"title"`
+	SanitizedSummary string    `json:"sanitizedSummary"`
+	ArtifactID       string    `json:"artifactId,omitempty"`
+	DriftDetected    bool      `json:"driftDetected"`
+	FetchedBy        string    `json:"fetchedBy"`
+	FetchedAt        time.Time `json:"fetchedAt"`
+}
+
+// MissionSpecVersionRecord records one versioned, SHA-pinned spec + plan snapshot.
+type MissionSpecVersionRecord struct {
+	MissionID   string     `json:"missionId"`
+	Version     int32      `json:"version"`
+	SpecSHA256  string     `json:"specSha256"`
+	SpecJSON    []byte     `json:"specJson"`
+	AuthorActor string     `json:"authorActor"`
+	ApprovedBy  string     `json:"approvedBy,omitempty"`
+	ApprovedAt  *time.Time `json:"approvedAt,omitempty"`
+}
+
+// MissionMessageRecord stores one ordered turn in a mission conversation timeline.
+type MissionMessageRecord struct {
+	ID                 string    `json:"id"`
+	MissionID          string    `json:"missionId"`
+	Seq                int64     `json:"seq"`
+	Role               string    `json:"role"` // human | planner | system
+	Actor              string    `json:"actor"`
+	BodyMarkdown       string    `json:"bodyMarkdown"`
+	StructuredCardJSON []byte    `json:"structuredCardJson,omitempty"`
+	CreatedAt          time.Time `json:"createdAt"`
+}
+
+// ReviewThreadRecord anchors collaborative review discussion to spec/diff/screenshot/criterion artifacts.
+type ReviewThreadRecord struct {
+	ID          string    `json:"id"`
+	MissionID   string    `json:"missionId"`
+	WorkflowID  string    `json:"workflowId,omitempty"`
+	AnchorKind  string    `json:"anchorKind"` // spec | diff | screenshot | criterion
+	AnchorRef   string    `json:"anchorRef"`
+	AuthorActor string    `json:"authorActor"`
+	Body        string    `json:"body"`
+	Status      string    `json:"status"` // open | resolved | steered
+	CreatedAt   time.Time `json:"createdAt"`
+}
+
+// MissionTemplateRecord persists a reusable Converge Studio mission starter template.
+type MissionTemplateRecord struct {
+	ID             string    `json:"id"`
+	Name           string    `json:"name"`
+	Description    string    `json:"description,omitempty"`
+	Lane           string    `json:"lane"`
+	DefaultTier    string    `json:"defaultTier"`
+	PromptTemplate string    `json:"promptTemplate"`
+	TargetRepos    []string  `json:"targetRepos,omitempty"`
+	CreatedBy      string    `json:"createdBy,omitempty"`
+	UpdatedAt      time.Time `json:"updatedAt"`
+}

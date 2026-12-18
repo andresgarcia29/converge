@@ -158,6 +158,8 @@ type Activities struct {
 	Residency                *residency.Config
 	RunIndex                 index.RunIndex
 	Stream                   index.StreamBroker
+	MissionIndex             index.MissionIndex
+	MissionStream            index.MissionStreamBroker
 	OnAudit                  func(rec AuditRecord)
 	OnAutoMergeDenial        func(reason string)
 	OnSandboxComplete        func(res converge.SandboxResult, err error)
@@ -613,6 +615,44 @@ func (a *Activities) AppendRunEvent(ctx context.Context, req AppendRunEventReque
 	}
 	if a.Stream != nil {
 		_ = a.Stream.Publish(ctx, req.WorkflowID, ev)
+	}
+	return nil
+}
+
+// UpsertMissionSnapshot idempotently projects mission state into MissionIndex (no-op when MissionIndex is nil).
+func (a *Activities) UpsertMissionSnapshot(ctx context.Context, rec index.MissionRecord) error {
+	if a.MissionIndex == nil {
+		return nil
+	}
+	return a.MissionIndex.UpsertMission(ctx, rec)
+}
+
+// AppendMissionEventRequest appends a timeline message to MissionIndex and notifies MissionStreamBroker.
+type AppendMissionEventRequest struct {
+	MissionID          string          `json:"missionId"`
+	Role               string          `json:"role"` // human | planner | system
+	Actor              string          `json:"actor"`
+	BodyMarkdown       string          `json:"bodyMarkdown"`
+	StructuredCardJSON json.RawMessage `json:"structuredCardJson,omitempty"`
+}
+
+// AppendMissionEvent persists a mission timeline message and publishes to MissionStreamBroker (no-op when nil).
+func (a *Activities) AppendMissionEvent(ctx context.Context, req AppendMissionEventRequest) error {
+	if a.MissionIndex == nil {
+		return nil
+	}
+	msg, err := a.MissionIndex.AppendMissionMessage(ctx, index.MissionMessageRecord{
+		MissionID:          req.MissionID,
+		Role:               req.Role,
+		Actor:              req.Actor,
+		BodyMarkdown:       req.BodyMarkdown,
+		StructuredCardJSON: req.StructuredCardJSON,
+	})
+	if err != nil {
+		return err
+	}
+	if a.MissionStream != nil {
+		_ = a.MissionStream.PublishMission(ctx, req.MissionID, msg)
 	}
 	return nil
 }

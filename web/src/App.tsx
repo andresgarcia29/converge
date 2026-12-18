@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { Code, ConnectError } from '@connectrpc/connect';
 import { AlertTriangle, RefreshCw, Shield } from 'lucide-react';
 import type { CallerIdentity, ExplainAuthzResponse } from './gen/converge/v1/auth_pb.js';
 import {
@@ -6,6 +7,16 @@ import {
   WorkOrder,
   WorkOrderKind,
 } from './gen/converge/v1/converge_pb.js';
+import {
+  ListMissionsResponse,
+  ListTemplatesResponse,
+  MissionTemplate,
+  type ApproveAndMergeResponse,
+  type MissionDetail,
+  type MissionSummary,
+  type MissionTemplate as MissionTemplateType,
+  type PreviewWorkOrderResponse,
+} from './gen/converge/v1/mission_pb.js';
 import type {
   ActionInboxItem,
   CatalogRepo,
@@ -23,15 +34,27 @@ import { ActionInboxView } from './components/ActionInboxView.js';
 import { CatalogLeasesView } from './components/CatalogLeasesView.js';
 import { LiveFloorView, type RunFilterState } from './components/LiveFloorView.js';
 import {
+  MissionsView,
+  type CreateMissionInput,
+  type SaveTemplateInput,
+} from './components/MissionsView.js';
+import {
+  MissionWorkspace,
+  type AttachSourceInput,
+  type CreateReviewThreadInput,
+  type SteerTaskInput,
+} from './components/MissionWorkspace.js';
+import {
   OperationsAuditView,
   type ExplainInput,
   type SubmitWorkOrderInput,
 } from './components/OperationsAuditView.js';
 import { RunWorkbench } from './components/RunWorkbench.js';
 
-type NavTab = 'inbox' | 'floor' | 'catalog' | 'ops';
+type NavTab = 'missions' | 'inbox' | 'floor' | 'catalog' | 'ops';
 
 const TAB_TITLES: Record<NavTab, string> = {
+  missions: 'Missions | Converge Studio',
   inbox: 'Action Inbox | Converge Studio',
   floor: 'Live Floor | Converge Studio',
   catalog: 'Catalog & Leases | Converge Studio',
@@ -64,11 +87,19 @@ export function App() {
   const [explainResult, setExplainResult] = useState<ExplainAuthzResponse | undefined>();
   const [lastSubmittedWorkflowId, setLastSubmittedWorkflowId] = useState<string | undefined>();
 
+  const [missions, setMissions] = useState<MissionSummary[]>([]);
+  const [templates, setTemplates] = useState<MissionTemplateType[]>([]);
+  const [selectedMission, setSelectedMission] = useState<MissionDetail | undefined>();
+  const [missionPreview, setMissionPreview] = useState<PreviewWorkOrderResponse | undefined>();
+  const [missionMergeResult, setMissionMergeResult] = useState<ApproveAndMergeResponse | undefined>();
+  const [missionStreaming, setMissionStreaming] = useState(false);
+
   const [loading, setLoading] = useState(false);
   const [errorBanner, setErrorBanner] = useState('');
   const [liveStatus, setLiveStatus] = useState('');
 
   const streamAbortRef = useRef<AbortController | null>(null);
+  const missionStreamAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     document.title = TAB_TITLES[navTab];
@@ -77,6 +108,7 @@ export function App() {
   useEffect(() => {
     return () => {
       streamAbortRef.current?.abort();
+      missionStreamAbortRef.current?.abort();
     };
   }, []);
 
@@ -89,14 +121,26 @@ export function App() {
   const bootstrap = useCallback(async () => {
     setLoading(true);
     setErrorBanner('');
+    const optionalMissionFetch = async <T,>(fn: () => Promise<T>, fallback: T): Promise<T> => {
+      try {
+        return await fn();
+      } catch (err) {
+        if (err instanceof ConnectError && (err.code === Code.FailedPrecondition || err.code === Code.Unimplemented)) {
+          return fallback;
+        }
+        throw err;
+      }
+    };
     try {
-      const [idRes, sumRes, inboxRes, runsRes, catRes, leaseRes] = await Promise.all([
+      const [idRes, sumRes, inboxRes, runsRes, catRes, leaseRes, missionsRes, tplRes] = await Promise.all([
         convergeClient.getCallerIdentity({}),
         convergeClient.getFactorySummary({}),
         convergeClient.listActionInbox({ limit: 50 }),
         convergeClient.listRuns({ pageSize: 50 }),
         convergeClient.listCatalogRepos({}),
         convergeClient.listLeases({}),
+        optionalMissionFetch(() => convergeClient.listMissions({ pageSize: 50 }), new ListMissionsResponse({ missions: [] })),
+        optionalMissionFetch(() => convergeClient.listTemplates({}), new ListTemplatesResponse({ templates: [] })),
       ]);
       setIdentity(idRes.identity);
       setSummary(sumRes.summary);
@@ -104,6 +148,8 @@ export function App() {
       setRuns(runsRes.runs);
       setRepos(catRes.repos);
       setLeases(leaseRes.leases);
+      setMissions(missionsRes.missions);
+      setTemplates(tplRes.templates);
       setLiveStatus('Converge Studio loaded.');
     } catch (err) {
       reportError(err);
@@ -397,6 +443,450 @@ export function App() {
     [reportError],
   );
 
+  const refreshMissions = useCallback(async () => {
+    setLoading(true);
+    setErrorBanner('');
+    try {
+      const [mRes, tRes] = await Promise.all([
+        convergeClient.listMissions({ pageSize: 50 }),
+        convergeClient.listTemplates({}),
+      ]);
+      setMissions(mRes.missions);
+      setTemplates(tRes.templates);
+      setLiveStatus(`Loaded ${mRes.missions.length} missions.`);
+    } catch (err) {
+      reportError(err);
+    } finally {
+      setLoading(false);
+    }
+  }, [reportError]);
+
+  const selectMission = useCallback(
+    async (missionId: string) => {
+      setLoading(true);
+      setErrorBanner('');
+      setMissionPreview(undefined);
+      setMissionMergeResult(undefined);
+      missionStreamAbortRef.current?.abort();
+      setMissionStreaming(false);
+      try {
+        const res = await convergeClient.getMissionDetail({ missionId });
+        setSelectedMission(res.detail);
+        setLiveStatus(`Opened mission ${missionId}.`);
+      } catch (err) {
+        reportError(err);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [reportError],
+  );
+
+  const watchMission = useCallback(
+    async (missionId: string, afterSeq: bigint) => {
+      missionStreamAbortRef.current?.abort();
+      const ctrl = new AbortController();
+      missionStreamAbortRef.current = ctrl;
+      setMissionStreaming(true);
+      try {
+        for await (const frame of convergeClient.watchMission(
+          { missionId, afterSeq },
+          { signal: ctrl.signal },
+        )) {
+          setSelectedMission((prev) => {
+            if (!prev || prev.summary?.missionId !== missionId) {
+              return prev;
+            }
+            const next = prev.clone();
+            if (frame.summary) {
+              next.summary = frame.summary;
+            }
+            if (frame.message) {
+              const incoming = frame.message;
+              if (!next.messages.some((m) => m.seq === incoming.seq)) {
+                next.messages = [...next.messages, incoming];
+              }
+            }
+            return next;
+          });
+        }
+      } catch (err) {
+        if (!ctrl.signal.aborted) {
+          reportError(err);
+        }
+      } finally {
+        if (missionStreamAbortRef.current === ctrl) {
+          setMissionStreaming(false);
+        }
+      }
+    },
+    [reportError],
+  );
+
+  const handleCreateMission = useCallback(
+    async (input: CreateMissionInput) => {
+      setLoading(true);
+      setErrorBanner('');
+      try {
+        const res = await convergeClient.createMission({
+          title: input.title,
+          lane: input.lane,
+          tier: input.tier,
+          priority: input.priority,
+          team: input.team,
+          tenantId: input.tenantId,
+          dataRegion: input.dataRegion,
+          targetRepos: input.targetRepos,
+          initialPrompt: input.initialPrompt,
+          templateId: input.templateId,
+        });
+        if (res.detail) {
+          setSelectedMission(res.detail);
+          setMissionPreview(undefined);
+          setMissionMergeResult(undefined);
+          const created = res.detail.summary;
+          if (created) {
+            setMissions((prev) => [created, ...prev.filter((m) => m.missionId !== created.missionId)]);
+            setLiveStatus(`Created mission ${created.title}.`);
+          }
+        }
+      } catch (err) {
+        reportError(err);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [reportError],
+  );
+
+  const handleSaveTemplate = useCallback(
+    async (input: SaveTemplateInput) => {
+      setLoading(true);
+      setErrorBanner('');
+      try {
+        const res = await convergeClient.saveTemplate({
+          template: new MissionTemplate({
+            name: input.name,
+            description: input.description,
+            lane: input.lane,
+            defaultTier: input.defaultTier,
+            targetRepos: input.targetRepos,
+            promptTemplate: input.promptTemplate,
+          }),
+        });
+        if (res.template) {
+          const saved = res.template;
+          setTemplates((prev) => [...prev.filter((t) => t.id !== saved.id), saved]);
+          setLiveStatus(`Saved mission template ${saved.name}.`);
+        }
+      } catch (err) {
+        reportError(err);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [reportError],
+  );
+
+  const handleSendMissionChat = useCallback(
+    async (missionId: string, bodyMarkdown: string) => {
+      setLoading(true);
+      setErrorBanner('');
+      try {
+        const res = await convergeClient.sendMissionChat({ missionId, bodyMarkdown });
+        setSelectedMission((prev) => {
+          if (!prev || prev.summary?.missionId !== missionId) return prev;
+          const next = prev.clone();
+          if (res.summary) next.summary = res.summary;
+          for (const msg of [res.message, res.plannerReply]) {
+            if (msg && !next.messages.some((m) => m.seq === msg.seq)) {
+              next.messages = [...next.messages, msg];
+            }
+          }
+          if (res.specVersion) {
+            const sv = res.specVersion;
+            next.specVersions = [
+              ...next.specVersions.filter((s) => s.version !== sv.version),
+              sv,
+            ];
+          }
+          return next;
+        });
+        setLiveStatus('Planner response received.');
+      } catch (err) {
+        reportError(err);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [reportError],
+  );
+
+  const handleAnswerClarification = useCallback(
+    async (missionId: string, questionId: string, selectedOptionId: string, freeTextAnswer: string) => {
+      setLoading(true);
+      setErrorBanner('');
+      try {
+        const res = await convergeClient.answerClarification({
+          missionId,
+          questionId,
+          selectedOptionId,
+          freeTextAnswer,
+        });
+        if (res.detail) {
+          setSelectedMission(res.detail);
+        }
+        setLiveStatus(`Submitted answer for clarification ${questionId}.`);
+      } catch (err) {
+        reportError(err);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [reportError],
+  );
+
+  const handleAttachMissionSource = useCallback(
+    async (missionId: string, input: AttachSourceInput) => {
+      if (input.classification === 'tier_3_raw_phi') {
+        setErrorBanner('tier_3_raw_phi sources are strictly prohibited by Converge air-gapped ingest policy.');
+        return;
+      }
+      setLoading(true);
+      setErrorBanner('');
+      try {
+        const res = await convergeClient.attachMissionSource({
+          missionId,
+          kind: input.kind,
+          url: input.url,
+          title: input.title,
+          content: input.content,
+          contentType: input.content ? 'text/plain' : '',
+        });
+        if (res.source) {
+          const attached = res.source;
+          setSelectedMission((prev) => {
+            if (!prev || prev.summary?.missionId !== missionId) return prev;
+            const next = prev.clone();
+            next.sources = [...next.sources.filter((s) => s.id !== attached.id), attached];
+            return next;
+          });
+          setLiveStatus(`Attached context source ${attached.title}.`);
+        }
+      } catch (err) {
+        reportError(err);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [reportError],
+  );
+
+  const handleMarkMissionReady = useCallback(
+    async (missionId: string) => {
+      setLoading(true);
+      setErrorBanner('');
+      try {
+        const res = await convergeClient.markMissionReady({ missionId });
+        setSelectedMission((prev) => {
+          if (!prev || prev.summary?.missionId !== missionId) return prev;
+          const next = prev.clone();
+          if (res.summary) next.summary = res.summary;
+          if (res.frozenSpec) {
+            const fs = res.frozenSpec;
+            next.specVersions = [...next.specVersions.filter((s) => s.version !== fs.version), fs];
+          }
+          return next;
+        });
+        setLiveStatus('Specification frozen and submitted for plan approval.');
+      } catch (err) {
+        reportError(err);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [reportError],
+  );
+
+  const handleApprovePlan = useCallback(
+    async (missionId: string, expectedSpecSha256: string, comment: string) => {
+      setLoading(true);
+      setErrorBanner('');
+      try {
+        const res = await convergeClient.approvePlan({ missionId, expectedSpecSha256, comment });
+        setSelectedMission((prev) => {
+          if (!prev || prev.summary?.missionId !== missionId) return prev;
+          const next = prev.clone();
+          if (res.summary) next.summary = res.summary;
+          return next;
+        });
+        setLiveStatus(`Approved plan and started workflow ${res.workflowId || missionId}.`);
+      } catch (err) {
+        reportError(err);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [reportError],
+  );
+
+  const handleRevisePlan = useCallback(
+    async (missionId: string, feedback: string) => {
+      setLoading(true);
+      setErrorBanner('');
+      try {
+        const res = await convergeClient.revisePlan({ missionId, feedback });
+        setSelectedMission((prev) => {
+          if (!prev || prev.summary?.missionId !== missionId) return prev;
+          const next = prev.clone();
+          if (res.summary) next.summary = res.summary;
+          if (res.specVersion) {
+            const sv = res.specVersion;
+            next.specVersions = [...next.specVersions.filter((s) => s.version !== sv.version), sv];
+          }
+          return next;
+        });
+        setLiveStatus('Specification unfrozen for revision.');
+      } catch (err) {
+        reportError(err);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [reportError],
+  );
+
+  const handlePreviewWorkOrder = useCallback(
+    async (missionId: string) => {
+      setLoading(true);
+      setErrorBanner('');
+      try {
+        const res = await convergeClient.previewWorkOrder({ missionId });
+        setMissionPreview(res);
+        setLiveStatus(`Flight check completed for spec ${res.specSha256.slice(0, 12)}.`);
+      } catch (err) {
+        reportError(err);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [reportError],
+  );
+
+  const handleCreateReviewThread = useCallback(
+    async (missionId: string, input: CreateReviewThreadInput) => {
+      setLoading(true);
+      setErrorBanner('');
+      try {
+        const res = await convergeClient.createReviewThread({
+          missionId,
+          workflowId: input.workflowId,
+          anchorKind: input.anchorKind,
+          anchorRef: input.anchorRef,
+          body: input.body,
+        });
+        if (res.thread) {
+          const th = res.thread;
+          setSelectedMission((prev) => {
+            if (!prev || prev.summary?.missionId !== missionId) return prev;
+            const next = prev.clone();
+            next.reviewThreads = [...next.reviewThreads, th];
+            return next;
+          });
+          setLiveStatus('Added anchored review thread.');
+        }
+      } catch (err) {
+        reportError(err);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [reportError],
+  );
+
+  const handleSteerTask = useCallback(
+    async (missionId: string, input: SteerTaskInput) => {
+      setLoading(true);
+      setErrorBanner('');
+      try {
+        const res = await convergeClient.steerTask({
+          missionId,
+          workflowId: input.workflowId,
+          expectedHeadSha: input.expectedHeadSha,
+          instructions: input.instructions,
+        });
+        setLiveStatus(`Sent steer instructions to workflow ${res.workflowId}.`);
+      } catch (err) {
+        reportError(err);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [reportError],
+  );
+
+  const handleControlRollout = useCallback(
+    async (missionId: string, workflowId: string, action: string, reason: string) => {
+      setLoading(true);
+      setErrorBanner('');
+      try {
+        const res = await convergeClient.controlRollout({ missionId, workflowId, action, reason });
+        if (res.summary) {
+          const updated = res.summary;
+          setSelectedMission((prev) => {
+            if (!prev || prev.summary?.missionId !== missionId) return prev;
+            const next = prev.clone();
+            next.summary = updated;
+            return next;
+          });
+          setMissions((prev) => prev.map((m) => (m.missionId === updated.missionId ? updated : m)));
+        }
+        setLiveStatus(`Rollout action "${action}" applied.`);
+      } catch (err) {
+        reportError(err);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [reportError],
+  );
+
+  const handleApproveAndMerge = useCallback(
+    async (missionId: string, workflowId: string, repoPath: string, expectedHeadSha: string) => {
+      setLoading(true);
+      setErrorBanner('');
+      try {
+        const res = await convergeClient.approveAndMerge({
+          missionId,
+          workflowId,
+          repoPath,
+          expectedHeadSha,
+        });
+        setMissionMergeResult(res);
+        if (res.summary) {
+          const updated = res.summary;
+          setSelectedMission((prev) => {
+            if (!prev || prev.summary?.missionId !== missionId) return prev;
+            const next = prev.clone();
+            next.summary = updated;
+            return next;
+          });
+          setMissions((prev) => prev.map((m) => (m.missionId === updated.missionId ? updated : m)));
+        }
+        setLiveStatus(
+          res.merged
+            ? 'Mission approved and merged.'
+            : 'Manual forge merge required for protected repository.',
+        );
+      } catch (err) {
+        reportError(err);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [reportError],
+  );
+
   const flags = summary?.controlFlags;
   const identityLabel = identity ? `${identity.email || identity.id || 'anonymous'} (${identity.globalRoles[0] || 'scoped'})` : 'Unauthenticated';
   const regionLabel = identity?.cellRegion || 'single-cell';
@@ -443,6 +933,7 @@ export function App() {
       <nav aria-label="Primary" className="studio-nav">
         {(
           [
+            ['missions', `Missions (${missions.length})`],
             ['inbox', `Action Inbox (${inbox.length})`],
             ['floor', 'Live Floor'],
             ['catalog', 'Catalog & Leases'],
@@ -470,6 +961,48 @@ export function App() {
           <div role="alert" className="alert-banner">
             <AlertTriangle size={18} aria-hidden="true" />
             <span>{errorBanner}</span>
+          </div>
+        ) : null}
+
+        {navTab === 'missions' ? (
+          <div className={selectedMission ? 'split-workbench has-selection' : 'split-workbench'}>
+            <MissionsView
+              missions={missions}
+              templates={templates}
+              capabilities={identity?.capabilities}
+              defaultRegion={regionLabel}
+              loading={loading}
+              onRefresh={() => void refreshMissions()}
+              onSelectMission={(id) => void selectMission(id)}
+              onCreateMission={handleCreateMission}
+              onSaveTemplate={handleSaveTemplate}
+            />
+            {selectedMission ? (
+              <MissionWorkspace
+                detail={selectedMission}
+                preview={missionPreview}
+                mergeResult={missionMergeResult}
+                streaming={missionStreaming}
+                capabilities={identity?.capabilities}
+                loading={loading}
+                onClose={() => {
+                  missionStreamAbortRef.current?.abort();
+                  setSelectedMission(undefined);
+                }}
+                onWatchMission={(id, afterSeq) => void watchMission(id, afterSeq)}
+                onSendChat={handleSendMissionChat}
+                onAnswerClarification={handleAnswerClarification}
+                onAttachSource={handleAttachMissionSource}
+                onMarkReady={handleMarkMissionReady}
+                onApprovePlan={handleApprovePlan}
+                onRevisePlan={handleRevisePlan}
+                onPreviewWorkOrder={handlePreviewWorkOrder}
+                onCreateReviewThread={handleCreateReviewThread}
+                onSteerTask={handleSteerTask}
+                onControlRollout={handleControlRollout}
+                onApproveAndMerge={handleApproveAndMerge}
+              />
+            ) : null}
           </div>
         ) : null}
 
