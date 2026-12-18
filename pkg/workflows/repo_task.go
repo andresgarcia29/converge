@@ -597,14 +597,15 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 
 		var inspect activities.DiffInspectAndPushResult
 		if err := workflow.ExecuteActivity(vcsCtx, actRef.InspectDiffAndPush, activities.DiffInspectAndPushRequest{
-			RunID:           in.Order.RunID,
-			RepoPath:        in.RepoPath,
-			BaseSHA:         ws.BaseSHA,
-			ExpectedHeadSHA: snap.HeadSHA,
-			WorkingBranch:   workingBranch,
-			PatchURI:        sbRes.PatchURI,
-			MetaURI:         sbRes.MetaURI,
-			CommitTitle:     in.Order.IntentSummary,
+			RunID:               in.Order.RunID,
+			RepoPath:            in.RepoPath,
+			BaseSHA:             ws.BaseSHA,
+			ExpectedHeadSHA:     snap.HeadSHA,
+			WorkingBranch:       workingBranch,
+			PatchURI:            sbRes.PatchURI,
+			ExpectedPatchSHA256: sbRes.PatchSHA256,
+			MetaURI:             sbRes.MetaURI,
+			CommitTitle:         in.Order.IntentSummary,
 		}).Get(ctx, &inspect); err != nil {
 			return RepoTaskResult{}, err
 		}

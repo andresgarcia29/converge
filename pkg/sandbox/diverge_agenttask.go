@@ -48,6 +48,7 @@ type DivergeAgentTaskConfig struct {
 	NonceLookup             func(runID string) (string, bool)
 	UseSecretEnv            bool
 	EnableNetworkProfile    bool
+	RequirePatchSHA256      bool
 	EgressProxyNamespace    string
 	EgressProxyPodSelector  map[string]string
 	AllowedEgressCIDRs      []string
@@ -102,6 +103,7 @@ type DivergeAgentTaskExecutor struct {
 	cacheVolumes           []CacheVolumeConfig
 	preview                *PreviewConfig
 	useWatch               bool
+	requirePatchSHA256     bool
 	onHeartbeat            func(phase string)
 	now                    func() time.Time
 }
@@ -207,6 +209,7 @@ func NewDivergeAgentTaskExecutor(cfg DivergeAgentTaskConfig) (*DivergeAgentTaskE
 		cacheVolumes:           cacheCopy,
 		preview:                previewCopy,
 		useWatch:               cfg.UseWatch,
+		requirePatchSHA256:     cfg.RequirePatchSHA256,
 		onHeartbeat:            cfg.OnHeartbeat,
 		now:                    nowFn,
 	}, nil
@@ -463,6 +466,13 @@ func (e *DivergeAgentTaskExecutor) evaluateTerminalState(name string, cur *agent
 		exitCode := 0
 		if cur.Status.ExitCode != nil {
 			exitCode = int(*cur.Status.ExitCode)
+		}
+		if e.requirePatchSHA256 && exitCode == 0 && strings.TrimSpace(req.UploadPatchURL) != "" && strings.TrimSpace(patchSHA) == "" {
+			return converge.SandboxResult{
+				ExitCode:          exitCode,
+				TerminationReason: cur.Status.TerminationReason,
+				DurationMS:        durationMS,
+			}, true, fmt.Errorf("diverge AgentTask %s completed without status.artifacts.patchSha256", name)
 		}
 		return converge.SandboxResult{
 			ExitCode:          exitCode,

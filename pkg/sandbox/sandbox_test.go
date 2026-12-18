@@ -4,6 +4,8 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -208,13 +210,17 @@ func TestCommandSandboxExecutor_EndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Execute failed: %v", err)
 	}
-	if res.ExitCode != 0 || res.PatchURI != "artifacts/run-sb-1/patch.diff" || res.MetaURI != "artifacts/run-sb-1/meta.json" {
+	if res.ExitCode != 0 || res.PatchURI != "artifacts/run-sb-1/patch.diff" || res.MetaURI != "artifacts/run-sb-1/meta.json" || len(res.PatchSHA256) != 64 {
 		t.Fatalf("unexpected sandbox result: %+v", res)
 	}
 
 	patchBytes, err := store.FetchPatch(ctx, res.PatchURI, 1024*1024)
 	if err != nil {
 		t.Fatalf("FetchPatch failed: %v", err)
+	}
+	wantSum := sha256.Sum256(patchBytes)
+	if res.PatchSHA256 != hex.EncodeToString(wantSum[:]) {
+		t.Fatalf("PatchSHA256 = %q, want %x", res.PatchSHA256, wantSum)
 	}
 	if !strings.Contains(string(patchBytes), "-before") || !strings.Contains(string(patchBytes), "+after") {
 		t.Fatalf("unexpected uploaded patch:\n%s", string(patchBytes))

@@ -2,6 +2,8 @@ package inspector
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"os"
 	"os/exec"
@@ -283,4 +285,94 @@ func TestPatchInspector_ExpandedSuppressionAndGoModReplaceRules(t *testing.T) {
 			t.Fatalf("missing expected rule hit %q in %v", want, res.DiffRuleHits)
 		}
 	}
+}
+
+func TestPatchInspector_VerifyPatchSHA256(t *testing.T) {
+	ctx := t.Context()
+	diff := []byte("diff --git a/main.go b/main.go\n--- a/main.go\n+++ b/main.go\n@@ -1 +1 @@\n-old\n+new\n")
+	sum := sha256.Sum256(diff)
+	validHex := hex.EncodeToString(sum[:])
+	emptySum := sha256.Sum256(nil)
+	emptyHex := hex.EncodeToString(emptySum[:])
+
+	t.Run("valid non-empty digest succeeds", func(t *testing.T) {
+		pusher := &stubPusher{sha: "sha-ok"}
+		insp := &PatchInspector{Fetcher: stubFetcher{data: diff}, Pusher: pusher, RequirePatchSHA256: true}
+		res, err := insp.InspectAndPush(ctx, activities.DiffInspectAndPushRequest{
+			RunID:               "r-sha-ok",
+			RepoPath:            "org/app",
+			ExpectedPatchSHA256: strings.ToUpper(validHex),
+		})
+		if err != nil || res.HeadSHA != "sha-ok" || pusher.calls != 1 {
+			t.Fatalf("expected verified push, got res=%+v err=%v calls=%d", res, err, pusher.calls)
+		}
+	})
+
+	t.Run("valid empty diff digest succeeds as EmptyDiff", func(t *testing.T) {
+		pusher := &stubPusher{sha: "unused"}
+		insp := &PatchInspector{Fetcher: stubFetcher{data: nil}, Pusher: pusher, RequirePatchSHA256: true}
+		res, err := insp.InspectAndPush(ctx, activities.DiffInspectAndPushRequest{
+			RunID:               "r-sha-empty",
+			ExpectedPatchSHA256: emptyHex,
+		})
+		if err != nil || !res.EmptyDiff || pusher.calls != 0 {
+			t.Fatalf("expected verified EmptyDiff, got res=%+v err=%v calls=%d", res, err, pusher.calls)
+		}
+	})
+
+	t.Run("tampered 1-byte patch fails closed with non-retryable ERR_INTEGRITY", func(t *testing.T) {
+		tampered := append([]byte(nil), diff...)
+		tampered[len(tampered)-2] = 'X'
+		pusher := &stubPusher{sha: "never"}
+		insp := &PatchInspector{Fetcher: stubFetcher{data: tampered}, Pusher: pusher, RequirePatchSHA256: false}
+		_, err := insp.InspectAndPush(ctx, activities.DiffInspectAndPushRequest{
+			RunID:               "r-sha-tampered",
+			ExpectedPatchSHA256: validHex,
+		})
+		var appErr *temporal.ApplicationError
+		if !errors.As(err, &appErr) || appErr.Type() != "ERR_INTEGRITY" || !appErr.NonRetryable() || pusher.calls != 0 {
+			t.Fatalf("expected non-retryable ERR_INTEGRITY without push, got err=%v calls=%d", err, pusher.calls)
+		}
+	})
+
+	t.Run("patch truncated to empty diff in storage fails closed before EmptyDiff short-circuit", func(t *testing.T) {
+		pusher := &stubPusher{sha: "never"}
+		insp := &PatchInspector{Fetcher: stubFetcher{data: nil}, Pusher: pusher, RequirePatchSHA256: false}
+		_, err := insp.InspectAndPush(ctx, activities.DiffInspectAndPushRequest{
+			RunID:               "r-sha-trunc",
+			ExpectedPatchSHA256: validHex,
+		})
+		var appErr *temporal.ApplicationError
+		if !errors.As(err, &appErr) || appErr.Type() != "ERR_INTEGRITY" || !appErr.NonRetryable() {
+			t.Fatalf("expected non-retryable ERR_INTEGRITY on truncated empty diff, got %v", err)
+		}
+	})
+
+	t.Run("malformed hex digest fails closed with ERR_INTEGRITY", func(t *testing.T) {
+		pusher := &stubPusher{sha: "never"}
+		insp := &PatchInspector{Fetcher: stubFetcher{data: diff}, Pusher: pusher}
+		_, err := insp.InspectAndPush(ctx, activities.DiffInspectAndPushRequest{
+			RunID:               "r-sha-badhex",
+			ExpectedPatchSHA256: "not-a-64-char-hex-digest",
+		})
+		var appErr *temporal.ApplicationError
+		if !errors.As(err, &appErr) || appErr.Type() != "ERR_INTEGRITY" || !appErr.NonRetryable() {
+			t.Fatalf("expected non-retryable ERR_INTEGRITY on malformed hex, got %v", err)
+		}
+	})
+
+	t.Run("missing digest fails closed only when RequirePatchSHA256 is true", func(t *testing.T) {
+		pusher := &stubPusher{sha: "sha-opt"}
+		optInsp := &PatchInspector{Fetcher: stubFetcher{data: diff}, Pusher: pusher, RequirePatchSHA256: false}
+		if _, err := optInsp.InspectAndPush(ctx, activities.DiffInspectAndPushRequest{RunID: "r-opt"}); err != nil {
+			t.Fatalf("expected optional empty ExpectedPatchSHA256 to pass, got %v", err)
+		}
+
+		reqInsp := &PatchInspector{Fetcher: stubFetcher{data: diff}, Pusher: pusher, RequirePatchSHA256: true}
+		_, err := reqInsp.InspectAndPush(ctx, activities.DiffInspectAndPushRequest{RunID: "r-req"})
+		var appErr *temporal.ApplicationError
+		if !errors.As(err, &appErr) || appErr.Type() != "ERR_INTEGRITY" || !appErr.NonRetryable() {
+			t.Fatalf("expected non-retryable ERR_INTEGRITY when RequirePatchSHA256=true, got %v", err)
+		}
+	})
 }

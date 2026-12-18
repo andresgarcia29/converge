@@ -697,6 +697,8 @@ func TestIntegration_DivergeAgentTaskAndS3StoreE2E(t *testing.T) {
 			}
 
 			patchDiff := "diff --git a/hello.txt b/hello.txt\n--- a/hello.txt\n+++ b/hello.txt\n@@ -1 +1 @@\n-before\n+after-diverge-s3\n"
+			patchSum := sha256.Sum256([]byte(patchDiff))
+			patchHex := hex.EncodeToString(patchSum[:])
 			putPatch, _ := http.NewRequest(http.MethodPut, cr.Spec.Repository.UploadPatchURL, strings.NewReader(patchDiff))
 			patchResp, err := http.DefaultClient.Do(putPatch)
 			if err != nil || patchResp.StatusCode != http.StatusOK {
@@ -714,7 +716,7 @@ func TestIntegration_DivergeAgentTaskAndS3StoreE2E(t *testing.T) {
 			_ = metaResp.Body.Close()
 
 			k8sMu.Lock()
-			tasks[cr.Metadata.Name] = "Completed"
+			tasks[cr.Metadata.Name] = patchHex
 			k8sMu.Unlock()
 			w.WriteHeader(http.StatusCreated)
 			_ = json.NewEncoder(w).Encode(map[string]interface{}{
@@ -723,15 +725,18 @@ func TestIntegration_DivergeAgentTaskAndS3StoreE2E(t *testing.T) {
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, tasksPrefix+"/"):
 			name := strings.TrimPrefix(r.URL.Path, tasksPrefix+"/")
 			k8sMu.Lock()
-			phase := tasks[name]
+			patchHex := tasks[name]
 			k8sMu.Unlock()
-			if phase == "" {
+			if patchHex == "" {
 				http.NotFound(w, r)
 				return
 			}
 			_ = json.NewEncoder(w).Encode(map[string]interface{}{
 				"metadata": map[string]string{"name": name},
-				"status":   map[string]string{"phase": phase},
+				"status": map[string]interface{}{
+					"phase":     "Completed",
+					"artifacts": map[string]string{"patchSha256": patchHex},
+				},
 			})
 		default:
 			http.NotFound(w, r)
@@ -740,10 +745,11 @@ func TestIntegration_DivergeAgentTaskAndS3StoreE2E(t *testing.T) {
 	defer k8sSrv.Close()
 
 	divergeExec, err := sandbox.NewDivergeAgentTaskExecutor(sandbox.DivergeAgentTaskConfig{
-		APIServerURL: k8sSrv.URL,
-		Namespace:    "factory-sandboxes",
-		BearerToken:  "test-k8s-token",
-		PollInterval: 5 * time.Millisecond,
+		APIServerURL:       k8sSrv.URL,
+		Namespace:          "factory-sandboxes",
+		BearerToken:        "test-k8s-token",
+		PollInterval:       5 * time.Millisecond,
+		RequirePatchSHA256: true,
 	})
 	if err != nil {
 		t.Fatalf("NewDivergeAgentTaskExecutor: %v", err)
@@ -839,6 +845,7 @@ func TestIntegration_DivergeAgentTaskAndS3StoreE2E(t *testing.T) {
 			Pusher:              &inspector.LocalGitBranchPusher{RepoURLFor: repoURLFor},
 			DiffRules:           inspector.DefaultDiffContentRules(),
 			BlockOnDiffRuleHits: true,
+			RequirePatchSHA256:  true,
 		},
 		Poller:    gl,
 		Auditor:   audit.NewNDJSONArchiver(&auditBuf),
