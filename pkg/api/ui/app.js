@@ -1,5 +1,7 @@
 const state = {
   token: "",
+  ssoActive: false,
+  identity: null,
   mcpInitialized: false,
   mcpTools: [],
   pollTimer: null,
@@ -8,6 +10,9 @@ const state = {
 };
 
 const els = {
+  identityPill: document.getElementById("identity-pill"),
+  regionPill: document.getElementById("region-pill"),
+  refreshRolesLink: document.getElementById("refresh-roles-link"),
   connBadge: document.getElementById("conn-badge"),
   pausedBadge: document.getElementById("paused-badge"),
   automergeBadge: document.getElementById("automerge-badge"),
@@ -15,6 +20,11 @@ const els = {
   authForm: document.getElementById("auth-form"),
   tokenInput: document.getElementById("bearer-token"),
   clearTokenBtn: document.getElementById("clear-token-btn"),
+
+  submitStructuredBtn: document.getElementById("submit-structured-btn"),
+  submitRawBtn: document.getElementById("submit-raw-btn"),
+  abortTaskSubmitBtn: document.getElementById("abort-task-submit-btn"),
+  abortChangeSubmitBtn: document.getElementById("abort-change-submit-btn"),
 
   tabs: Array.from(document.querySelectorAll('[role="tab"]')),
   panels: Array.from(document.querySelectorAll('[role="tabpanel"]')),
@@ -203,8 +213,8 @@ function formatJSON(val) {
   return JSON.stringify(val, null, 2);
 }
 
-function requireToken() {
-  if (state.token) return state.token;
+function requireTokenOrSession() {
+  if (state.ssoActive || state.token) return state.token;
   if (!supportsUserInvalid) {
     fallbackDirty.set(els.tokenInput, { hasInteracted: true, hasBlurred: true });
   }
@@ -213,15 +223,23 @@ function requireToken() {
   throw new Error("Bearer token required");
 }
 
+function buildAuthHeaders(extra = {}) {
+  const headers = { ...extra };
+  if (state.token) {
+    headers.Authorization = `Bearer ${state.token}`;
+  }
+  return headers;
+}
+
 async function callConnect(method, payload) {
-  const token = requireToken();
+  requireTokenOrSession();
   const resp = await fetch(`/converge.v1.ConvergeService/${method}`, {
     method: "POST",
-    headers: {
+    credentials: "same-origin",
+    headers: buildAuthHeaders({
       "Content-Type": "application/json",
       "Connect-Protocol-Version": "1",
-      Authorization: `Bearer ${token}`,
-    },
+    }),
     body: JSON.stringify(payload || {}),
   });
   const text = await resp.text();
@@ -244,16 +262,16 @@ async function callConnect(method, payload) {
 let rpcSeq = 1;
 
 async function callMCP(method, params, notify = false) {
-  const token = requireToken();
+  requireTokenOrSession();
   const body = notify
     ? { jsonrpc: "2.0", method, params }
     : { jsonrpc: "2.0", id: rpcSeq++, method, params };
   const resp = await fetch("/mcp", {
     method: "POST",
-    headers: {
+    credentials: "same-origin",
+    headers: buildAuthHeaders({
       "Content-Type": "application/json",
-      Authorization: `Bearer ${token}`,
-    },
+    }),
     body: JSON.stringify(body),
   });
   if (notify && resp.status === 202) {
@@ -278,8 +296,116 @@ function setBadge(el, text, variant) {
   el.className = `badge badge-${variant}`;
 }
 
+function isSafeRefreshURL(raw) {
+  if (!raw) return false;
+  const trimmed = String(raw).trim();
+  return trimmed.startsWith("https://") || trimmed.startsWith("http://") || trimmed.startsWith("/");
+}
+
+function applyActionCapability(btn, allowed, hint) {
+  if (!btn) return;
+  btn.disabled = !allowed;
+  if (!allowed && hint) {
+    btn.title = hint;
+    btn.setAttribute("aria-description", hint);
+  } else {
+    btn.removeAttribute("title");
+    btn.removeAttribute("aria-description");
+  }
+}
+
+function renderIdentity(identity) {
+  state.identity = identity || null;
+  if (!identity) {
+    els.identityPill.hidden = true;
+    els.regionPill.hidden = true;
+    els.refreshRolesLink.hidden = true;
+    els.refreshRolesLink.removeAttribute("href");
+    applyActionCapability(els.submitStructuredBtn, true, "");
+    applyActionCapability(els.submitRawBtn, true, "");
+    applyActionCapability(els.inspectAbortBtn, true, "");
+    applyActionCapability(els.abortTaskSubmitBtn, true, "");
+    applyActionCapability(els.abortChangeSubmitBtn, true, "");
+    return;
+  }
+
+  const handle = identity.id || identity.email || identity.name || "authenticated";
+  const globalRoles = Array.isArray(identity.globalRoles) ? identity.globalRoles : [];
+  const scopedEntries = identity.scopedRoles && typeof identity.scopedRoles === "object"
+    ? Object.entries(identity.scopedRoles).map(([scope, role]) => `${scope}=${role}`)
+    : [];
+  const roleParts = [...globalRoles, ...scopedEntries];
+  els.identityPill.textContent = roleParts.length > 0 ? `${handle} (${roleParts.join(", ")})` : handle;
+  els.identityPill.className = "badge badge-ok";
+  els.identityPill.hidden = false;
+
+  const cellRegion = identity.cellRegion || "";
+  if (cellRegion) {
+    els.regionPill.textContent = `Region: ${cellRegion}`;
+    els.regionPill.className = "badge badge-neutral";
+    els.regionPill.hidden = false;
+  } else {
+    els.regionPill.hidden = true;
+  }
+
+  const refreshUrl = identity.sessionRefreshUrl || "";
+  if (isSafeRefreshURL(refreshUrl)) {
+    els.refreshRolesLink.href = refreshUrl;
+    els.refreshRolesLink.hidden = false;
+  } else {
+    els.refreshRolesLink.hidden = true;
+    els.refreshRolesLink.removeAttribute("href");
+  }
+
+  const caps = identity.capabilities || {};
+  const hints = caps.elevationHints || {};
+  applyActionCapability(els.submitStructuredBtn, caps.canSubmitTask !== false, hints["task:submit"] || "Permission task:submit required");
+  applyActionCapability(els.submitRawBtn, caps.canSubmitTask !== false, hints["task:submit"] || "Permission task:submit required");
+  applyActionCapability(els.inspectAbortBtn, caps.canAbortTask !== false, hints["task:abort"] || "Permission task:abort required");
+  applyActionCapability(els.abortTaskSubmitBtn, caps.canAbortTask !== false, hints["task:abort"] || "Permission task:abort required");
+  applyActionCapability(els.abortChangeSubmitBtn, caps.canAbortChange !== false, hints["change:abort"] || "Permission change:abort required");
+}
+
+async function bootstrapIdentity() {
+  try {
+    const resp = await fetch("/converge.v1.ConvergeService/GetCallerIdentity", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: buildAuthHeaders({
+        "Content-Type": "application/json",
+        "Connect-Protocol-Version": "1",
+      }),
+      body: "{}",
+    });
+    if (!resp.ok) {
+      if (!state.token) {
+        state.ssoActive = false;
+        els.authForm.hidden = false;
+        renderIdentity(null);
+      }
+      await refreshControlFlags();
+      return;
+    }
+    const data = await resp.json();
+    if (data && data.identity) {
+      if (!state.token) {
+        state.ssoActive = true;
+        els.authForm.hidden = true;
+      }
+      renderIdentity(data.identity);
+    }
+  } catch {
+    if (!state.token) {
+      state.ssoActive = false;
+      els.authForm.hidden = false;
+      renderIdentity(null);
+    }
+  }
+  await refreshControlFlags();
+}
+
 async function refreshControlFlags() {
-  if (!state.token) {
+  if (!state.ssoActive && !state.token) {
     setBadge(els.connBadge, "Disconnected", "neutral");
     setBadge(els.pausedBadge, "Paused: —", "neutral");
     setBadge(els.automergeBadge, "Auto-Merge Paused: —", "neutral");
@@ -436,22 +562,26 @@ els.authForm.addEventListener("submit", async (e) => {
   e.preventDefault();
   if (!validateForm(els.authForm)) return;
   state.token = els.tokenInput.value.trim();
+  state.ssoActive = false;
   state.mcpInitialized = false;
-  await refreshControlFlags();
+  await bootstrapIdentity();
 });
 
 els.clearTokenBtn.addEventListener("click", () => {
   state.token = "";
+  state.ssoActive = false;
   state.mcpInitialized = false;
   state.mcpTools = [];
   els.tokenInput.value = "";
+  els.authForm.hidden = false;
+  renderIdentity(null);
   stopPoll();
   els.inspectAutopoll.checked = false;
   void refreshControlFlags();
 });
 
 els.refreshFlagsBtn.addEventListener("click", () => {
-  void refreshControlFlags();
+  void bootstrapIdentity();
 });
 
 els.inspectForm.addEventListener("submit", (e) => {
@@ -707,3 +837,5 @@ els.mcpCallForm.addEventListener("submit", async (e) => {
     els.mcpStatus.textContent = `Call failed: ${err.message}`;
   }
 });
+
+void bootstrapIdentity();

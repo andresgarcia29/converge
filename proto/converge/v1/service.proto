@@ -1,6 +1,7 @@
 syntax = "proto3";
 package converge.v1;
 
+import "converge/v1/auth.proto";
 import "converge/v1/converge.proto";
 
 option go_package = "github.com/divergedev/converge/gen/converge/v1;convergev1";
@@ -70,4 +71,6 @@ service ConvergeService {
   rpc AbortTask(AbortTaskRequest) returns (AbortTaskResponse);
   rpc GetControlFlags(GetControlFlagsRequest) returns (GetControlFlagsResponse);
   rpc AbortChange(AbortChangeRequest) returns (AbortChangeResponse);
+  rpc GetCallerIdentity(GetCallerIdentityRequest) returns (GetCallerIdentityResponse);
+  rpc ExplainAuthz(ExplainAuthzRequest) returns (ExplainAuthzResponse);
 }

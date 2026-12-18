@@ -51,6 +51,12 @@ const (
 	// ConvergeServiceAbortChangeProcedure is the fully-qualified name of the ConvergeService's
 	// AbortChange RPC.
 	ConvergeServiceAbortChangeProcedure = "/converge.v1.ConvergeService/AbortChange"
+	// ConvergeServiceGetCallerIdentityProcedure is the fully-qualified name of the ConvergeService's
+	// GetCallerIdentity RPC.
+	ConvergeServiceGetCallerIdentityProcedure = "/converge.v1.ConvergeService/GetCallerIdentity"
+	// ConvergeServiceExplainAuthzProcedure is the fully-qualified name of the ConvergeService's
+	// ExplainAuthz RPC.
+	ConvergeServiceExplainAuthzProcedure = "/converge.v1.ConvergeService/ExplainAuthz"
 )
 
 // ConvergeServiceClient is a client for the converge.v1.ConvergeService service.
@@ -61,6 +67,8 @@ type ConvergeServiceClient interface {
 	AbortTask(context.Context, *connect.Request[v1.AbortTaskRequest]) (*connect.Response[v1.AbortTaskResponse], error)
 	GetControlFlags(context.Context, *connect.Request[v1.GetControlFlagsRequest]) (*connect.Response[v1.GetControlFlagsResponse], error)
 	AbortChange(context.Context, *connect.Request[v1.AbortChangeRequest]) (*connect.Response[v1.AbortChangeResponse], error)
+	GetCallerIdentity(context.Context, *connect.Request[v1.GetCallerIdentityRequest]) (*connect.Response[v1.GetCallerIdentityResponse], error)
+	ExplainAuthz(context.Context, *connect.Request[v1.ExplainAuthzRequest]) (*connect.Response[v1.ExplainAuthzResponse], error)
 }
 
 // NewConvergeServiceClient constructs a client for the converge.v1.ConvergeService service. By
@@ -110,17 +118,31 @@ func NewConvergeServiceClient(httpClient connect.HTTPClient, baseURL string, opt
 			connect.WithSchema(convergeServiceMethods.ByName("AbortChange")),
 			connect.WithClientOptions(opts...),
 		),
+		getCallerIdentity: connect.NewClient[v1.GetCallerIdentityRequest, v1.GetCallerIdentityResponse](
+			httpClient,
+			baseURL+ConvergeServiceGetCallerIdentityProcedure,
+			connect.WithSchema(convergeServiceMethods.ByName("GetCallerIdentity")),
+			connect.WithClientOptions(opts...),
+		),
+		explainAuthz: connect.NewClient[v1.ExplainAuthzRequest, v1.ExplainAuthzResponse](
+			httpClient,
+			baseURL+ConvergeServiceExplainAuthzProcedure,
+			connect.WithSchema(convergeServiceMethods.ByName("ExplainAuthz")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
 // convergeServiceClient implements ConvergeServiceClient.
 type convergeServiceClient struct {
-	submitWorkOrder  *connect.Client[v1.SubmitWorkOrderRequest, v1.SubmitWorkOrderResponse]
-	getTaskStatus    *connect.Client[v1.GetTaskStatusRequest, v1.GetTaskStatusResponse]
-	getRolloutStatus *connect.Client[v1.GetRolloutStatusRequest, v1.GetRolloutStatusResponse]
-	abortTask        *connect.Client[v1.AbortTaskRequest, v1.AbortTaskResponse]
-	getControlFlags  *connect.Client[v1.GetControlFlagsRequest, v1.GetControlFlagsResponse]
-	abortChange      *connect.Client[v1.AbortChangeRequest, v1.AbortChangeResponse]
+	submitWorkOrder   *connect.Client[v1.SubmitWorkOrderRequest, v1.SubmitWorkOrderResponse]
+	getTaskStatus     *connect.Client[v1.GetTaskStatusRequest, v1.GetTaskStatusResponse]
+	getRolloutStatus  *connect.Client[v1.GetRolloutStatusRequest, v1.GetRolloutStatusResponse]
+	abortTask         *connect.Client[v1.AbortTaskRequest, v1.AbortTaskResponse]
+	getControlFlags   *connect.Client[v1.GetControlFlagsRequest, v1.GetControlFlagsResponse]
+	abortChange       *connect.Client[v1.AbortChangeRequest, v1.AbortChangeResponse]
+	getCallerIdentity *connect.Client[v1.GetCallerIdentityRequest, v1.GetCallerIdentityResponse]
+	explainAuthz      *connect.Client[v1.ExplainAuthzRequest, v1.ExplainAuthzResponse]
 }
 
 // SubmitWorkOrder calls converge.v1.ConvergeService.SubmitWorkOrder.
@@ -153,6 +175,16 @@ func (c *convergeServiceClient) AbortChange(ctx context.Context, req *connect.Re
 	return c.abortChange.CallUnary(ctx, req)
 }
 
+// GetCallerIdentity calls converge.v1.ConvergeService.GetCallerIdentity.
+func (c *convergeServiceClient) GetCallerIdentity(ctx context.Context, req *connect.Request[v1.GetCallerIdentityRequest]) (*connect.Response[v1.GetCallerIdentityResponse], error) {
+	return c.getCallerIdentity.CallUnary(ctx, req)
+}
+
+// ExplainAuthz calls converge.v1.ConvergeService.ExplainAuthz.
+func (c *convergeServiceClient) ExplainAuthz(ctx context.Context, req *connect.Request[v1.ExplainAuthzRequest]) (*connect.Response[v1.ExplainAuthzResponse], error) {
+	return c.explainAuthz.CallUnary(ctx, req)
+}
+
 // ConvergeServiceHandler is an implementation of the converge.v1.ConvergeService service.
 type ConvergeServiceHandler interface {
 	SubmitWorkOrder(context.Context, *connect.Request[v1.SubmitWorkOrderRequest]) (*connect.Response[v1.SubmitWorkOrderResponse], error)
@@ -161,6 +193,8 @@ type ConvergeServiceHandler interface {
 	AbortTask(context.Context, *connect.Request[v1.AbortTaskRequest]) (*connect.Response[v1.AbortTaskResponse], error)
 	GetControlFlags(context.Context, *connect.Request[v1.GetControlFlagsRequest]) (*connect.Response[v1.GetControlFlagsResponse], error)
 	AbortChange(context.Context, *connect.Request[v1.AbortChangeRequest]) (*connect.Response[v1.AbortChangeResponse], error)
+	GetCallerIdentity(context.Context, *connect.Request[v1.GetCallerIdentityRequest]) (*connect.Response[v1.GetCallerIdentityResponse], error)
+	ExplainAuthz(context.Context, *connect.Request[v1.ExplainAuthzRequest]) (*connect.Response[v1.ExplainAuthzResponse], error)
 }
 
 // NewConvergeServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -206,6 +240,18 @@ func NewConvergeServiceHandler(svc ConvergeServiceHandler, opts ...connect.Handl
 		connect.WithSchema(convergeServiceMethods.ByName("AbortChange")),
 		connect.WithHandlerOptions(opts...),
 	)
+	convergeServiceGetCallerIdentityHandler := connect.NewUnaryHandler(
+		ConvergeServiceGetCallerIdentityProcedure,
+		svc.GetCallerIdentity,
+		connect.WithSchema(convergeServiceMethods.ByName("GetCallerIdentity")),
+		connect.WithHandlerOptions(opts...),
+	)
+	convergeServiceExplainAuthzHandler := connect.NewUnaryHandler(
+		ConvergeServiceExplainAuthzProcedure,
+		svc.ExplainAuthz,
+		connect.WithSchema(convergeServiceMethods.ByName("ExplainAuthz")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/converge.v1.ConvergeService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case ConvergeServiceSubmitWorkOrderProcedure:
@@ -220,6 +266,10 @@ func NewConvergeServiceHandler(svc ConvergeServiceHandler, opts ...connect.Handl
 			convergeServiceGetControlFlagsHandler.ServeHTTP(w, r)
 		case ConvergeServiceAbortChangeProcedure:
 			convergeServiceAbortChangeHandler.ServeHTTP(w, r)
+		case ConvergeServiceGetCallerIdentityProcedure:
+			convergeServiceGetCallerIdentityHandler.ServeHTTP(w, r)
+		case ConvergeServiceExplainAuthzProcedure:
+			convergeServiceExplainAuthzHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -251,4 +301,12 @@ func (UnimplementedConvergeServiceHandler) GetControlFlags(context.Context, *con
 
 func (UnimplementedConvergeServiceHandler) AbortChange(context.Context, *connect.Request[v1.AbortChangeRequest]) (*connect.Response[v1.AbortChangeResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("converge.v1.ConvergeService.AbortChange is not implemented"))
+}
+
+func (UnimplementedConvergeServiceHandler) GetCallerIdentity(context.Context, *connect.Request[v1.GetCallerIdentityRequest]) (*connect.Response[v1.GetCallerIdentityResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("converge.v1.ConvergeService.GetCallerIdentity is not implemented"))
+}
+
+func (UnimplementedConvergeServiceHandler) ExplainAuthz(context.Context, *connect.Request[v1.ExplainAuthzRequest]) (*connect.Response[v1.ExplainAuthzResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("converge.v1.ConvergeService.ExplainAuthz is not implemented"))
 }

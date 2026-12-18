@@ -20,6 +20,9 @@
       </div>
 
       <div class="status-strip" aria-label="Control-plane status">
+        <span id="identity-pill" class="badge badge-neutral" hidden></span>
+        <span id="region-pill" class="badge badge-neutral" hidden></span>
+        <a id="refresh-roles-link" class="btn btn-secondary" hidden rel="noopener noreferrer">Refresh roles</a>
         <span id="conn-badge" class="badge badge-neutral">Disconnected</span>
         <span id="paused-badge" class="badge badge-neutral">Paused: —</span>
         <span id="automerge-badge" class="badge badge-neutral">Auto-Merge Paused: —</span>
@@ -255,7 +258,7 @@
         </details>
 
         <div class="field-actions field-full">
-          <button type="submit" class="btn btn-primary">Dispatch Work Order</button>
+          <button id="submit-structured-btn" type="submit" class="btn btn-primary">Dispatch Work Order</button>
         </div>
       </form>
 
@@ -287,7 +290,7 @@
           </div>
         </div>
         <div class="field-actions field-full">
-          <button type="submit" class="btn btn-primary">Dispatch Raw JSON</button>
+          <button id="submit-raw-btn" type="submit" class="btn btn-primary">Dispatch Raw JSON</button>
         </div>
       </form>
 
@@ -328,7 +331,7 @@
             <span id="abort-task-actor-hint" class="hint">Operator identity requesting cancellation.</span>
             <input id="abort-task-actor" type="text" value="web-ui" aria-describedby="abort-task-actor-hint">
           </div>
-          <button type="submit" class="btn btn-danger">Signal AbortTask</button>
+          <button id="abort-task-submit-btn" type="submit" class="btn btn-danger">Signal AbortTask</button>
         </form>
         <pre id="abort-task-output" class="code-output" aria-label="AbortTask response">{}</pre>
       </div>
@@ -387,7 +390,7 @@
             <span id="abort-change-actor-hint" class="hint">Operator identity requesting cleanup.</span>
             <input id="abort-change-actor" type="text" value="web-ui" aria-describedby="abort-change-actor-hint">
           </div>
-          <button type="submit" class="btn btn-danger">Dispatch AbortChange</button>
+          <button id="abort-change-submit-btn" type="submit" class="btn btn-danger">Dispatch AbortChange</button>
         </form>
         <pre id="abort-change-output" class="code-output" aria-label="AbortChange response">{}</pre>
       </div>

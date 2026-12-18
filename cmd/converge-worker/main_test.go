@@ -334,3 +334,81 @@ func TestWorkerConfig_AuditFormatProtoAndInitAuditor(t *testing.T) {
 		t.Fatalf("expected 1 verified proto audit record, got n=%d err=%v", n, err)
 	}
 }
+
+func TestWorkerRun_AuthzResidencyAndGatewayFlags(t *testing.T) {
+	tmp := t.TempDir()
+	authzPath := filepath.Join(tmp, "authz.yaml")
+	if err := os.WriteFile(authzPath, []byte(`
+apiVersion: converge.divergedev.io/v1alpha1
+kind: AuthzPolicy
+visibility:
+  default_mission_visibility: team_scoped
+roles:
+  viewer:
+    scope: scoped
+    allow: ["run:read"]
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	resPath := filepath.Join(tmp, "residency.yaml")
+	if err := os.WriteFile(resPath, []byte(`
+mode: sovereign_cell
+cell_region: eu
+allowed_cloud_regions: ["europe-west4"]
+vcs:
+  residency_mode: shared_host_dlp_scrubbed
+  allowed_hosts: ["gitlab.com"]
+connectors:
+  llm_egress:
+    allowed_endpoints: ["https://gateway.eu.internal"]
+    forbid_global_location: true
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Valid flags & residency startup check pass in --validate-only mode.
+	if err := run(context.Background(), []string{
+		"--authz-policy-file", authzPath,
+		"--residency-file", resPath,
+		"--trust-gateway-headers",
+		"--gateway-hmac-secret", "gw-secret",
+		"--s3-endpoint", "https://s3.eu.internal",
+		"--s3-bucket", "eu-bucket",
+		"--s3-region", "europe-west4",
+		"--egress-upstream", "https://gateway.eu.internal/v1",
+		"--vcs-provider", "gitlab",
+		"--vcs-base-url", "https://gitlab.com",
+		"--validate-only",
+	}); err != nil {
+		t.Fatalf("expected valid authz/residency worker config to pass, got %v", err)
+	}
+
+	// --trust-gateway-headers without HMAC secret fails closed.
+	if err := run(context.Background(), []string{
+		"--trust-gateway-headers",
+		"--validate-only",
+	}); err == nil {
+		t.Fatal("expected error when --trust-gateway-headers set without --gateway-hmac-secret")
+	}
+
+	// Out-of-region S3 bucket fails ValidateStartup.
+	if err := run(context.Background(), []string{
+		"--residency-file", resPath,
+		"--s3-endpoint", "https://s3.us.internal",
+		"--s3-bucket", "us-bucket",
+		"--s3-region", "us-central1",
+		"--validate-only",
+	}); err == nil {
+		t.Fatal("expected ValidateStartup error for us-central1 S3 bucket in EU cell")
+	}
+
+	// Global LLM endpoint fails ValidateStartup.
+	if err := run(context.Background(), []string{
+		"--residency-file", resPath,
+		"--egress-upstream", "https://aiplatform.googleapis.com/v1/projects/p/locations/global",
+		"--validate-only",
+	}); err == nil {
+		t.Fatal("expected ValidateStartup error for locations/global egress upstream")
+	}
+}

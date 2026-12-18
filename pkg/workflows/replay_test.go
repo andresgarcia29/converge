@@ -1,0 +1,444 @@
+package workflows
+
+import (
+	"testing"
+	"time"
+
+	commonpb "go.temporal.io/api/common/v1"
+	enumspb "go.temporal.io/api/enums/v1"
+	historypb "go.temporal.io/api/history/v1"
+	taskqueuepb "go.temporal.io/api/taskqueue/v1"
+	"go.temporal.io/sdk/converter"
+	"go.temporal.io/sdk/worker"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	"github.com/divergedev/converge/pkg/activities"
+	"github.com/divergedev/converge/pkg/converge"
+)
+
+func mustPayloads(t *testing.T, vals ...any) *commonpb.Payloads {
+	t.Helper()
+	p, err := converter.GetDefaultDataConverter().ToPayloads(vals...)
+	if err != nil {
+		t.Fatalf("ToPayloads: %v", err)
+	}
+	return p
+}
+
+func TestWorkflowReplayer_V015HistoriesBackwardCompat(t *testing.T) {
+	ts := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+
+	t.Run("RepoTaskWorkflow replays v0.15.0 history without repo-task-data-region marker", func(t *testing.T) {
+		in := RepoTaskInput{
+			Order: converge.WorkOrder{
+				RunID:      "v15-task-1",
+				Team:       "platform",
+				DataRegion: "eu", // Even with DataRegion set in input, v0.15 history has DefaultVersion so ValidateRepoRegion is skipped.
+			},
+			RepoPath: "acme/svc",
+		}
+		flags := activities.ControlFlags{Paused: true}
+
+		hist := &historypb.History{
+			Events: []*historypb.HistoryEvent{
+				{
+					EventId:   1,
+					EventTime: timestamppb.New(ts),
+					EventType: enumspb.EVENT_TYPE_WORKFLOW_EXECUTION_STARTED,
+					Attributes: &historypb.HistoryEvent_WorkflowExecutionStartedEventAttributes{
+						WorkflowExecutionStartedEventAttributes: &historypb.WorkflowExecutionStartedEventAttributes{
+							WorkflowType: &commonpb.WorkflowType{Name: "RepoTaskWorkflow"},
+							TaskQueue:    &taskqueuepb.TaskQueue{Name: "converge-control-plane"},
+							Input:        mustPayloads(t, in),
+						},
+					},
+				},
+				{
+					EventId:   2,
+					EventTime: timestamppb.New(ts),
+					EventType: enumspb.EVENT_TYPE_WORKFLOW_TASK_SCHEDULED,
+					Attributes: &historypb.HistoryEvent_WorkflowTaskScheduledEventAttributes{
+						WorkflowTaskScheduledEventAttributes: &historypb.WorkflowTaskScheduledEventAttributes{
+							TaskQueue: &taskqueuepb.TaskQueue{Name: "converge-control-plane"},
+						},
+					},
+				},
+				{
+					EventId:   3,
+					EventTime: timestamppb.New(ts),
+					EventType: enumspb.EVENT_TYPE_WORKFLOW_TASK_STARTED,
+					Attributes: &historypb.HistoryEvent_WorkflowTaskStartedEventAttributes{
+						WorkflowTaskStartedEventAttributes: &historypb.WorkflowTaskStartedEventAttributes{
+							ScheduledEventId: 2,
+						},
+					},
+				},
+				{
+					EventId:   4,
+					EventTime: timestamppb.New(ts),
+					EventType: enumspb.EVENT_TYPE_WORKFLOW_TASK_COMPLETED,
+					Attributes: &historypb.HistoryEvent_WorkflowTaskCompletedEventAttributes{
+						WorkflowTaskCompletedEventAttributes: &historypb.WorkflowTaskCompletedEventAttributes{
+							ScheduledEventId: 2,
+							StartedEventId:   3,
+						},
+					},
+				},
+				{
+					EventId:   5,
+					EventTime: timestamppb.New(ts),
+					EventType: enumspb.EVENT_TYPE_ACTIVITY_TASK_SCHEDULED,
+					Attributes: &historypb.HistoryEvent_ActivityTaskScheduledEventAttributes{
+						ActivityTaskScheduledEventAttributes: &historypb.ActivityTaskScheduledEventAttributes{
+							ActivityId:   "5",
+							ActivityType: &commonpb.ActivityType{Name: "CheckControlFlags"},
+							TaskQueue:    &taskqueuepb.TaskQueue{Name: "converge-control-plane"},
+						},
+					},
+				},
+				{
+					EventId:   6,
+					EventTime: timestamppb.New(ts),
+					EventType: enumspb.EVENT_TYPE_ACTIVITY_TASK_STARTED,
+					Attributes: &historypb.HistoryEvent_ActivityTaskStartedEventAttributes{
+						ActivityTaskStartedEventAttributes: &historypb.ActivityTaskStartedEventAttributes{
+							ScheduledEventId: 5,
+						},
+					},
+				},
+				{
+					EventId:   7,
+					EventTime: timestamppb.New(ts),
+					EventType: enumspb.EVENT_TYPE_ACTIVITY_TASK_COMPLETED,
+					Attributes: &historypb.HistoryEvent_ActivityTaskCompletedEventAttributes{
+						ActivityTaskCompletedEventAttributes: &historypb.ActivityTaskCompletedEventAttributes{
+							ScheduledEventId: 5,
+							StartedEventId:   6,
+							Result:           mustPayloads(t, flags),
+						},
+					},
+				},
+				{
+					EventId:   8,
+					EventTime: timestamppb.New(ts),
+					EventType: enumspb.EVENT_TYPE_WORKFLOW_TASK_SCHEDULED,
+					Attributes: &historypb.HistoryEvent_WorkflowTaskScheduledEventAttributes{
+						WorkflowTaskScheduledEventAttributes: &historypb.WorkflowTaskScheduledEventAttributes{
+							TaskQueue: &taskqueuepb.TaskQueue{Name: "converge-control-plane"},
+						},
+					},
+				},
+				{
+					EventId:   9,
+					EventTime: timestamppb.New(ts),
+					EventType: enumspb.EVENT_TYPE_WORKFLOW_TASK_STARTED,
+					Attributes: &historypb.HistoryEvent_WorkflowTaskStartedEventAttributes{
+						WorkflowTaskStartedEventAttributes: &historypb.WorkflowTaskStartedEventAttributes{
+							ScheduledEventId: 8,
+						},
+					},
+				},
+				{
+					EventId:   10,
+					EventTime: timestamppb.New(ts),
+					EventType: enumspb.EVENT_TYPE_WORKFLOW_TASK_COMPLETED,
+					Attributes: &historypb.HistoryEvent_WorkflowTaskCompletedEventAttributes{
+						WorkflowTaskCompletedEventAttributes: &historypb.WorkflowTaskCompletedEventAttributes{
+							ScheduledEventId: 8,
+							StartedEventId:   9,
+						},
+					},
+				},
+				{
+					EventId:   11,
+					EventTime: timestamppb.New(ts),
+					EventType: enumspb.EVENT_TYPE_ACTIVITY_TASK_SCHEDULED,
+					Attributes: &historypb.HistoryEvent_ActivityTaskScheduledEventAttributes{
+						ActivityTaskScheduledEventAttributes: &historypb.ActivityTaskScheduledEventAttributes{
+							ActivityId:   "11",
+							ActivityType: &commonpb.ActivityType{Name: "RecordTraceEvent"},
+							TaskQueue:    &taskqueuepb.TaskQueue{Name: "converge-control-plane"},
+						},
+					},
+				},
+				{
+					EventId:   12,
+					EventTime: timestamppb.New(ts),
+					EventType: enumspb.EVENT_TYPE_ACTIVITY_TASK_STARTED,
+					Attributes: &historypb.HistoryEvent_ActivityTaskStartedEventAttributes{
+						ActivityTaskStartedEventAttributes: &historypb.ActivityTaskStartedEventAttributes{
+							ScheduledEventId: 11,
+						},
+					},
+				},
+				{
+					EventId:   13,
+					EventTime: timestamppb.New(ts),
+					EventType: enumspb.EVENT_TYPE_ACTIVITY_TASK_COMPLETED,
+					Attributes: &historypb.HistoryEvent_ActivityTaskCompletedEventAttributes{
+						ActivityTaskCompletedEventAttributes: &historypb.ActivityTaskCompletedEventAttributes{
+							ScheduledEventId: 11,
+							StartedEventId:   12,
+						},
+					},
+				},
+				{
+					EventId:   14,
+					EventTime: timestamppb.New(ts),
+					EventType: enumspb.EVENT_TYPE_WORKFLOW_TASK_SCHEDULED,
+					Attributes: &historypb.HistoryEvent_WorkflowTaskScheduledEventAttributes{
+						WorkflowTaskScheduledEventAttributes: &historypb.WorkflowTaskScheduledEventAttributes{
+							TaskQueue: &taskqueuepb.TaskQueue{Name: "converge-control-plane"},
+						},
+					},
+				},
+				{
+					EventId:   15,
+					EventTime: timestamppb.New(ts),
+					EventType: enumspb.EVENT_TYPE_WORKFLOW_TASK_STARTED,
+					Attributes: &historypb.HistoryEvent_WorkflowTaskStartedEventAttributes{
+						WorkflowTaskStartedEventAttributes: &historypb.WorkflowTaskStartedEventAttributes{
+							ScheduledEventId: 14,
+						},
+					},
+				},
+				{
+					EventId:   16,
+					EventTime: timestamppb.New(ts),
+					EventType: enumspb.EVENT_TYPE_WORKFLOW_TASK_COMPLETED,
+					Attributes: &historypb.HistoryEvent_WorkflowTaskCompletedEventAttributes{
+						WorkflowTaskCompletedEventAttributes: &historypb.WorkflowTaskCompletedEventAttributes{
+							ScheduledEventId: 14,
+							StartedEventId:   15,
+						},
+					},
+				},
+				{
+					EventId:   17,
+					EventTime: timestamppb.New(ts),
+					EventType: enumspb.EVENT_TYPE_ACTIVITY_TASK_SCHEDULED,
+					Attributes: &historypb.HistoryEvent_ActivityTaskScheduledEventAttributes{
+						ActivityTaskScheduledEventAttributes: &historypb.ActivityTaskScheduledEventAttributes{
+							ActivityId:   "17",
+							ActivityType: &commonpb.ActivityType{Name: "RecordAudit"},
+							TaskQueue:    &taskqueuepb.TaskQueue{Name: "converge-control-plane"},
+						},
+					},
+				},
+				{
+					EventId:   18,
+					EventTime: timestamppb.New(ts),
+					EventType: enumspb.EVENT_TYPE_ACTIVITY_TASK_STARTED,
+					Attributes: &historypb.HistoryEvent_ActivityTaskStartedEventAttributes{
+						ActivityTaskStartedEventAttributes: &historypb.ActivityTaskStartedEventAttributes{
+							ScheduledEventId: 17,
+						},
+					},
+				},
+				{
+					EventId:   19,
+					EventTime: timestamppb.New(ts),
+					EventType: enumspb.EVENT_TYPE_ACTIVITY_TASK_COMPLETED,
+					Attributes: &historypb.HistoryEvent_ActivityTaskCompletedEventAttributes{
+						ActivityTaskCompletedEventAttributes: &historypb.ActivityTaskCompletedEventAttributes{
+							ScheduledEventId: 17,
+							StartedEventId:   18,
+						},
+					},
+				},
+				{
+					EventId:   20,
+					EventTime: timestamppb.New(ts),
+					EventType: enumspb.EVENT_TYPE_WORKFLOW_TASK_SCHEDULED,
+					Attributes: &historypb.HistoryEvent_WorkflowTaskScheduledEventAttributes{
+						WorkflowTaskScheduledEventAttributes: &historypb.WorkflowTaskScheduledEventAttributes{
+							TaskQueue: &taskqueuepb.TaskQueue{Name: "converge-control-plane"},
+						},
+					},
+				},
+				{
+					EventId:   21,
+					EventTime: timestamppb.New(ts),
+					EventType: enumspb.EVENT_TYPE_WORKFLOW_TASK_STARTED,
+					Attributes: &historypb.HistoryEvent_WorkflowTaskStartedEventAttributes{
+						WorkflowTaskStartedEventAttributes: &historypb.WorkflowTaskStartedEventAttributes{
+							ScheduledEventId: 20,
+						},
+					},
+				},
+				{
+					EventId:   22,
+					EventTime: timestamppb.New(ts),
+					EventType: enumspb.EVENT_TYPE_WORKFLOW_TASK_COMPLETED,
+					Attributes: &historypb.HistoryEvent_WorkflowTaskCompletedEventAttributes{
+						WorkflowTaskCompletedEventAttributes: &historypb.WorkflowTaskCompletedEventAttributes{
+							ScheduledEventId: 20,
+							StartedEventId:   21,
+						},
+					},
+				},
+				{
+					EventId:   23,
+					EventTime: timestamppb.New(ts),
+					EventType: enumspb.EVENT_TYPE_WORKFLOW_EXECUTION_COMPLETED,
+					Attributes: &historypb.HistoryEvent_WorkflowExecutionCompletedEventAttributes{
+						WorkflowExecutionCompletedEventAttributes: &historypb.WorkflowExecutionCompletedEventAttributes{
+							WorkflowTaskCompletedEventId: 22,
+							Result:                       mustPayloads(t, RepoTaskResult{RunID: "v15-task-1", RepoPath: "acme/svc", Outcome: "CANCELLED", Reason: "factory_paused"}),
+						},
+					},
+				},
+			},
+		}
+
+		replayer := worker.NewWorkflowReplayer()
+		replayer.RegisterWorkflow(RepoTaskWorkflow)
+		if err := replayer.ReplayWorkflowHistory(nil, hist); err != nil {
+			t.Fatalf("ReplayWorkflowHistory(RepoTaskWorkflow) failed: %v", err)
+		}
+	})
+
+	t.Run("FleetRolloutWorkflow replays v0.15.0 history without fleet-rollout-data-region marker", func(t *testing.T) {
+		in := FleetRolloutInput{
+			Order: converge.WorkOrder{
+				RunID:       "v15-fleet-1",
+				Team:        "platform",
+				TargetRepos: []string{"acme/svc"},
+				DataRegion:  "eu",
+			},
+		}
+		flags := activities.ControlFlags{Paused: true}
+
+		hist := &historypb.History{
+			Events: []*historypb.HistoryEvent{
+				{
+					EventId:   1,
+					EventTime: timestamppb.New(ts),
+					EventType: enumspb.EVENT_TYPE_WORKFLOW_EXECUTION_STARTED,
+					Attributes: &historypb.HistoryEvent_WorkflowExecutionStartedEventAttributes{
+						WorkflowExecutionStartedEventAttributes: &historypb.WorkflowExecutionStartedEventAttributes{
+							WorkflowType: &commonpb.WorkflowType{Name: "FleetRolloutWorkflow"},
+							TaskQueue:    &taskqueuepb.TaskQueue{Name: "converge-control-plane"},
+							Input:        mustPayloads(t, in),
+						},
+					},
+				},
+				{
+					EventId:   2,
+					EventTime: timestamppb.New(ts),
+					EventType: enumspb.EVENT_TYPE_WORKFLOW_TASK_SCHEDULED,
+					Attributes: &historypb.HistoryEvent_WorkflowTaskScheduledEventAttributes{
+						WorkflowTaskScheduledEventAttributes: &historypb.WorkflowTaskScheduledEventAttributes{
+							TaskQueue: &taskqueuepb.TaskQueue{Name: "converge-control-plane"},
+						},
+					},
+				},
+				{
+					EventId:   3,
+					EventTime: timestamppb.New(ts),
+					EventType: enumspb.EVENT_TYPE_WORKFLOW_TASK_STARTED,
+					Attributes: &historypb.HistoryEvent_WorkflowTaskStartedEventAttributes{
+						WorkflowTaskStartedEventAttributes: &historypb.WorkflowTaskStartedEventAttributes{
+							ScheduledEventId: 2,
+						},
+					},
+				},
+				{
+					EventId:   4,
+					EventTime: timestamppb.New(ts),
+					EventType: enumspb.EVENT_TYPE_WORKFLOW_TASK_COMPLETED,
+					Attributes: &historypb.HistoryEvent_WorkflowTaskCompletedEventAttributes{
+						WorkflowTaskCompletedEventAttributes: &historypb.WorkflowTaskCompletedEventAttributes{
+							ScheduledEventId: 2,
+							StartedEventId:   3,
+						},
+					},
+				},
+				{
+					EventId:   5,
+					EventTime: timestamppb.New(ts),
+					EventType: enumspb.EVENT_TYPE_ACTIVITY_TASK_SCHEDULED,
+					Attributes: &historypb.HistoryEvent_ActivityTaskScheduledEventAttributes{
+						ActivityTaskScheduledEventAttributes: &historypb.ActivityTaskScheduledEventAttributes{
+							ActivityId:   "5",
+							ActivityType: &commonpb.ActivityType{Name: "CheckControlFlags"},
+							TaskQueue:    &taskqueuepb.TaskQueue{Name: "converge-control-plane"},
+						},
+					},
+				},
+				{
+					EventId:   6,
+					EventTime: timestamppb.New(ts),
+					EventType: enumspb.EVENT_TYPE_ACTIVITY_TASK_STARTED,
+					Attributes: &historypb.HistoryEvent_ActivityTaskStartedEventAttributes{
+						ActivityTaskStartedEventAttributes: &historypb.ActivityTaskStartedEventAttributes{
+							ScheduledEventId: 5,
+						},
+					},
+				},
+				{
+					EventId:   7,
+					EventTime: timestamppb.New(ts),
+					EventType: enumspb.EVENT_TYPE_ACTIVITY_TASK_COMPLETED,
+					Attributes: &historypb.HistoryEvent_ActivityTaskCompletedEventAttributes{
+						ActivityTaskCompletedEventAttributes: &historypb.ActivityTaskCompletedEventAttributes{
+							ScheduledEventId: 5,
+							StartedEventId:   6,
+							Result:           mustPayloads(t, flags),
+						},
+					},
+				},
+				{
+					EventId:   8,
+					EventTime: timestamppb.New(ts),
+					EventType: enumspb.EVENT_TYPE_WORKFLOW_TASK_SCHEDULED,
+					Attributes: &historypb.HistoryEvent_WorkflowTaskScheduledEventAttributes{
+						WorkflowTaskScheduledEventAttributes: &historypb.WorkflowTaskScheduledEventAttributes{
+							TaskQueue: &taskqueuepb.TaskQueue{Name: "converge-control-plane"},
+						},
+					},
+				},
+				{
+					EventId:   9,
+					EventTime: timestamppb.New(ts),
+					EventType: enumspb.EVENT_TYPE_WORKFLOW_TASK_STARTED,
+					Attributes: &historypb.HistoryEvent_WorkflowTaskStartedEventAttributes{
+						WorkflowTaskStartedEventAttributes: &historypb.WorkflowTaskStartedEventAttributes{
+							ScheduledEventId: 8,
+						},
+					},
+				},
+				{
+					EventId:   10,
+					EventTime: timestamppb.New(ts),
+					EventType: enumspb.EVENT_TYPE_WORKFLOW_TASK_COMPLETED,
+					Attributes: &historypb.HistoryEvent_WorkflowTaskCompletedEventAttributes{
+						WorkflowTaskCompletedEventAttributes: &historypb.WorkflowTaskCompletedEventAttributes{
+							ScheduledEventId: 8,
+							StartedEventId:   9,
+						},
+					},
+				},
+				{
+					EventId:   11,
+					EventTime: timestamppb.New(ts),
+					EventType: enumspb.EVENT_TYPE_WORKFLOW_EXECUTION_COMPLETED,
+					Attributes: &historypb.HistoryEvent_WorkflowExecutionCompletedEventAttributes{
+						WorkflowExecutionCompletedEventAttributes: &historypb.WorkflowExecutionCompletedEventAttributes{
+							WorkflowTaskCompletedEventId: 10,
+							Result: mustPayloads(t, FleetRolloutResult{
+								Snapshot: RolloutStateSnapshot{RunID: "v15-fleet-1", TotalRepos: 1, HaltedReason: "factory_paused"},
+							}),
+						},
+					},
+				},
+			},
+		}
+
+		replayer := worker.NewWorkflowReplayer()
+		replayer.RegisterWorkflow(FleetRolloutWorkflow)
+		if err := replayer.ReplayWorkflowHistory(nil, hist); err != nil {
+			t.Fatalf("ReplayWorkflowHistory(FleetRolloutWorkflow) failed: %v", err)
+		}
+	})
+}

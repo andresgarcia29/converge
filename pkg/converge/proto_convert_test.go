@@ -32,6 +32,10 @@ func TestProtoConversions_RoundTripAndNilSafety(t *testing.T) {
 		BudgetCentsUSD:    250,
 		MaxRepairAttempts: 3,
 		AllowAutoMerge:    true,
+		DataRegion:        "eu",
+		Environment:       "dev",
+		TenantID:          "tenant-a",
+		MissionID:         "mission-1",
 	}
 	pbWO := converge.WorkOrderToProto(wo)
 	if pbWO.GetTier() != convergev1.AutonomyTier_AUTONOMY_TIER_2_MULTI_REPO || pbWO.GetPriority() != convergev1.Priority_PRIORITY_P0_SECURITY {
@@ -59,6 +63,7 @@ func TestProtoConversions_RoundTripAndNilSafety(t *testing.T) {
 		CodemodOnly:           false,
 		TouchedProtectedPaths: false,
 		SpendCentsUSD:         42,
+		DataRegion:            "eu",
 		Results: []converge.CriterionProof{
 			{
 				CriterionID: "unit-tests",

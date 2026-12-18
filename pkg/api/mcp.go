@@ -11,6 +11,7 @@ import (
 
 	"connectrpc.com/connect"
 	convergev1 "github.com/divergedev/converge/gen/converge/v1"
+	"github.com/divergedev/converge/pkg/auth"
 	"github.com/protocgen/proto2mcp/pkg/mcpruntime"
 )
 
@@ -64,8 +65,10 @@ func callMCP[Req any, Resp any](
 	fn func(context.Context, *connect.Request[Req]) (*connect.Response[Resp], error),
 ) (*Resp, error) {
 	cReq := connect.NewRequest(msg)
-	if tok := strings.TrimSpace(authToken); tok != "" {
-		cReq.Header().Set("Authorization", "Bearer "+tok)
+	if _, hasPrincipal := auth.PrincipalFromContext(ctx); !hasPrincipal {
+		if tok := strings.TrimSpace(authToken); tok != "" {
+			cReq.Header().Set("Authorization", "Bearer "+tok)
+		}
 	}
 	cResp, err := fn(ctx, cReq)
 	if err != nil {
@@ -101,6 +104,14 @@ func (b *serverMCPBridge) AbortChange(ctx context.Context, req *convergev1.Abort
 	return callMCP(ctx, b.authToken, req, b.srv.AbortChange)
 }
 
+func (b *serverMCPBridge) GetCallerIdentity(ctx context.Context, req *convergev1.GetCallerIdentityRequest) (*convergev1.GetCallerIdentityResponse, error) {
+	return callMCP(ctx, b.authToken, req, b.srv.GetCallerIdentity)
+}
+
+func (b *serverMCPBridge) ExplainAuthz(ctx context.Context, req *convergev1.ExplainAuthzRequest) (*convergev1.ExplainAuthzResponse, error) {
+	return callMCP(ctx, b.authToken, req, b.srv.ExplainAuthz)
+}
+
 // MCPHandler adapts Server onto the generated convergev1.ConvergeServiceMCPHandler interface.
 func (s *Server) MCPHandler(authToken string) convergev1.ConvergeServiceMCPHandler {
 	return &serverMCPBridge{srv: s, authToken: authToken}
@@ -123,14 +134,14 @@ func (s *Server) MCPHTTPHandler() http.Handler {
 		})
 	}
 	reg := mcpruntime.NewToolRegistry()
-	s.RegisterMCP(reg, s.cfg.AuthToken)
+	s.RegisterMCP(reg, "")
 	maxBytes := s.cfg.MaxBodyBytes
 	if maxBytes <= 0 {
 		maxBytes = defaultMaxBodyBytes
 	}
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.TrimSpace(s.cfg.AuthToken) == "" {
+		if !s.isAuthConfigured() {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "mcp endpoint not configured"})
 			return
 		}
@@ -139,10 +150,16 @@ func (s *Server) MCPHTTPHandler() http.Handler {
 			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
 			return
 		}
-		if !authorizedHeader(s.cfg.AuthToken, r.Header) {
-			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		p, fail := s.authenticateHTTPRequest(r.Context(), r)
+		if fail != nil {
+			writeJSON(w, fail.httpStatus, map[string]string{"error": fail.err.Error()})
 			return
 		}
+		p.Channel = auth.ChannelAgentOBO
+		if strings.TrimSpace(p.DelegatedByAgent) == "" {
+			p.DelegatedByAgent = "mcp"
+		}
+		mcpCtx := auth.WithPrincipal(r.Context(), p)
 
 		r.Body = http.MaxBytesReader(w, r.Body, maxBytes)
 		var rpcReq mcpRPCRequest
@@ -228,7 +245,7 @@ func (s *Server) MCPHTTPHandler() http.Handler {
 			if trimmed := bytes.TrimSpace(args); len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 				args = json.RawMessage(`{}`)
 			}
-			res, err := handler(r.Context(), mcpruntime.ToolRequest{
+			res, err := handler(mcpCtx, mcpruntime.ToolRequest{
 				ToolName:  name,
 				Arguments: args,
 			})

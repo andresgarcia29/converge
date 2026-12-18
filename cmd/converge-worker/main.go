@@ -18,6 +18,7 @@ import (
 	"github.com/divergedev/converge/pkg/activities"
 	"github.com/divergedev/converge/pkg/api"
 	"github.com/divergedev/converge/pkg/audit"
+	"github.com/divergedev/converge/pkg/auth"
 	"github.com/divergedev/converge/pkg/canary"
 	convergeclient "github.com/divergedev/converge/pkg/client"
 	"github.com/divergedev/converge/pkg/cloudauth"
@@ -27,6 +28,7 @@ import (
 	"github.com/divergedev/converge/pkg/janitor"
 	"github.com/divergedev/converge/pkg/metrics"
 	"github.com/divergedev/converge/pkg/policy"
+	"github.com/divergedev/converge/pkg/residency"
 	"github.com/divergedev/converge/pkg/sandbox"
 	"github.com/divergedev/converge/pkg/storage"
 	"github.com/divergedev/converge/pkg/vcs"
@@ -43,6 +45,10 @@ type WorkerConfig struct {
 	TemporalNamespace           string
 	TaskQueue                   string
 	PolicyFile                  string
+	AuthzPolicyFile             string
+	ResidencyFile               string
+	TrustGatewayHeaders         bool
+	GatewayHMACSecret           string
 	ControlFlagsFile            string
 	WebhookAddr                 string
 	APIAddr                     string
@@ -104,6 +110,10 @@ func ParseFlags(args []string) (WorkerConfig, error) {
 	fs.StringVar(&cfg.TemporalNamespace, "temporal-namespace", cfg.TemporalNamespace, "Temporal namespace")
 	fs.StringVar(&cfg.TaskQueue, "task-queue", cfg.TaskQueue, "Temporal task queue name")
 	fs.StringVar(&cfg.PolicyFile, "policy-file", "", "Path to JSON repository policy file")
+	fs.StringVar(&cfg.AuthzPolicyFile, "authz-policy-file", "", "Path to YAML/JSON AuthzPolicy file")
+	fs.StringVar(&cfg.ResidencyFile, "residency-file", "", "Path to YAML/JSON ResidencyConfig file")
+	fs.BoolVar(&cfg.TrustGatewayHeaders, "trust-gateway-headers", false, "Enable verified ingress proxy SSO header authentication")
+	fs.StringVar(&cfg.GatewayHMACSecret, "gateway-hmac-secret", "", "HMAC-SHA256 shared secret verifying gateway SSO headers")
 	fs.StringVar(&cfg.ControlFlagsFile, "control-flags-file", "", "Path to JSON control flags file")
 	fs.StringVar(&cfg.WebhookAddr, "webhook-addr", "", "Optional HTTP listen address for webhook router, ConnectRPC API, /mcp, /ui/, and /healthz")
 	fs.StringVar(&cfg.APIAddr, "api-addr", "", "Optional dedicated HTTP listen address for ConnectRPC ConvergeService, /mcp, /ui/, and /api/v1/workorders")
@@ -223,6 +233,9 @@ func (c WorkerConfig) Validate() error {
 	if c.JanitorInterval > 0 && c.JanitorMaxAge <= 0 {
 		return errors.New("janitor-max-age must be positive when janitor-interval is set")
 	}
+	if c.TrustGatewayHeaders && strings.TrimSpace(c.GatewayHMACSecret) == "" && strings.TrimSpace(os.Getenv("CONVERGE_GATEWAY_HMAC_SECRET")) == "" {
+		return errors.New("gateway-hmac-secret (or CONVERGE_GATEWAY_HMAC_SECRET) is required when trust-gateway-headers is enabled")
+	}
 	return nil
 }
 
@@ -263,6 +276,47 @@ func run(ctx context.Context, args []string) error {
 		policyStore = ps
 	}
 
+	var authorizer auth.Authorizer
+	if strings.TrimSpace(cfg.AuthzPolicyFile) != "" {
+		pol, err := auth.LoadPolicyFile(cfg.AuthzPolicyFile)
+		if err != nil {
+			return fmt.Errorf("load authz policy file: %w", err)
+		}
+		eng, err := auth.NewPolicyEngine(pol)
+		if err != nil {
+			return fmt.Errorf("init authz policy engine: %w", err)
+		}
+		authorizer = eng
+	}
+
+	var residencyCfg *residency.Config
+	if strings.TrimSpace(cfg.ResidencyFile) != "" {
+		rc, err := residency.LoadConfigFile(cfg.ResidencyFile)
+		if err != nil {
+			return fmt.Errorf("load residency file: %w", err)
+		}
+		var llmEndpoints []string
+		if strings.TrimSpace(cfg.EgressUpstream) != "" {
+			llmEndpoints = append(llmEndpoints, cfg.EgressUpstream)
+		}
+		var storageRegion string
+		if strings.TrimSpace(cfg.S3Endpoint) != "" {
+			storageRegion = cfg.S3Region
+		}
+		vcsHost := cfg.VCSBaseURL
+		if strings.TrimSpace(vcsHost) == "" {
+			vcsHost = cfg.GitBaseURL
+		}
+		if err := residency.ValidateStartup(rc, residency.StartupTargets{
+			StorageRegion: storageRegion,
+			LLMEndpoints:  llmEndpoints,
+			VCSHost:       vcsHost,
+		}); err != nil {
+			return fmt.Errorf("residency startup check: %w", err)
+		}
+		residencyCfg = rc
+	}
+
 	if cfg.ValidateOnly {
 		return nil
 	}
@@ -301,6 +355,7 @@ func run(ctx context.Context, args []string) error {
 		Control:      circuitBreaker,
 		Janitor:      janitorSweeper,
 		LeaseEnsurer: cvClient,
+		Residency:    residencyCfg,
 		OnAudit: func(rec activities.AuditRecord) {
 			metricsReg.IncRunOutcome(rec.Outcome)
 			if notePoster != nil {
@@ -371,11 +426,30 @@ func run(ctx context.Context, args []string) error {
 	}
 
 	var apiServer *api.Server
+	var authenticators []auth.Authenticator
+	if cfg.TrustGatewayHeaders {
+		gwSecret := strings.TrimSpace(cfg.GatewayHMACSecret)
+		if gwSecret == "" {
+			gwSecret = strings.TrimSpace(os.Getenv("CONVERGE_GATEWAY_HMAC_SECRET"))
+		}
+		gwAuth, err := auth.NewGatewayHeaderAuthenticator(auth.GatewayHeaderConfig{
+			HMACSecret: gwSecret,
+		})
+		if err != nil {
+			return fmt.Errorf("init gateway authenticator: %w", err)
+		}
+		authenticators = append(authenticators, gwAuth)
+	}
 	if apiToken := strings.TrimSpace(os.Getenv("CONVERGE_API_TOKEN")); apiToken != "" {
+		authenticators = append(authenticators, auth.NewStaticTokenAuthenticator(apiToken))
+	}
+	if len(authenticators) > 0 {
 		apiServer = api.NewServer(api.Config{
-			AuthToken:    apiToken,
-			Controller:   cvClient,
-			ControlFlags: circuitBreaker,
+			Authenticator: &auth.ChainAuthenticator{Authenticators: authenticators},
+			Authorizer:    authorizer,
+			Residency:     residencyCfg,
+			Controller:    cvClient,
+			ControlFlags:  circuitBreaker,
 		})
 	}
 

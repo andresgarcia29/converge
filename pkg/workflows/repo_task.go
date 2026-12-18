@@ -189,15 +189,28 @@ func RepoTaskWorkflow(ctx workflow.Context, in RepoTaskInput) (res RepoTaskResul
 		}
 		if res.Outcome != "" {
 			_ = workflow.ExecuteActivity(cleanCtx, actRef.RecordAudit, activities.AuditRecord{
-				Timestamp: workflow.Now(ctx),
-				Order:     in.Order,
-				Proof:     proof,
-				Outcome:   res.Outcome,
-				ChangeID:  snap.ChangeID,
-				Reason:    res.Reason,
+				Timestamp:  workflow.Now(ctx),
+				Order:      in.Order,
+				Proof:      proof,
+				Outcome:    res.Outcome,
+				ChangeID:   snap.ChangeID,
+				Reason:     res.Reason,
+				DataRegion: in.Order.DataRegion,
 			}).Get(cleanCtx, nil)
 		}
 	}()
+
+	if workflow.GetVersion(ctx, "repo-task-data-region", workflow.DefaultVersion, 1) != workflow.DefaultVersion {
+		if region := strings.TrimSpace(in.Order.DataRegion); region != "" {
+			proof.DataRegion = region
+			if err := workflow.ExecuteActivity(shortCtx, actRef.ValidateRepoRegion, activities.ValidateRepoRegionRequest{
+				RepoPath:   in.RepoPath,
+				DataRegion: region,
+			}).Get(ctx, nil); err != nil {
+				return RepoTaskResult{}, err
+			}
+		}
+	}
 
 	leaseGrantCh := workflow.GetSignalChannel(ctx, SignalLeaseGranted)
 	ciCh := workflow.GetSignalChannel(ctx, SignalCIResult)

@@ -11,6 +11,7 @@ import (
 	"go.temporal.io/sdk/temporal"
 
 	"github.com/divergedev/converge/pkg/converge"
+	"github.com/divergedev/converge/pkg/residency"
 )
 
 // ControlFlags represents emergency kill switches checked before mutations.
@@ -97,12 +98,17 @@ type DigestReporter interface {
 
 // AuditRecord stores zero-snippet provenance hashes and metadata for compliance archiving.
 type AuditRecord struct {
-	Timestamp time.Time            `json:"timestamp"`
-	Order     converge.WorkOrder   `json:"workOrder"`
-	Proof     converge.ProofBundle `json:"proofBundle"`
-	Outcome   string               `json:"outcome"`
-	ChangeID  string               `json:"changeId,omitempty"`
-	Reason    string               `json:"reason,omitempty"`
+	Timestamp           time.Time            `json:"timestamp"`
+	Order               converge.WorkOrder   `json:"workOrder"`
+	Proof               converge.ProofBundle `json:"proofBundle"`
+	Outcome             string               `json:"outcome"`
+	ChangeID            string               `json:"changeId,omitempty"`
+	Reason              string               `json:"reason,omitempty"`
+	IntentSummarySHA256 string               `json:"intentSummarySha256,omitempty"`
+	ReasonCode          string               `json:"reasonCode,omitempty"`
+	DataRegion          string               `json:"dataRegion,omitempty"`
+	AuthMode            string               `json:"authMode,omitempty"`
+	Actor               string               `json:"actor,omitempty"`
 }
 
 // AuditArchiver writes immutable zero-snippet provenance records.
@@ -145,6 +151,7 @@ type Activities struct {
 	ProofCollector           ProofCollector
 	TraceSink                converge.TraceSink
 	Janitor                  JanitorSweeper
+	Residency                *residency.Config
 	OnAudit                  func(rec AuditRecord)
 	OnAutoMergeDenial        func(reason string)
 	OnSandboxComplete        func(res converge.SandboxResult, err error)
@@ -551,4 +558,21 @@ func (a *Activities) RecordTraceEvent(ctx context.Context, ev converge.TraceEven
 		return nil
 	}
 	return a.TraceSink.Record(ctx, ev)
+}
+
+// ValidateRepoRegionRequest identifies a repository and its data_region for cell residency enforcement.
+type ValidateRepoRegionRequest struct {
+	RepoPath   string `json:"repoPath,omitempty"`
+	DataRegion string `json:"dataRegion,omitempty"`
+}
+
+// ValidateRepoRegion enforces configured cell residency on repository data_region when present.
+func (a *Activities) ValidateRepoRegion(_ context.Context, req ValidateRepoRegionRequest) error {
+	if a.Residency == nil {
+		return nil
+	}
+	if err := residency.CheckRepoRegion(a.Residency, req.DataRegion); err != nil {
+		return temporal.NewNonRetryableApplicationError(err.Error(), "ERR_RESIDENCY", err)
+	}
+	return nil
 }

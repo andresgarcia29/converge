@@ -91,6 +91,16 @@ func TestUIHandler_ServesEmbeddedAssetsWithStrictSecurityHeaders(t *testing.T) {
 			t.Fatalf("app.js must not use %q", forbidden)
 		}
 	}
+	for _, required := range []string{"GetCallerIdentity", `credentials: "same-origin"`, "identityPill", "regionPill", "refreshRolesLink", "elevationHints"} {
+		if !strings.Contains(jsBody, required) {
+			t.Fatalf("app.js missing SSO bootstrap token %q", required)
+		}
+	}
+	for _, htmlRequired := range []string{`id="identity-pill"`, `id="region-pill"`, `id="refresh-roles-link"`} {
+		if !strings.Contains(htmlBody, htmlRequired) {
+			t.Fatalf("index.html missing SSO bootstrap element %q", htmlRequired)
+		}
+	}
 
 	// POST /ui/ -> 405 Method Not Allowed with Allow: GET, HEAD; unknown asset -> 404.
 	postRec := httptest.NewRecorder()

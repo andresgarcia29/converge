@@ -43,6 +43,10 @@ message WorkOrder {
   int32 budget_cents_usd = 10;      // Enforced via per-run task budget + egress nonce
   int32 max_repair_attempts = 11;   // Default: 3
   bool allow_auto_merge = 12;       // Checked against repo/team policy & high-assurance floor
+  string data_region = 13;          // Sovereign cell region (e.g. "us", "eu")
+  string environment = 14;          // Target environment (e.g. "dev", "stg", "prd")
+  string tenant_id = 15;            // Optional multi-tenant isolation identifier
+  string mission_id = 16;           // Optional parent Mission identifier
 }
 
 message RepoStep {
@@ -84,6 +88,7 @@ message ProofBundle {
   bool touched_protected_paths = 7; // Forces human review + hard-blocks auto-merge
   repeated CriterionProof results = 8;
   int32 spend_cents_usd = 9;
+  string data_region = 10;
 }
 
 enum ReviewVerdict {
@@ -212,6 +217,11 @@ message AuditRecord {
   google.protobuf.Timestamp timestamp = 7;
   string prev_hash = 8;
   string record_hash = 9;
+  string data_region = 10;
+  string auth_mode = 11;
+  string intent_summary_sha256 = 12;
+  string reason_code = 13;
+  string actor = 14;
 }
 
 message RepoTaskResult {
