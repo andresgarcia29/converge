@@ -66,9 +66,14 @@ func (g *GitHubProvider) SweepOrphanDrafts(ctx context.Context, req activities.J
 
 	seen := make(map[string]struct{})
 	for _, prefix := range prefixes {
-		p := strings.Trim(strings.TrimSpace(prefix), "/")
+		p := stripHostPrefix(prefix, g.baseURL, "github.com")
+		if p != "" {
+			if err := validateVCSRepoPath(p); err != nil {
+				return out, err
+			}
+		}
 		// If prefix looks like a full owner/repo (2 segments without wildcard), scan its open PRs directly.
-		if p != "" && strings.Count(p, "/") == 1 && !strings.HasPrefix(p, "github.com/") {
+		if p != "" && strings.Count(p, "/") == 1 {
 			var prs []githubJanitorPRResp
 			endpoint := g.repoAPI(p, "/pulls?state=open&per_page=100")
 			if err := doJSONRequest(ctx, g.client, "github", http.MethodGet, endpoint, g.headers(), nil, &prs); err != nil {
@@ -103,8 +108,8 @@ func (g *GitHubProvider) SweepOrphanDrafts(ctx context.Context, req activities.J
 		}
 
 		q := fmt.Sprintf("is:pr is:open draft:true label:%q", label)
-		if owner := strings.TrimPrefix(p, "github.com/"); owner != "" && !strings.Contains(owner, "/") {
-			q += " user:" + owner
+		if p != "" && !strings.Contains(p, "/") {
+			q += " user:" + p
 		}
 		endpoint := g.baseURL + "/search/issues?per_page=100&q=" + url.QueryEscape(q)
 		var resp githubSearchIssuesResp

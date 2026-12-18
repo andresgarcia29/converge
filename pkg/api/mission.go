@@ -157,32 +157,32 @@ func (s *Server) CreateMission(ctx context.Context, req *connect.Request[converg
 	targetRepos := slices.Clone(msg.GetTargetRepos())
 	initialPrompt := strings.TrimSpace(msg.GetInitialPrompt())
 
+	var foundTemplate *index.MissionTemplateRecord
 	if tplID := strings.TrimSpace(msg.GetTemplateId()); tplID != "" {
 		tpls, err := s.cfg.MissionIndex.ListTemplates(ctx)
 		if err != nil {
 			return nil, connect.NewError(connect.CodeInternal, err)
 		}
-		var found *index.MissionTemplateRecord
 		for i := range tpls {
 			if tpls[i].ID == tplID {
-				found = &tpls[i]
+				foundTemplate = &tpls[i]
 				break
 			}
 		}
-		if found == nil {
+		if foundTemplate == nil {
 			return nil, connect.NewError(connect.CodeNotFound, errors.New("template not found"))
 		}
-		if msg.GetLane() == convergev1.MissionLane_MISSION_LANE_UNSPECIFIED && found.Lane != "" {
-			lane = found.Lane
+		if msg.GetLane() == convergev1.MissionLane_MISSION_LANE_UNSPECIFIED && foundTemplate.Lane != "" {
+			lane = foundTemplate.Lane
 		}
-		if tier == converge.AutonomyTierUnspecified && found.DefaultTier != "" {
-			tier = parseMissionTierString(found.DefaultTier)
+		if tier == converge.AutonomyTierUnspecified && foundTemplate.DefaultTier != "" {
+			tier = parseMissionTierString(foundTemplate.DefaultTier)
 		}
 		if len(targetRepos) == 0 {
-			targetRepos = slices.Clone(found.TargetRepos)
+			targetRepos = slices.Clone(foundTemplate.TargetRepos)
 		}
 		if initialPrompt == "" {
-			initialPrompt = found.PromptTemplate
+			initialPrompt = foundTemplate.PromptTemplate
 		}
 	}
 
@@ -224,10 +224,33 @@ func (s *Server) CreateMission(ctx context.Context, req *connect.Request[converg
 		vis = auth.VisibilityTeamScoped
 	}
 
-	// Verify caller authorization across the mission and every target repo.
-	if err := s.authorizeCreateMissionRepos(ctx, p, team, tenantID, env, dataRegion, vis, tier, msg.GetPlanningBudgetCents(), targetRepos); err != nil {
-		return nil, err
+	if foundTemplate != nil && len(foundTemplate.TargetRepos) > 0 {
+		tplTier := tier
+		if foundTemplate.DefaultTier != "" {
+			if parsed := parseMissionTierString(foundTemplate.DefaultTier); parsed > tplTier {
+				tplTier = parsed
+			}
+		}
+		if _, cerr := s.authorizeCreateMissionRepos(ctx, p, team, tenantID, env, dataRegion, vis, tplTier, msg.GetPlanningBudgetCents(), foundTemplate.TargetRepos); cerr != nil {
+			return nil, cerr
+		}
 	}
+
+	// Verify caller authorization across the mission and every target repo, enforcing RepoScope TierFloor.
+	effectiveTier, cerr := s.authorizeCreateMissionRepos(ctx, p, team, tenantID, env, dataRegion, vis, tier, msg.GetPlanningBudgetCents(), targetRepos)
+	if cerr != nil {
+		return nil, cerr
+	}
+	tier = effectiveTier
+	vis = s.effectiveMissionVisibility(auth.AuthzRequest{
+		Team:        team,
+		TenantID:    tenantID,
+		Environment: env,
+		DataRegion:  dataRegion,
+		Visibility:  vis,
+		Tier:        tier,
+		Priority:    prio,
+	})
 
 	now := time.Now().UTC()
 	sum := sha256.Sum256([]byte(fmt.Sprintf("%s|%s|%d", p.ID, title, now.UnixNano())))
@@ -296,6 +319,19 @@ func (s *Server) CreateMission(ctx context.Context, req *connect.Request[converg
 	return connect.NewResponse(&convergev1.CreateMissionResponse{Detail: detail}), nil
 }
 
+func (s *Server) effectiveMissionVisibility(req auth.AuthzRequest) string {
+	type visibilityEvaluator interface {
+		EffectiveVisibility(auth.AuthzRequest) string
+	}
+	if ev, ok := s.effectiveAuthorizer().(visibilityEvaluator); ok {
+		return ev.EffectiveVisibility(req)
+	}
+	if engine, err := auth.NewPolicyEngine(auth.DefaultPolicy()); err == nil {
+		return engine.EffectiveVisibility(req)
+	}
+	return req.Visibility
+}
+
 func (s *Server) authorizeCreateMissionRepos(
 	ctx context.Context,
 	p auth.Principal,
@@ -303,7 +339,8 @@ func (s *Server) authorizeCreateMissionRepos(
 	tier converge.AutonomyTier,
 	planningBudget int32,
 	repos []string,
-) *connect.Error {
+) (converge.AutonomyTier, *connect.Error) {
+	effectiveTier := tier
 	topReq := auth.AuthzRequest{
 		Action:                 auth.ActionMissionCreate,
 		Team:                   team,
@@ -314,36 +351,49 @@ func (s *Server) authorizeCreateMissionRepos(
 		Visibility:             vis,
 		PlanningBudgetCentsUSD: int(planningBudget),
 	}
-	if fail := s.authorizeStrict(ctx, p, topReq); fail != nil {
-		s.recordAuthzAudit(ctx, p, auth.ActionMissionCreate, "mission:create", fail)
-		return connect.NewError(fail.connectCode, fail.err)
+	// Only check the unscoped top-level request directly when no repos are supplied
+	// or when an explicit team/tenant scope was specified on the request; otherwise
+	// each target repo must pass ResolveRepoScope + authorizeStrict individually.
+	if len(repos) == 0 || team != "" || tenantID != "" {
+		if fail := s.authorizeStrict(ctx, p, topReq); fail != nil {
+			s.recordAuthzAudit(ctx, p, auth.ActionMissionCreate, "mission:create", fail)
+			return 0, connect.NewError(fail.connectCode, fail.err)
+		}
 	}
 	for _, repo := range repos {
 		req := topReq
 		req.RepoPath = repo
 		if s.cfg.Directory != nil {
-			if rs, err := s.cfg.Directory.ResolveRepoScope(ctx, repo); err == nil {
-				if rs.Team != "" {
-					req.Team = rs.Team
-				}
-				if rs.TenantID != "" {
-					req.TenantID = rs.TenantID
-				}
-				if rs.Environment != "" {
-					req.Environment = rs.Environment
-				}
-				if rs.DataRegion != "" {
-					req.DataRegion = rs.DataRegion
-				}
+			rs, err := s.cfg.Directory.ResolveRepoScope(ctx, repo)
+			if err != nil {
+				return 0, connect.NewError(connect.CodeInternal, fmt.Errorf("resolve repo scope: %w", err))
+			}
+			if rs.Team != "" {
+				req.Team = rs.Team
+			}
+			if rs.TenantID != "" {
+				req.TenantID = rs.TenantID
+			}
+			if rs.Environment != "" {
+				req.Environment = rs.Environment
+			}
+			if rs.DataRegion != "" {
+				req.DataRegion = rs.DataRegion
+			}
+			if rs.TierFloor > req.Tier {
+				req.Tier = rs.TierFloor
+			}
+			if rs.TierFloor > effectiveTier {
+				effectiveTier = rs.TierFloor
 			}
 		}
 		if fail := s.authorizeStrict(ctx, p, req); fail != nil {
 			s.recordAuthzAudit(ctx, p, auth.ActionMissionCreate, "repo:"+repo, fail)
-			return connect.NewError(fail.connectCode, fail.err)
+			return 0, connect.NewError(fail.connectCode, fail.err)
 		}
 	}
 	s.recordAuthzAudit(ctx, p, auth.ActionMissionCreate, "mission:create", nil)
-	return nil
+	return effectiveTier, nil
 }
 
 // ListMissions lists missions scoped by caller ReadScope.
@@ -420,12 +470,23 @@ func (s *Server) AttachMissionSource(ctx context.Context, req *connect.Request[c
 	if s.cfg.ReadBroker == nil {
 		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("ingest read broker is not configured"))
 	}
+	var classification ingest.DataClassification
+	if hdrClass := strings.ToLower(strings.TrimSpace(req.Header().Get("X-Converge-Data-Classification"))); hdrClass != "" {
+		classification = ingest.DataClassification(hdrClass)
+		if classification == ingest.Tier3RawPHI {
+			return nil, connect.NewError(connect.CodeInvalidArgument, ingest.ErrRawPHIDisallowed)
+		}
+	}
+	if strings.Contains(strings.ToLower(req.Msg.GetKind()+" "+req.Msg.GetContentType()), string(ingest.Tier3RawPHI)) {
+		return nil, connect.NewError(connect.CodeInvalidArgument, ingest.ErrRawPHIDisallowed)
+	}
 	snap, err := s.cfg.ReadBroker.Fetch(ctx, ingest.FetchRequest{
-		MissionID:   m.MissionID,
-		Team:        m.Team,
-		TenantID:    m.TenantID,
-		DataRegion:  m.DataRegion,
-		Kind:        ingest.SourceKind(strings.TrimSpace(req.Msg.GetKind())),
+		MissionID:      m.MissionID,
+		Team:           m.Team,
+		TenantID:       m.TenantID,
+		DataRegion:     m.DataRegion,
+		Classification: classification,
+		Kind:           ingest.SourceKind(strings.TrimSpace(req.Msg.GetKind())),
 		URL:         req.Msg.GetUrl(),
 		Revision:    req.Msg.GetRevision(),
 		Title:       req.Msg.GetTitle(),
@@ -527,7 +588,7 @@ func (s *Server) WatchMission(ctx context.Context, req *connect.Request[converge
 	if err != nil {
 		return err
 	}
-	m, _, cerr := s.loadScopedMission(ctx, p, auth.ActionMissionRead, req.Msg.GetMissionId())
+	m, scope, cerr := s.loadScopedMission(ctx, p, auth.ActionMissionRead, req.Msg.GetMissionId())
 	if cerr != nil {
 		return cerr
 	}
@@ -551,9 +612,12 @@ func (s *Server) WatchMission(ctx context.Context, req *connect.Request[converge
 			if !ok {
 				return nil
 			}
-			latest, _ := s.cfg.MissionIndex.GetMission(ctx, auth.ReadScope{GlobalRead: true}, m.MissionID)
-			if latest.MissionID == "" {
-				latest = m
+			latest, latestErr := s.cfg.MissionIndex.GetMission(ctx, scope, m.MissionID)
+			if latestErr != nil {
+				if errors.Is(latestErr, index.ErrNotFound) {
+					return connect.NewError(connect.CodeNotFound, errors.New("mission not found"))
+				}
+				return connect.NewError(connect.CodeInternal, latestErr)
 			}
 			if err := stream.Send(&convergev1.WatchMissionResponse{
 				Message: missionMessageToProto(msg),
@@ -716,7 +780,11 @@ func (s *Server) ApprovePlan(ctx context.Context, req *connect.Request[convergev
 	if !payload.Draft.Frozen || latest.SpecSHA256 == "" {
 		return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("spec must be frozen via MarkMissionReady before ApprovePlan"))
 	}
-	if exp := strings.TrimSpace(req.Msg.GetExpectedSpecSha256()); exp != "" && exp != latest.SpecSHA256 {
+	exp := strings.TrimSpace(req.Msg.GetExpectedSpecSha256())
+	if exp == "" {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("expected_spec_sha256 is required"))
+	}
+	if exp != latest.SpecSHA256 {
 		return nil, connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("spec_sha256 mismatch: expected %q, current %q", exp, latest.SpecSHA256))
 	}
 
@@ -731,7 +799,7 @@ func (s *Server) ApprovePlan(ctx context.Context, req *connect.Request[convergev
 	if cerr := s.checkMissionMutation(ctx, p, auth.ActionPlanApprove, m, effectiveTier, authorActor); cerr != nil {
 		return nil, cerr
 	}
-	if (m.Lane == "HIGH_ASSURANCE" || effectiveTier >= converge.AutonomyTier3HighAssurance) && authorActor != "" && strings.EqualFold(authorActor, p.ID) {
+	if (m.Lane == "HIGH_ASSURANCE" || effectiveTier >= converge.AutonomyTier3HighAssurance) && isAnyMissionAuthor(m, specs, p.ID) {
 		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("SELF_APPROVAL_FORBIDDEN: proposer cannot self-approve HIGH_ASSURANCE plan"))
 	}
 
@@ -748,13 +816,15 @@ func (s *Server) ApprovePlan(ctx context.Context, req *connect.Request[convergev
 		return nil, connect.NewError(connect.CodeInternal, err)
 	}
 	if s.cfg.MissionController != nil && m.WorkflowID != "" {
-		_ = s.cfg.MissionController.SignalMission(ctx, m.WorkflowID, workflows.SignalMissionApprovePlan, workflows.MissionApprovePlanSignal{
+		if err := s.cfg.MissionController.SignalMission(ctx, m.WorkflowID, workflows.SignalMissionApprovePlan, workflows.MissionApprovePlanSignal{
 			SpecVersion:   latest.Version,
 			SpecSHA256:    latest.SpecSHA256,
 			ApproverActor: p.ID,
 			CallerKind:    string(p.Kind),
 			CallerChannel: string(p.Channel),
-		})
+		}); err != nil {
+			return nil, connect.NewError(connect.CodeInternal, err)
+		}
 	}
 	return connect.NewResponse(&convergev1.ApprovePlanResponse{
 		Summary:    missionRecordToProto(m),
@@ -843,7 +913,7 @@ func (s *Server) CreateReviewThread(ctx context.Context, req *connect.Request[co
 	if err != nil {
 		return nil, err
 	}
-	m, _, cerr := s.loadScopedMission(ctx, p, auth.ActionMissionRead, req.Msg.GetMissionId())
+	m, scope, cerr := s.loadScopedMission(ctx, p, auth.ActionMissionRead, req.Msg.GetMissionId())
 	if cerr != nil {
 		return nil, cerr
 	}
@@ -856,6 +926,12 @@ func (s *Server) CreateReviewThread(ctx context.Context, req *connect.Request[co
 	default:
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("anchor_kind must be spec, diff, screenshot, or criterion"))
 	}
+	anchorRef := strings.TrimSpace(req.Msg.GetAnchorRef())
+	if anchorRef != "" {
+		if dlpHits := dlp.CheckText(anchorRef); len(dlpHits) > 0 {
+			return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("anchor_ref rejected by DLP policy (%s)", strings.Join(dlpHits, ",")))
+		}
+	}
 	body := strings.TrimSpace(req.Msg.GetBody())
 	if body == "" {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("body is required"))
@@ -863,14 +939,30 @@ func (s *Server) CreateReviewThread(ctx context.Context, req *connect.Request[co
 	if dlpHits := dlp.CheckText(body); len(dlpHits) > 0 {
 		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("review thread rejected by DLP policy (%s)", strings.Join(dlpHits, ",")))
 	}
+	threadWFID := strings.TrimSpace(req.Msg.GetWorkflowId())
+	if threadWFID != "" && threadWFID != m.WorkflowID {
+		if s.cfg.RunIndex == nil {
+			return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("run index is not configured"))
+		}
+		runRec, runErr := s.cfg.RunIndex.GetRun(ctx, scope, threadWFID)
+		if runErr != nil {
+			if errors.Is(runErr, index.ErrNotFound) {
+				return nil, connect.NewError(connect.CodeNotFound, errors.New("task not found"))
+			}
+			return nil, connect.NewError(connect.CodeInternal, runErr)
+		}
+		if runRec.MissionID != m.MissionID {
+			return nil, connect.NewError(connect.CodeNotFound, errors.New("task not found"))
+		}
+	}
 	now := time.Now().UTC()
 	sum := sha256.Sum256([]byte(fmt.Sprintf("%s|%s|%d", m.MissionID, p.ID, now.UnixNano())))
 	th := index.ReviewThreadRecord{
 		ID:          "th-" + hex.EncodeToString(sum[:8]),
 		MissionID:   m.MissionID,
-		WorkflowID:  strings.TrimSpace(req.Msg.GetWorkflowId()),
+		WorkflowID:  threadWFID,
 		AnchorKind:  kind,
-		AnchorRef:   strings.TrimSpace(req.Msg.GetAnchorRef()),
+		AnchorRef:   anchorRef,
 		AuthorActor: p.ID,
 		Body:        body,
 		Status:      "open",
@@ -890,7 +982,7 @@ func (s *Server) SteerTask(ctx context.Context, req *connect.Request[convergev1.
 	if err != nil {
 		return nil, err
 	}
-	m, _, cerr := s.loadScopedMission(ctx, p, auth.ActionMissionRead, req.Msg.GetMissionId())
+	m, scope, cerr := s.loadScopedMission(ctx, p, auth.ActionMissionRead, req.Msg.GetMissionId())
 	if cerr != nil {
 		return nil, cerr
 	}
@@ -905,11 +997,29 @@ func (s *Server) SteerTask(ctx context.Context, req *connect.Request[convergev1.
 		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("instructions rejected by DLP policy (%s)", strings.Join(dlpHits, ",")))
 	}
 	wfID := strings.TrimSpace(req.Msg.GetWorkflowId())
+	var repoPath string
+	if wfID != "" && wfID != m.WorkflowID && s.cfg.RunIndex != nil {
+		runRec, runErr := s.cfg.RunIndex.GetRun(ctx, scope, wfID)
+		if runErr != nil {
+			if errors.Is(runErr, index.ErrNotFound) {
+				return nil, connect.NewError(connect.CodeNotFound, errors.New("task not found"))
+			}
+			return nil, connect.NewError(connect.CodeInternal, runErr)
+		}
+		if runRec.MissionID != m.MissionID {
+			return nil, connect.NewError(connect.CodeNotFound, errors.New("task not found"))
+		}
+		repoPath = runRec.RepoPath
+	}
+	if repoPath == "" && len(m.TargetRepos) == 1 {
+		repoPath = m.TargetRepos[0]
+	}
 	if wfID == "" {
 		wfID = m.WorkflowID
 	}
 	if s.cfg.MissionController != nil && m.WorkflowID != "" {
 		if err := s.cfg.MissionController.SignalMission(ctx, m.WorkflowID, workflows.SignalMissionSteerTask, workflows.MissionSteerTaskSignal{
+			RepoPath:         repoPath,
 			TargetWorkflowID: wfID,
 			Instructions:     instr,
 			ExpectedHeadSHA:  strings.TrimSpace(req.Msg.GetExpectedHeadSha()),
@@ -948,12 +1058,14 @@ func (s *Server) ControlRollout(ctx context.Context, req *connect.Request[conver
 		m.WaitingOn = ""
 		m.State = workflows.MissionStateAborted
 		if s.cfg.MissionController != nil && m.WorkflowID != "" {
-			_ = s.cfg.MissionController.SignalMission(ctx, m.WorkflowID, workflows.SignalMissionAbort, workflows.MissionAbortSignal{
+			if err := s.cfg.MissionController.SignalMission(ctx, m.WorkflowID, workflows.SignalMissionAbort, workflows.MissionAbortSignal{
 				Reason:        req.Msg.GetReason(),
 				Actor:         p.ID,
 				CallerKind:    string(p.Kind),
 				CallerChannel: string(p.Channel),
-			})
+			}); err != nil {
+				return nil, connect.NewError(connect.CodeInternal, err)
+			}
 		}
 	default:
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("action must be pause, resume, or abort"))
@@ -978,17 +1090,94 @@ func (s *Server) ApproveAndMerge(ctx context.Context, req *connect.Request[conve
 	if cerr != nil {
 		return nil, cerr
 	}
-	authorActor := m.CreatedBy
-	if specs, err := s.cfg.MissionIndex.ListSpecVersions(ctx, scope, m.MissionID); err == nil && len(specs) > 0 {
-		if a := specs[len(specs)-1].AuthorActor; a != "" {
-			authorActor = a
+	comment := strings.TrimSpace(req.Msg.GetComment())
+	if comment != "" {
+		if dlpHits := dlp.CheckText(comment); len(dlpHits) > 0 {
+			return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("comment rejected by DLP policy (%s)", strings.Join(dlpHits, ",")))
 		}
 	}
-	if cerr := s.checkMissionMutation(ctx, p, auth.ActionChangeMerge, m, parseMissionTierString(m.Tier), authorActor); cerr != nil {
+	specs, specErr := s.cfg.MissionIndex.ListSpecVersions(ctx, scope, m.MissionID)
+	if specErr != nil {
+		return nil, connect.NewError(connect.CodeInternal, specErr)
+	}
+	authorActor := m.CreatedBy
+	if len(specs) > 0 && specs[len(specs)-1].AuthorActor != "" {
+		authorActor = specs[len(specs)-1].AuthorActor
+	}
+	effectiveTier := parseMissionTierString(m.Tier)
+
+	wfID := strings.TrimSpace(req.Msg.GetWorkflowId())
+	repoPath := strings.TrimSpace(req.Msg.GetRepoPath())
+	if wfID != "" && s.cfg.RunIndex != nil {
+		runRec, runErr := s.cfg.RunIndex.GetRun(ctx, scope, wfID)
+		if runErr != nil {
+			if errors.Is(runErr, index.ErrNotFound) {
+				return nil, connect.NewError(connect.CodeNotFound, errors.New("task not found"))
+			}
+			return nil, connect.NewError(connect.CodeInternal, runErr)
+		}
+		if runRec.MissionID != m.MissionID {
+			return nil, connect.NewError(connect.CodeNotFound, errors.New("task not found"))
+		}
+		if repoPath == "" {
+			repoPath = runRec.RepoPath
+		}
+	}
+
+	if repoPath != "" {
+		if len(m.TargetRepos) > 0 && !slices.Contains(m.TargetRepos, repoPath) {
+			return nil, connect.NewError(connect.CodePermissionDenied, fmt.Errorf("repo_path %q is not part of mission target_repos", repoPath))
+		}
+		repoReq := auth.AuthzRequest{
+			Action:        auth.ActionChangeMerge,
+			ResourceID:    m.MissionID,
+			Team:          m.Team,
+			TenantID:      m.TenantID,
+			Environment:   m.Environment,
+			DataRegion:    m.DataRegion,
+			RepoPath:      repoPath,
+			Tier:          effectiveTier,
+			Visibility:    m.Visibility,
+			ProposerActor: authorActor,
+			AuthorActor:   authorActor,
+		}
+		if s.cfg.Directory != nil {
+			rs, rsErr := s.cfg.Directory.ResolveRepoScope(ctx, repoPath)
+			if rsErr != nil {
+				return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("resolve repo scope: %w", rsErr))
+			}
+			if rs.Team != "" {
+				repoReq.Team = rs.Team
+			}
+			if rs.TenantID != "" {
+				repoReq.TenantID = rs.TenantID
+			}
+			if rs.Environment != "" {
+				repoReq.Environment = rs.Environment
+			}
+			if rs.DataRegion != "" {
+				repoReq.DataRegion = rs.DataRegion
+			}
+			if rs.TierFloor > repoReq.Tier {
+				repoReq.Tier = rs.TierFloor
+				effectiveTier = rs.TierFloor
+			}
+		}
+		if fail := s.authorizeStrict(ctx, p, repoReq); fail != nil {
+			s.recordAuthzAudit(ctx, p, auth.ActionChangeMerge, "repo:"+repoPath, fail)
+			return nil, connect.NewError(fail.connectCode, fail.err)
+		}
+	}
+
+	if cerr := s.checkMissionMutation(ctx, p, auth.ActionChangeMerge, m, effectiveTier, authorActor); cerr != nil {
 		return nil, cerr
 	}
-	if authorActor != "" && strings.EqualFold(authorActor, p.ID) {
+	if isAnyMissionAuthor(m, specs, p.ID) {
 		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("SELF_APPROVAL_FORBIDDEN: mission author cannot self-approve merge"))
+	}
+	expectedHeadSHA := strings.TrimSpace(req.Msg.GetExpectedHeadSha())
+	if expectedHeadSHA == "" {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("expected_head_sha is required"))
 	}
 
 	var out MergeResult
@@ -996,13 +1185,13 @@ func (s *Server) ApproveAndMerge(ctx context.Context, req *connect.Request[conve
 		var err error
 		out, err = s.cfg.MergeExecutor.ApproveAndMerge(ctx, MergeRequest{
 			MissionID:       m.MissionID,
-			WorkflowID:      strings.TrimSpace(req.Msg.GetWorkflowId()),
-			RepoPath:        strings.TrimSpace(req.Msg.GetRepoPath()),
+			WorkflowID:      wfID,
+			RepoPath:        repoPath,
 			ChangeID:        strings.TrimSpace(req.Msg.GetChangeId()),
-			ExpectedHeadSHA: strings.TrimSpace(req.Msg.GetExpectedHeadSha()),
+			ExpectedHeadSHA: expectedHeadSHA,
 			AuthorActor:     authorActor,
 			ApproverActor:   p.ID,
-			Comment:         strings.TrimSpace(req.Msg.GetComment()),
+			Comment:         comment,
 		})
 		if err != nil {
 			return nil, connect.NewError(connect.CodeFailedPrecondition, err)
@@ -1019,18 +1208,22 @@ func (s *Server) ApproveAndMerge(ctx context.Context, req *connect.Request[conve
 		m.State = workflows.MissionStateConverged
 		m.WaitingOn = ""
 		m.UpdatedAt = time.Now().UTC()
-		_ = s.cfg.MissionIndex.UpsertMission(ctx, m)
+		if err := s.cfg.MissionIndex.UpsertMission(ctx, m); err != nil {
+			return nil, connect.NewError(connect.CodeInternal, err)
+		}
 		if s.cfg.MissionController != nil && m.WorkflowID != "" {
-			_ = s.cfg.MissionController.SignalMission(ctx, m.WorkflowID, workflows.SignalMissionApproveAndMerge, workflows.MissionApproveAndMergeSignal{
-				RepoPath:        req.Msg.GetRepoPath(),
-				WorkflowID:      req.Msg.GetWorkflowId(),
-				ChangeID:        req.Msg.GetChangeId(),
+			if err := s.cfg.MissionController.SignalMission(ctx, m.WorkflowID, workflows.SignalMissionApproveAndMerge, workflows.MissionApproveAndMergeSignal{
+				RepoPath:        repoPath,
+				WorkflowID:      wfID,
+				ChangeID:        strings.TrimSpace(req.Msg.GetChangeId()),
 				ExpectedHeadSHA: out.HeadSHA,
 				AuthorActor:     authorActor,
 				ApproverActor:   p.ID,
 				CallerKind:      string(p.Kind),
 				CallerChannel:   string(p.Channel),
-			})
+			}); err != nil {
+				return nil, connect.NewError(connect.CodeInternal, err)
+			}
 		}
 	}
 
@@ -1041,6 +1234,21 @@ func (s *Server) ApproveAndMerge(ctx context.Context, req *connect.Request[conve
 		Message:                  out.Message,
 		Summary:                  missionRecordToProto(m),
 	}), nil
+}
+
+func isAnyMissionAuthor(m index.MissionRecord, specs []index.MissionSpecVersionRecord, actor string) bool {
+	if strings.TrimSpace(actor) == "" {
+		return false
+	}
+	if strings.TrimSpace(m.CreatedBy) != "" && strings.EqualFold(strings.TrimSpace(m.CreatedBy), actor) {
+		return true
+	}
+	for _, sp := range specs {
+		if strings.TrimSpace(sp.AuthorActor) != "" && strings.EqualFold(strings.TrimSpace(sp.AuthorActor), actor) {
+			return true
+		}
+	}
+	return false
 }
 
 // ListTemplates returns available Converge Studio mission starter templates.
@@ -1115,46 +1323,42 @@ func (s *Server) SaveTemplate(ctx context.Context, req *connect.Request[converge
 			return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("template rejected by DLP policy (%s)", strings.Join(hits, ",")))
 		}
 	}
-	repos := tpl.GetTargetRepos()
-	if len(repos) == 0 {
-		if err := s.authorizeCreateMissionRepos(ctx, p, "", "", "dev", s.resolveMissionRegion(""), auth.VisibilityTeamScoped, converge.AutonomyTierFromProto(tpl.GetDefaultTier()), 0, nil); err != nil {
-			return nil, err
+	id := strings.TrimSpace(tpl.GetId())
+	if id != "" {
+		existingList, listErr := s.cfg.MissionIndex.ListTemplates(ctx)
+		if listErr != nil {
+			return nil, connect.NewError(connect.CodeInternal, listErr)
 		}
-	} else {
-		for _, repo := range repos {
-			reqAuth := auth.AuthzRequest{
-				Action:      auth.ActionMissionCreate,
-				Environment: "dev",
-				DataRegion:  s.resolveMissionRegion(""),
-				RepoPath:    repo,
-				Tier:        converge.AutonomyTierFromProto(tpl.GetDefaultTier()),
-				Visibility:  auth.VisibilityTeamScoped,
+		for _, ex := range existingList {
+			if ex.ID != id {
+				continue
 			}
-			if s.cfg.Directory != nil {
-				if rs, err := s.cfg.Directory.ResolveRepoScope(ctx, repo); err == nil {
-					if rs.Team != "" {
-						reqAuth.Team = rs.Team
-					}
-					if rs.TenantID != "" {
-						reqAuth.TenantID = rs.TenantID
-					}
-					if rs.Environment != "" {
-						reqAuth.Environment = rs.Environment
-					}
-					if rs.DataRegion != "" {
-						reqAuth.DataRegion = rs.DataRegion
-					}
+			exTier := parseMissionTierString(ex.DefaultTier)
+			if len(ex.TargetRepos) == 0 {
+				if ex.CreatedBy != "" && !strings.EqualFold(ex.CreatedBy, p.ID) && !slices.Contains(p.GlobalRoles, "platform-admin") {
+					return nil, connect.NewError(connect.CodePermissionDenied, errors.New("FORBIDDEN: cannot overwrite template owned by another principal"))
+				}
+			} else {
+				if _, cerr := s.authorizeCreateMissionRepos(ctx, p, "", "", "dev", s.resolveMissionRegion(""), auth.VisibilityTeamScoped, exTier, 0, ex.TargetRepos); cerr != nil {
+					return nil, cerr
 				}
 			}
-			if fail := s.authorizeStrict(ctx, p, reqAuth); fail != nil {
-				s.recordAuthzAudit(ctx, p, auth.ActionMissionCreate, "repo:"+repo, fail)
-				return nil, connect.NewError(fail.connectCode, fail.err)
-			}
+			break
+		}
+	}
+
+	repos := tpl.GetTargetRepos()
+	if len(repos) == 0 {
+		if _, cerr := s.authorizeCreateMissionRepos(ctx, p, "", "", "dev", s.resolveMissionRegion(""), auth.VisibilityTeamScoped, converge.AutonomyTierFromProto(tpl.GetDefaultTier()), 0, nil); cerr != nil {
+			return nil, cerr
+		}
+	} else {
+		if _, cerr := s.authorizeCreateMissionRepos(ctx, p, "", "", "dev", s.resolveMissionRegion(""), auth.VisibilityTeamScoped, converge.AutonomyTierFromProto(tpl.GetDefaultTier()), 0, repos); cerr != nil {
+			return nil, cerr
 		}
 		s.recordAuthzAudit(ctx, p, auth.ActionMissionCreate, "template:save", nil)
 	}
 	now := time.Now().UTC()
-	id := strings.TrimSpace(tpl.GetId())
 	if id == "" {
 		sum := sha256.Sum256([]byte(fmt.Sprintf("%s|%d", tpl.GetName(), now.UnixNano())))
 		id = "tpl-" + hex.EncodeToString(sum[:8])

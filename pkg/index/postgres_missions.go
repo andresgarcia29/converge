@@ -55,7 +55,7 @@ ON CONFLICT (mission_id) DO UPDATE SET
   planning_budget_cents = EXCLUDED.planning_budget_cents,
   planning_spend_cents = EXCLUDED.planning_spend_cents,
   execution_spend_cents = EXCLUDED.execution_spend_cents,
-  content_expires_at = EXCLUDED.content_expires_at,
+  content_expires_at = COALESCE(EXCLUDED.content_expires_at, missions.content_expires_at),
   updated_at = EXCLUDED.updated_at
 `,
 		rec.MissionID, rec.DataRegion, rec.Team, rec.Environment, rec.TenantID, rec.Visibility,
@@ -154,10 +154,22 @@ func scanPostgresMission(s rowScanner) (MissionRecord, error) {
 
 // UpsertMissionSource inserts or updates an attached source snapshot for a mission in Postgres.
 func (s *PostgresStore) UpsertMissionSource(ctx context.Context, src MissionSourceRecord) error {
+	src.MissionID = strings.TrimSpace(src.MissionID)
+	var redacted bool
+	err := s.pool.QueryRow(ctx, "SELECT content_redacted FROM missions WHERE mission_id = $1", src.MissionID).Scan(&redacted)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if redacted {
+		return ErrContentRedacted
+	}
 	if src.FetchedAt.IsZero() {
 		src.FetchedAt = s.now()
 	}
-	_, err := s.pool.Exec(ctx, `
+	tag, err := s.pool.Exec(ctx, `
 INSERT INTO mission_sources (
   id, mission_id, kind, canonical_uri, external_revision, content_sha256,
   title, sanitized_summary, artifact_id, drift_detected, fetched_by, fetched_at
@@ -172,12 +184,19 @@ ON CONFLICT (id) DO UPDATE SET
   drift_detected = EXCLUDED.drift_detected,
   fetched_by = EXCLUDED.fetched_by,
   fetched_at = EXCLUDED.fetched_at
+WHERE mission_sources.mission_id = EXCLUDED.mission_id
 `,
 		src.ID, src.MissionID, src.Kind, src.CanonicalURI, src.ExternalRevision, src.ContentSHA256,
 		src.Title, src.SanitizedSummary, src.ArtifactID, src.DriftDetected,
 		src.FetchedBy, src.FetchedAt.UTC(),
 	)
-	return err
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrConflict
+	}
+	return nil
 }
 
 // ListMissionSources returns attached sources if mission is visible under scope.
@@ -213,6 +232,18 @@ ORDER BY fetched_at ASC, id ASC`, strings.TrimSpace(missionID))
 
 // SaveSpecVersion persists or updates a spec version snapshot in Postgres.
 func (s *PostgresStore) SaveSpecVersion(ctx context.Context, spec MissionSpecVersionRecord) error {
+	spec.MissionID = strings.TrimSpace(spec.MissionID)
+	var redacted bool
+	err := s.pool.QueryRow(ctx, "SELECT content_redacted FROM missions WHERE mission_id = $1", spec.MissionID).Scan(&redacted)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if redacted {
+		return ErrContentRedacted
+	}
 	if len(spec.SpecJSON) == 0 {
 		spec.SpecJSON = []byte("{}")
 	}
@@ -220,7 +251,7 @@ func (s *PostgresStore) SaveSpecVersion(ctx context.Context, spec MissionSpecVer
 	if spec.ApprovedAt != nil && !spec.ApprovedAt.IsZero() {
 		approvedAt = sql.NullTime{Time: spec.ApprovedAt.UTC(), Valid: true}
 	}
-	_, err := s.pool.Exec(ctx, `
+	_, err = s.pool.Exec(ctx, `
 INSERT INTO mission_spec_versions (
   mission_id, version, spec_sha256, spec_json, author_actor, approved_by, approved_at
 ) VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7)
@@ -281,12 +312,16 @@ func (s *PostgresStore) AppendMissionMessage(ctx context.Context, msg MissionMes
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	var exists int
-	if err := tx.QueryRow(ctx, "SELECT COUNT(*) FROM missions WHERE mission_id = $1", msg.MissionID).Scan(&exists); err != nil {
+	var redacted bool
+	err = tx.QueryRow(ctx, "SELECT content_redacted FROM missions WHERE mission_id = $1", msg.MissionID).Scan(&redacted)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return MissionMessageRecord{}, ErrNotFound
+	}
+	if err != nil {
 		return MissionMessageRecord{}, err
 	}
-	if exists == 0 {
-		return MissionMessageRecord{}, ErrNotFound
+	if redacted {
+		return MissionMessageRecord{}, ErrContentRedacted
 	}
 
 	var maxSeq sql.NullInt64
@@ -347,13 +382,25 @@ LIMIT $3`, strings.TrimSpace(missionID), afterSeq, limit)
 
 // UpsertReviewThread stores or updates an anchored review thread on a mission in Postgres.
 func (s *PostgresStore) UpsertReviewThread(ctx context.Context, thread ReviewThreadRecord) error {
+	thread.MissionID = strings.TrimSpace(thread.MissionID)
+	var redacted bool
+	err := s.pool.QueryRow(ctx, "SELECT content_redacted FROM missions WHERE mission_id = $1", thread.MissionID).Scan(&redacted)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if redacted {
+		return ErrContentRedacted
+	}
 	if thread.CreatedAt.IsZero() {
 		thread.CreatedAt = s.now()
 	}
 	if strings.TrimSpace(thread.Status) == "" {
 		thread.Status = "open"
 	}
-	_, err := s.pool.Exec(ctx, `
+	tag, err := s.pool.Exec(ctx, `
 INSERT INTO review_threads (
   id, mission_id, workflow_id, anchor_kind, anchor_ref, author_actor, body, status, created_at
 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
@@ -361,11 +408,18 @@ ON CONFLICT (id) DO UPDATE SET
   workflow_id = EXCLUDED.workflow_id,
   body = EXCLUDED.body,
   status = EXCLUDED.status
+WHERE review_threads.mission_id = EXCLUDED.mission_id
 `,
 		thread.ID, thread.MissionID, thread.WorkflowID, thread.AnchorKind,
 		thread.AnchorRef, thread.AuthorActor, thread.Body, thread.Status, thread.CreatedAt.UTC(),
 	)
-	return err
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrConflict
+	}
+	return nil
 }
 
 // ListReviewThreads returns anchored review threads for a mission visible under scope.

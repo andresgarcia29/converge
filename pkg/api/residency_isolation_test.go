@@ -445,3 +445,37 @@ func (c *tokenCapturingConnector) FetchSnapshot(_ context.Context, req ingest.Fe
 		RawFramedText:    "Clean body",
 	}, nil
 }
+
+func TestSovereignCellEmptyRegionFailsClosedOnVault(t *testing.T) {
+	key, err := auth.ParseOrDeriveVaultKey("0123456789abcdef0123456789abcdef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := index.NewMemoryStore()
+	vault, err := auth.NewEncryptedTokenVault(key, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	srv := NewServer(Config{
+		AuthToken: "unused-test-token",
+		Residency: &residency.Config{
+			Mode:           residency.ModeSovereignCell,
+			CellRegion:     "",
+			AllowedOrigins: []string{"https://studio.example.com"},
+		},
+		TokenVault: vault,
+	})
+	ctx := auth.WithPrincipal(context.Background(), auth.Principal{
+		ID:       "eu@example.com",
+		Kind:     auth.PrincipalHuman,
+		Channel:  auth.ChannelWebInteractive,
+		AuthTime: now,
+	})
+	if _, err := srv.ListConnectedOAuth(ctx, connect.NewRequest(&convergev1.ListConnectedOAuthRequest{})); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Fatalf("expected FailedPrecondition when sovereign_cell has empty cell_region on ListConnectedOAuth, got %v", err)
+	}
+	if _, err := srv.RevokeConnectedOAuth(ctx, connect.NewRequest(&convergev1.RevokeConnectedOAuthRequest{Connector: "wiki_doc"})); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		t.Fatalf("expected FailedPrecondition when sovereign_cell has empty cell_region on RevokeConnectedOAuth, got %v", err)
+	}
+}

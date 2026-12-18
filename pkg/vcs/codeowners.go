@@ -80,9 +80,12 @@ func NewGitLabCodeownersAuditor(cfg GitLabCodeownersConfig) (*GitLabCodeownersAu
 
 // AuditRepo inspects CODEOWNERS, protected branches, and approval rules on repoPath.
 func (a *GitLabCodeownersAuditor) AuditRepo(ctx context.Context, repoPath string) (CodeownersAuditResult, error) {
-	trimmed := strings.Trim(strings.TrimSpace(repoPath), "/")
-	if trimmed == "" {
-		return CodeownersAuditResult{}, errors.New("repoPath is required")
+	if err := validateVCSRepoPath(repoPath); err != nil {
+		return CodeownersAuditResult{}, err
+	}
+	trimmed := stripHostPrefix(repoPath, a.baseURL, "gitlab.com")
+	if err := validateVCSRepoPath(trimmed); err != nil {
+		return CodeownersAuditResult{}, err
 	}
 	res := CodeownersAuditResult{RepoPath: trimmed, EligibleForAutoMerge: true}
 
@@ -238,20 +241,25 @@ func NewGitHubCodeownersAuditor(cfg GitHubCodeownersConfig) (*GitHubCodeownersAu
 // AuditRepo inspects GitHub CODEOWNERS presence and branch protection rules on defaultBranch.
 func (a *GitHubCodeownersAuditor) AuditRepo(ctx context.Context, repoPath string) (CodeownersAuditResult, error) {
 	res := CodeownersAuditResult{RepoPath: repoPath}
-	trimmedRepo := strings.Trim(strings.TrimSpace(repoPath), "/")
-	if trimmedRepo == "" {
-		res.Reason = "empty repository path"
-		return res, errors.New("empty repository path")
+	if err := validateVCSRepoPath(repoPath); err != nil {
+		res.Reason = err.Error()
+		return res, err
 	}
+	trimmedRepo := stripHostPrefix(repoPath, a.baseURL, "github.com")
+	if err := validateVCSRepoPath(trimmedRepo); err != nil {
+		res.Reason = err.Error()
+		return res, err
+	}
+	escapedRepo := escapeRepoPathSegments(trimmedRepo)
 
 	headers := map[string]string{
 		"Authorization": "Bearer " + a.token,
 		"Accept":        "application/vnd.github+json",
 	}
 
-	for _, path := range []string{".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS"} {
+	for _, coPath := range []string{".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS"} {
 		endpoint := fmt.Sprintf("%s/repos/%s/contents/%s?ref=%s",
-			a.baseURL, trimmedRepo, path, url.QueryEscape(a.defaultBranch))
+			a.baseURL, escapedRepo, coPath, url.QueryEscape(a.defaultBranch))
 		if err := a.getJSON(ctx, endpoint, headers, nil); err == nil {
 			res.CodeownersPresent = true
 			break
@@ -262,7 +270,7 @@ func (a *GitHubCodeownersAuditor) AuditRepo(ctx context.Context, repoPath string
 	}
 
 	protEndpoint := fmt.Sprintf("%s/repos/%s/branches/%s/protection",
-		a.baseURL, trimmedRepo, url.PathEscape(a.defaultBranch))
+		a.baseURL, escapedRepo, url.PathEscape(a.defaultBranch))
 	var protection struct {
 		RequiredPullRequestReviews *struct {
 			RequireCodeOwnerReviews      bool `json:"require_code_owner_reviews"`
@@ -282,6 +290,8 @@ func (a *GitHubCodeownersAuditor) AuditRepo(ctx context.Context, repoPath string
 	switch {
 	case res.CodeownersPresent && res.CodeOwnerApprovalReq:
 		res.Reason = "CODEOWNERS approval required by GitHub branch protection"
+	case res.CodeownersPresent:
+		res.Reason = "CODEOWNERS file present; auto-merge disabled fail-closed"
 	case res.ApprovalRulesCount > 0:
 		res.Reason = "GitHub branch protection requires human approvals"
 	default:

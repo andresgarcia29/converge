@@ -45,7 +45,7 @@ ON CONFLICT(mission_id) DO UPDATE SET
   planning_budget_cents = excluded.planning_budget_cents,
   planning_spend_cents = excluded.planning_spend_cents,
   execution_spend_cents = excluded.execution_spend_cents,
-  content_expires_at = excluded.content_expires_at,
+  content_expires_at = COALESCE(excluded.content_expires_at, missions.content_expires_at),
   updated_at = excluded.updated_at
 `,
 		rec.MissionID, rec.DataRegion, rec.Team, rec.Environment, rec.TenantID, rec.Visibility,
@@ -148,10 +148,22 @@ func scanSQLiteMission(s rowScanner) (MissionRecord, error) {
 
 // UpsertMissionSource inserts or updates an attached source snapshot for a mission.
 func (s *SQLiteStore) UpsertMissionSource(ctx context.Context, src MissionSourceRecord) error {
+	src.MissionID = strings.TrimSpace(src.MissionID)
+	var redacted int
+	err := s.db.QueryRowContext(ctx, "SELECT content_redacted FROM missions WHERE mission_id = ?", src.MissionID).Scan(&redacted)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if redacted != 0 {
+		return ErrContentRedacted
+	}
 	if src.FetchedAt.IsZero() {
 		src.FetchedAt = s.now()
 	}
-	_, err := s.db.ExecContext(ctx, `
+	res, err := s.db.ExecContext(ctx, `
 INSERT INTO mission_sources (
   id, mission_id, kind, canonical_uri, external_revision, content_sha256,
   title, sanitized_summary, artifact_id, drift_detected, fetched_by, fetched_at
@@ -166,12 +178,20 @@ ON CONFLICT(id) DO UPDATE SET
   drift_detected = excluded.drift_detected,
   fetched_by = excluded.fetched_by,
   fetched_at = excluded.fetched_at
+WHERE mission_sources.mission_id = excluded.mission_id
 `,
 		src.ID, src.MissionID, src.Kind, src.CanonicalURI, src.ExternalRevision, src.ContentSHA256,
 		src.Title, src.SanitizedSummary, src.ArtifactID, boolToInt(src.DriftDetected),
 		src.FetchedBy, formatSQLiteTime(src.FetchedAt),
 	)
-	return err
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return ErrConflict
+	}
+	return nil
 }
 
 // ListMissionSources returns attached sources if mission is visible under scope.
@@ -210,10 +230,22 @@ ORDER BY fetched_at ASC, id ASC`, strings.TrimSpace(missionID))
 
 // SaveSpecVersion persists or updates a spec version snapshot.
 func (s *SQLiteStore) SaveSpecVersion(ctx context.Context, spec MissionSpecVersionRecord) error {
+	spec.MissionID = strings.TrimSpace(spec.MissionID)
+	var redacted int
+	err := s.db.QueryRowContext(ctx, "SELECT content_redacted FROM missions WHERE mission_id = ?", spec.MissionID).Scan(&redacted)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if redacted != 0 {
+		return ErrContentRedacted
+	}
 	if len(spec.SpecJSON) == 0 {
 		spec.SpecJSON = []byte("{}")
 	}
-	_, err := s.db.ExecContext(ctx, `
+	_, err = s.db.ExecContext(ctx, `
 INSERT INTO mission_spec_versions (
   mission_id, version, spec_sha256, spec_json, author_actor, approved_by, approved_at
 ) VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -276,12 +308,16 @@ func (s *SQLiteStore) AppendMissionMessage(ctx context.Context, msg MissionMessa
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	var exists int
-	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM missions WHERE mission_id = ?", msg.MissionID).Scan(&exists); err != nil {
+	var redacted int
+	err = tx.QueryRowContext(ctx, "SELECT content_redacted FROM missions WHERE mission_id = ?", msg.MissionID).Scan(&redacted)
+	if errors.Is(err, sql.ErrNoRows) {
+		return MissionMessageRecord{}, ErrNotFound
+	}
+	if err != nil {
 		return MissionMessageRecord{}, err
 	}
-	if exists == 0 {
-		return MissionMessageRecord{}, ErrNotFound
+	if redacted != 0 {
+		return MissionMessageRecord{}, ErrContentRedacted
 	}
 
 	var maxSeq sql.NullInt64
@@ -345,13 +381,25 @@ LIMIT ?`, strings.TrimSpace(missionID), afterSeq, limit)
 
 // UpsertReviewThread stores or updates an anchored review thread on a mission.
 func (s *SQLiteStore) UpsertReviewThread(ctx context.Context, thread ReviewThreadRecord) error {
+	thread.MissionID = strings.TrimSpace(thread.MissionID)
+	var redacted int
+	err := s.db.QueryRowContext(ctx, "SELECT content_redacted FROM missions WHERE mission_id = ?", thread.MissionID).Scan(&redacted)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if redacted != 0 {
+		return ErrContentRedacted
+	}
 	if thread.CreatedAt.IsZero() {
 		thread.CreatedAt = s.now()
 	}
 	if strings.TrimSpace(thread.Status) == "" {
 		thread.Status = "open"
 	}
-	_, err := s.db.ExecContext(ctx, `
+	res, err := s.db.ExecContext(ctx, `
 INSERT INTO review_threads (
   id, mission_id, workflow_id, anchor_kind, anchor_ref, author_actor, body, status, created_at
 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -359,11 +407,19 @@ ON CONFLICT(id) DO UPDATE SET
   workflow_id = excluded.workflow_id,
   body = excluded.body,
   status = excluded.status
+WHERE review_threads.mission_id = excluded.mission_id
 `,
 		thread.ID, thread.MissionID, thread.WorkflowID, thread.AnchorKind,
 		thread.AnchorRef, thread.AuthorActor, thread.Body, thread.Status, formatSQLiteTime(thread.CreatedAt),
 	)
-	return err
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return ErrConflict
+	}
+	return nil
 }
 
 // ListReviewThreads returns anchored review threads for a mission visible under scope.

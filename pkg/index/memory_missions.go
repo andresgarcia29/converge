@@ -22,6 +22,7 @@ func (s *MemoryStore) redactOneMissionLocked(missionID string, now time.Time) in
 		rows++
 	}
 	for id, src := range s.missionSources[missionID] {
+		src.CanonicalURI = "[redacted]"
 		src.Title = "[redacted]"
 		src.SanitizedSummary = "[redacted]"
 		s.missionSources[missionID][id] = src
@@ -40,6 +41,7 @@ func (s *MemoryStore) redactOneMissionLocked(missionID string, now time.Time) in
 	}
 	s.missionMsgs[missionID] = msgs
 	for id, th := range s.reviewThreads[missionID] {
+		th.AnchorRef = "[redacted]"
 		th.Body = "[redacted]"
 		s.reviewThreads[missionID][id] = th
 		rows++
@@ -55,6 +57,10 @@ func (s *MemoryStore) UpsertMission(_ context.Context, rec MissionRecord) error 
 	if existing, ok := s.missions[rec.MissionID]; ok {
 		if rec.CreatedAt.IsZero() || (!existing.CreatedAt.IsZero() && existing.CreatedAt.Before(rec.CreatedAt)) {
 			rec.CreatedAt = existing.CreatedAt
+		}
+		if rec.ContentExpiresAt == nil && existing.ContentExpiresAt != nil {
+			t := *existing.ContentExpiresAt
+			rec.ContentExpiresAt = &t
 		}
 		if existing.ContentRedacted {
 			rec.ContentRedacted = true
@@ -128,10 +134,10 @@ func matchesMissionFilter(rec MissionRecord, filter ListMissionsFilter) bool {
 			return false
 		}
 	}
-	if strings.TrimSpace(filter.Team) != "" && rec.Team != strings.TrimSpace(filter.Team) {
+	if strings.TrimSpace(filter.Team) != "" && !strings.EqualFold(rec.Team, strings.TrimSpace(filter.Team)) {
 		return false
 	}
-	if strings.TrimSpace(filter.TenantID) != "" && rec.TenantID != strings.TrimSpace(filter.TenantID) {
+	if strings.TrimSpace(filter.TenantID) != "" && !strings.EqualFold(rec.TenantID, strings.TrimSpace(filter.TenantID)) {
 		return false
 	}
 	if strings.TrimSpace(filter.DataRegion) != "" && !strings.EqualFold(rec.DataRegion, strings.TrimSpace(filter.DataRegion)) {
@@ -148,8 +154,19 @@ func (s *MemoryStore) UpsertMissionSource(_ context.Context, src MissionSourceRe
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	src.MissionID = strings.TrimSpace(src.MissionID)
-	if _, ok := s.missions[src.MissionID]; !ok {
+	m, ok := s.missions[src.MissionID]
+	if !ok {
 		return ErrNotFound
+	}
+	if m.ContentRedacted {
+		return ErrContentRedacted
+	}
+	for otherID, byID := range s.missionSources {
+		if otherID != src.MissionID {
+			if _, exists := byID[src.ID]; exists {
+				return ErrConflict
+			}
+		}
 	}
 	if src.FetchedAt.IsZero() {
 		src.FetchedAt = s.now()
@@ -187,8 +204,12 @@ func (s *MemoryStore) SaveSpecVersion(_ context.Context, spec MissionSpecVersion
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	spec.MissionID = strings.TrimSpace(spec.MissionID)
-	if _, ok := s.missions[spec.MissionID]; !ok {
+	m, ok := s.missions[spec.MissionID]
+	if !ok {
 		return ErrNotFound
+	}
+	if m.ContentRedacted {
+		return ErrContentRedacted
 	}
 	if len(spec.SpecJSON) == 0 {
 		spec.SpecJSON = []byte("{}")
@@ -223,8 +244,12 @@ func (s *MemoryStore) AppendMissionMessage(_ context.Context, msg MissionMessage
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	msg.MissionID = strings.TrimSpace(msg.MissionID)
-	if _, ok := s.missions[msg.MissionID]; !ok {
+	m, ok := s.missions[msg.MissionID]
+	if !ok {
 		return MissionMessageRecord{}, ErrNotFound
+	}
+	if m.ContentRedacted {
+		return MissionMessageRecord{}, ErrContentRedacted
 	}
 	existing := s.missionMsgs[msg.MissionID]
 	var nextSeq int64 = 1
@@ -271,8 +296,19 @@ func (s *MemoryStore) UpsertReviewThread(_ context.Context, thread ReviewThreadR
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	thread.MissionID = strings.TrimSpace(thread.MissionID)
-	if _, ok := s.missions[thread.MissionID]; !ok {
+	m, ok := s.missions[thread.MissionID]
+	if !ok {
 		return ErrNotFound
+	}
+	if m.ContentRedacted {
+		return ErrContentRedacted
+	}
+	for otherID, byID := range s.reviewThreads {
+		if otherID != thread.MissionID {
+			if _, exists := byID[thread.ID]; exists {
+				return ErrConflict
+			}
+		}
 	}
 	if thread.CreatedAt.IsZero() {
 		thread.CreatedAt = s.now()

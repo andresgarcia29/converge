@@ -16,12 +16,20 @@ import (
 )
 
 func tokenBlobKey(principalID, dataRegion, connector string) string {
-	return principalID + "\x00" + dataRegion + "\x00" + connector
+	p := strings.TrimSpace(principalID)
+	r := strings.ToLower(strings.TrimSpace(dataRegion))
+	c := strings.TrimSpace(connector)
+	return fmt.Sprintf("%d:%s\x00%d:%s\x00%d:%s", len(p), p, len(r), r, len(c), c)
+}
+
+func normalizeBlobRegion(dataRegion string) string {
+	return strings.ToLower(strings.TrimSpace(dataRegion))
 }
 
 func cloneTokenBlobRecord(rec auth.TokenBlobRecord) auth.TokenBlobRecord {
 	rec.EncryptedBlob = slices.Clone(rec.EncryptedBlob)
 	rec.Scopes = slices.Clone(rec.Scopes)
+	rec.DataRegion = normalizeBlobRegion(rec.DataRegion)
 	rec.UpdatedAt = rec.UpdatedAt.UTC()
 	return rec
 }
@@ -99,9 +107,10 @@ func (s *MemoryStore) ListTokenBlobs(_ context.Context, principalID, dataRegion 
 	if s.tokenBlobs == nil {
 		return nil, nil
 	}
+	normRegion := normalizeBlobRegion(dataRegion)
 	out := make([]auth.TokenBlobRecord, 0)
 	for _, rec := range s.tokenBlobs {
-		if rec.PrincipalID == principalID && rec.DataRegion == dataRegion {
+		if rec.PrincipalID == principalID && normalizeBlobRegion(rec.DataRegion) == normRegion {
 			out = append(out, cloneTokenBlobRecord(rec))
 		}
 	}
@@ -113,10 +122,11 @@ func (s *MemoryStore) ListTokenBlobs(_ context.Context, principalID, dataRegion 
 
 // GetTokenBlob implements auth.TokenBlobStore.
 func (s *SQLiteStore) GetTokenBlob(ctx context.Context, principalID, dataRegion, connector string) (auth.TokenBlobRecord, error) {
+	dataRegion = normalizeBlobRegion(dataRegion)
 	row := s.db.QueryRowContext(ctx, `
 SELECT principal_id, connector, data_region, encrypted_token_blob, scopes, updated_at
 FROM connector_oauth_tokens
-WHERE principal_id = ? AND data_region = ? AND connector = ?
+WHERE principal_id = ? AND LOWER(data_region) = ? AND connector = ?
 `, principalID, dataRegion, connector)
 	var rec auth.TokenBlobRecord
 	var scopesRaw, updatedRaw string
@@ -139,6 +149,7 @@ WHERE principal_id = ? AND data_region = ? AND connector = ?
 
 // PutTokenBlob implements auth.TokenBlobStore.
 func (s *SQLiteStore) PutTokenBlob(ctx context.Context, rec auth.TokenBlobRecord) error {
+	rec.DataRegion = normalizeBlobRegion(rec.DataRegion)
 	if rec.UpdatedAt.IsZero() {
 		rec.UpdatedAt = s.now().UTC()
 	}
@@ -163,9 +174,10 @@ ON CONFLICT(principal_id, connector, data_region) DO UPDATE SET
 
 // DeleteTokenBlob implements auth.TokenBlobStore.
 func (s *SQLiteStore) DeleteTokenBlob(ctx context.Context, principalID, dataRegion, connector string) error {
+	dataRegion = normalizeBlobRegion(dataRegion)
 	res, err := s.db.ExecContext(ctx, `
 DELETE FROM connector_oauth_tokens
-WHERE principal_id = ? AND data_region = ? AND connector = ?
+WHERE principal_id = ? AND LOWER(data_region) = ? AND connector = ?
 `, principalID, dataRegion, connector)
 	if err != nil {
 		return fmt.Errorf("index/sqlite: delete token blob: %w", err)
@@ -182,10 +194,11 @@ WHERE principal_id = ? AND data_region = ? AND connector = ?
 
 // ListTokenBlobs implements auth.TokenBlobStore.
 func (s *SQLiteStore) ListTokenBlobs(ctx context.Context, principalID, dataRegion string) ([]auth.TokenBlobRecord, error) {
+	dataRegion = normalizeBlobRegion(dataRegion)
 	rows, err := s.db.QueryContext(ctx, `
 SELECT principal_id, connector, data_region, encrypted_token_blob, scopes, updated_at
 FROM connector_oauth_tokens
-WHERE principal_id = ? AND data_region = ?
+WHERE principal_id = ? AND LOWER(data_region) = ?
 ORDER BY connector ASC
 `, principalID, dataRegion)
 	if err != nil {
@@ -213,10 +226,11 @@ ORDER BY connector ASC
 
 // GetTokenBlob implements auth.TokenBlobStore.
 func (s *PostgresStore) GetTokenBlob(ctx context.Context, principalID, dataRegion, connector string) (auth.TokenBlobRecord, error) {
+	dataRegion = normalizeBlobRegion(dataRegion)
 	row := s.pool.QueryRow(ctx, `
 SELECT principal_id, connector, data_region, encrypted_token_blob, scopes, updated_at
 FROM connector_oauth_tokens
-WHERE principal_id = $1 AND data_region = $2 AND connector = $3
+WHERE principal_id = $1 AND LOWER(data_region) = $2 AND connector = $3
 `, principalID, dataRegion, connector)
 	var rec auth.TokenBlobRecord
 	var scopesRaw string
@@ -235,6 +249,7 @@ WHERE principal_id = $1 AND data_region = $2 AND connector = $3
 
 // PutTokenBlob implements auth.TokenBlobStore.
 func (s *PostgresStore) PutTokenBlob(ctx context.Context, rec auth.TokenBlobRecord) error {
+	rec.DataRegion = normalizeBlobRegion(rec.DataRegion)
 	if rec.UpdatedAt.IsZero() {
 		rec.UpdatedAt = s.now().UTC()
 	}
@@ -259,9 +274,10 @@ ON CONFLICT(principal_id, connector, data_region) DO UPDATE SET
 
 // DeleteTokenBlob implements auth.TokenBlobStore.
 func (s *PostgresStore) DeleteTokenBlob(ctx context.Context, principalID, dataRegion, connector string) error {
+	dataRegion = normalizeBlobRegion(dataRegion)
 	tag, err := s.pool.Exec(ctx, `
 DELETE FROM connector_oauth_tokens
-WHERE principal_id = $1 AND data_region = $2 AND connector = $3
+WHERE principal_id = $1 AND LOWER(data_region) = $2 AND connector = $3
 `, principalID, dataRegion, connector)
 	if err != nil {
 		return fmt.Errorf("index/postgres: delete token blob: %w", err)
@@ -274,10 +290,11 @@ WHERE principal_id = $1 AND data_region = $2 AND connector = $3
 
 // ListTokenBlobs implements auth.TokenBlobStore.
 func (s *PostgresStore) ListTokenBlobs(ctx context.Context, principalID, dataRegion string) ([]auth.TokenBlobRecord, error) {
+	dataRegion = normalizeBlobRegion(dataRegion)
 	rows, err := s.pool.Query(ctx, `
 SELECT principal_id, connector, data_region, encrypted_token_blob, scopes, updated_at
 FROM connector_oauth_tokens
-WHERE principal_id = $1 AND data_region = $2
+WHERE principal_id = $1 AND LOWER(data_region) = $2
 ORDER BY connector ASC
 `, principalID, dataRegion)
 	if err != nil {

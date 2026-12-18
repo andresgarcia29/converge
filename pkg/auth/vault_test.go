@@ -160,3 +160,56 @@ func TestEncryptedTokenVaultIsolationAndExpiry(t *testing.T) {
 		t.Fatalf("expected TokenVaultErrNotFound after delete, got %v", err)
 	}
 }
+
+func TestEncryptedTokenVault_KeyDerivationNULRejectionAndRegionNormalization(t *testing.T) {
+	// Reject short passphrases (<16 chars), accept valid strict base64, and reject non-canonical base64 padding as raw key.
+	if _, err := ParseOrDeriveVaultKey("short-key"); err == nil {
+		t.Fatal("expected short passphrase (<16 chars) to be rejected")
+	}
+	b64Zero, err := ParseOrDeriveVaultKey("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+	if err != nil || len(b64Zero) != 32 || b64Zero[0] != 0 || b64Zero[31] != 0 {
+		t.Fatalf("expected valid strict base64 32-byte zero key, got %x err=%v", b64Zero, err)
+	}
+	nonCanon, err := ParseOrDeriveVaultKey("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB=")
+	if err != nil || (nonCanon[0] == 0 && nonCanon[31] == 0) {
+		t.Fatalf("expected non-canonical base64 padding NOT to decode via base64 branch, got %x err=%v", nonCanon, err)
+	}
+	key, err := ParseOrDeriveVaultKey("  0123456789abcdef0123456789abcdef  ")
+	if err != nil || len(key) != 32 {
+		t.Fatalf("expected trimmed 32-byte key to parse cleanly, got len=%d err=%v", len(key), err)
+	}
+
+	store := newMemBlobStore()
+	vault, err := NewEncryptedTokenVault(key, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+
+	// Embedded NUL bytes in principalID, dataRegion, or connector MUST be rejected.
+	if err := vault.PutConnectorToken(ctx, "alice\x00evil", "eu", "wiki_doc", OAuthToken{AccessToken: "tok"}); err == nil {
+		t.Fatal("expected NUL byte in principalID to be rejected")
+	}
+	if err := vault.PutConnectorToken(ctx, "alice@example.com", "eu\x00us", "wiki_doc", OAuthToken{AccessToken: "tok"}); err == nil {
+		t.Fatal("expected NUL byte in dataRegion to be rejected")
+	}
+	if err := vault.PutConnectorToken(ctx, "alice@example.com", "eu", "wiki\x00doc", OAuthToken{AccessToken: "tok"}); err == nil {
+		t.Fatal("expected NUL byte in connector to be rejected")
+	}
+
+	// Lowercase dataRegion normalization: storing under "EU" must open cleanly under "eu".
+	if err := vault.PutConnectorToken(ctx, "alice@example.com", "EU", "wiki_doc", OAuthToken{
+		AccessToken: "eu-tok-norm",
+		ExpiresAt:   time.Now().UTC().Add(time.Hour),
+	}); err != nil {
+		t.Fatalf("PutConnectorToken uppercase EU: %v", err)
+	}
+	got, err := vault.GetConnectorToken(ctx, "alice@example.com", "eu", "wiki_doc")
+	if err != nil || got.AccessToken != "eu-tok-norm" {
+		t.Fatalf("expected normalized lowercase region lookup to succeed, got %+v err=%v", got, err)
+	}
+	meta, err := vault.ListConnectedMetadata(ctx, "alice@example.com", "EU")
+	if err != nil || len(meta) != 1 || meta[0].DataRegion != "eu" {
+		t.Fatalf("expected normalized metadata region eu, got %+v err=%v", meta, err)
+	}
+}

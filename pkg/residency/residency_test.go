@@ -159,3 +159,29 @@ func TestCheckPrincipalRepoAndVCSHost(t *testing.T) {
 		t.Fatalf("expected ErrVCSHostDenied for unlisted host, got %v", err)
 	}
 }
+
+func TestResidencyValidateStartup_RejectsEncodedGlobalAndPathTraversal(t *testing.T) {
+	cfg := &ResidencyConfig{
+		Mode:                ModeSovereignCell,
+		CellRegion:          "eu",
+		AllowedCloudRegions: []string{"europe-west4"},
+		Connectors: ConnectorsResidencyConfig{
+			LLMEgress: LLMEgressPolicy{
+				ForbidGlobalLocation: true,
+				AllowedEndpoints:     []string{"https://llm.eu.example/v1/regional"},
+			},
+		},
+	}
+
+	if err := ValidateStartup(cfg, StartupTargets{
+		LLMEndpoints: []string{"https://llm.eu.example/v1/projects/p/locations%2fglobal"},
+	}); err == nil {
+		t.Fatal("expected URL-encoded locations%2fglobal endpoint to be rejected")
+	}
+
+	if err := ValidateStartup(cfg, StartupTargets{
+		LLMEndpoints: []string{"https://llm.eu.example/v1/regional/../global-escape"},
+	}); err == nil {
+		t.Fatal("expected path-traversal escape from AllowedEndpoints prefix to be rejected")
+	}
+}

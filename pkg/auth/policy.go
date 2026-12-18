@@ -172,13 +172,14 @@ func DefaultPolicy() *AuthzPolicy {
 			},
 		},
 		Guardrails: GuardrailsPolicy{
-			RequireHumanPrincipal:        []string{"plan:approve", "change:merge", "flags:write", "canary:reset", "fleet:rollout", "mission:redact"},
-			RequireInteractiveWebSession: []string{"plan:approve", "change:merge", "flags:write", "canary:reset", "fleet:rollout", "mission:redact"},
-			DenyAgentOBO:                 []string{"plan:approve", "change:merge", "flags:write", "canary:reset", "fleet:rollout", "mission:redact", "workspace:handoff"},
+			RequireHumanPrincipal:        []string{"plan:approve", "change:merge", "flags:write", "canary:reset", "fleet:rollout", "fleet:control_wave", "mission:redact"},
+			RequireInteractiveWebSession: []string{"plan:approve", "change:merge", "flags:write", "canary:reset", "fleet:rollout", "fleet:control_wave", "mission:redact"},
+			DenyAgentOBO:                 []string{"plan:approve", "change:merge", "flags:write", "canary:reset", "fleet:rollout", "fleet:control_wave", "mission:redact", "workspace:handoff"},
 			RequireFreshAuthMinutes: map[string]int{
-				"flags:write":                              15,
-				"canary:reset":                             15,
-				"mission:redact":                           15,
+				"flags:write":                               15,
+				"canary:reset":                              15,
+				"fleet:control_wave":                        15,
+				"mission:redact":                            15,
 				"plan:approve:AUTONOMY_TIER_3_HIGH_ASSURANCE": 30,
 			},
 			SeparationOfDuties: SeparationOfDutiesPolicy{
@@ -534,6 +535,11 @@ func (e *PolicyEngine) Explain(_ context.Context, req AuthzRequest) (ExplainResu
 		RequiredRole:  reqRole,
 		ElevationHint: hint,
 	})
+}
+
+// EffectiveVisibility evaluates visibility policy and force_restricted_when predicates for req.
+func (e *PolicyEngine) EffectiveVisibility(req AuthzRequest) string {
+	return e.effectiveVisibility(req)
 }
 
 func (e *PolicyEngine) effectiveVisibility(req AuthzRequest) string {

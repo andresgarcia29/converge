@@ -339,6 +339,15 @@ func (s *SQLiteStore) AppendRunEvent(ctx context.Context, workflowID, eventType 
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	var redacted int
+	if err := tx.QueryRowContext(ctx, "SELECT content_redacted FROM runs WHERE workflow_id = ?", workflowID).Scan(&redacted); err == nil {
+		if redacted != 0 {
+			return RunEvent{}, ErrContentRedacted
+		}
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return RunEvent{}, fmt.Errorf("index/sqlite: check run redaction: %w", err)
+	}
+
 	var nextSeq int64
 	if err := tx.QueryRowContext(ctx, "SELECT COALESCE(MAX(seq), 0) + 1 FROM run_events WHERE workflow_id = ?", workflowID).Scan(&nextSeq); err != nil {
 		return RunEvent{}, fmt.Errorf("index/sqlite: next seq: %w", err)
@@ -458,7 +467,7 @@ func (s *SQLiteStore) RedactMissionContent(ctx context.Context, scope auth.ReadS
 
 	var totalRows int64
 	for _, wfID := range wfIDs {
-		res, err := tx.ExecContext(ctx, "UPDATE runs SET waiting_on = '', snapshot_json = '{}', content_redacted = 1, updated_at = ? WHERE workflow_id = ?", nowStr, wfID)
+		res, err := tx.ExecContext(ctx, "UPDATE runs SET waiting_on = '', reason_code = '', snapshot_json = '{}', content_redacted = 1, updated_at = ? WHERE workflow_id = ?", nowStr, wfID)
 		if err != nil {
 			return RedactResult{}, err
 		}
@@ -477,10 +486,10 @@ func (s *SQLiteStore) RedactMissionContent(ctx context.Context, scope auth.ReadS
 			args []any
 		}{
 			{"UPDATE missions SET title = '[redacted]', waiting_on = '', content_redacted = 1, updated_at = ? WHERE mission_id = ?", []any{nowStr, mID}},
-			{"UPDATE mission_sources SET title = '[redacted]', sanitized_summary = '[redacted]' WHERE mission_id = ?", []any{mID}},
+			{"UPDATE mission_sources SET canonical_uri = '[redacted]', title = '[redacted]', sanitized_summary = '[redacted]' WHERE mission_id = ?", []any{mID}},
 			{"UPDATE mission_spec_versions SET spec_json = '{}' WHERE mission_id = ?", []any{mID}},
 			{"UPDATE mission_messages SET body_markdown = '[redacted]', structured_card_json = NULL WHERE mission_id = ?", []any{mID}},
-			{"UPDATE review_threads SET body = '[redacted]' WHERE mission_id = ?", []any{mID}},
+			{"UPDATE review_threads SET anchor_ref = '[redacted]', body = '[redacted]' WHERE mission_id = ?", []any{mID}},
 		} {
 			res, err := tx.ExecContext(ctx, stmt.sql, stmt.args...)
 			if err != nil {
@@ -528,7 +537,7 @@ WHERE workflow_id IN (
 	totalRows += n
 
 	res, err = tx.ExecContext(ctx, `
-UPDATE runs SET waiting_on = '', snapshot_json = '{}', content_redacted = 1, updated_at = ?
+UPDATE runs SET waiting_on = '', reason_code = '', snapshot_json = '{}', content_redacted = 1, updated_at = ?
 WHERE content_redacted = 0 AND content_expires_at IS NOT NULL AND content_expires_at <= ?`, nowStr, nowStr)
 	if err != nil {
 		return 0, err
@@ -537,10 +546,10 @@ WHERE content_redacted = 0 AND content_expires_at IS NOT NULL AND content_expire
 	totalRows += n
 
 	for _, q := range []string{
-		`UPDATE mission_sources SET title = '[redacted]', sanitized_summary = '[redacted]' WHERE mission_id IN (SELECT mission_id FROM missions WHERE content_redacted = 0 AND content_expires_at IS NOT NULL AND content_expires_at <= ?)`,
+		`UPDATE mission_sources SET canonical_uri = '[redacted]', title = '[redacted]', sanitized_summary = '[redacted]' WHERE mission_id IN (SELECT mission_id FROM missions WHERE content_redacted = 0 AND content_expires_at IS NOT NULL AND content_expires_at <= ?)`,
 		`UPDATE mission_spec_versions SET spec_json = '{}' WHERE mission_id IN (SELECT mission_id FROM missions WHERE content_redacted = 0 AND content_expires_at IS NOT NULL AND content_expires_at <= ?)`,
 		`UPDATE mission_messages SET body_markdown = '[redacted]', structured_card_json = NULL WHERE mission_id IN (SELECT mission_id FROM missions WHERE content_redacted = 0 AND content_expires_at IS NOT NULL AND content_expires_at <= ?)`,
-		`UPDATE review_threads SET body = '[redacted]' WHERE mission_id IN (SELECT mission_id FROM missions WHERE content_redacted = 0 AND content_expires_at IS NOT NULL AND content_expires_at <= ?)`,
+		`UPDATE review_threads SET anchor_ref = '[redacted]', body = '[redacted]' WHERE mission_id IN (SELECT mission_id FROM missions WHERE content_redacted = 0 AND content_expires_at IS NOT NULL AND content_expires_at <= ?)`,
 	} {
 		res, err := tx.ExecContext(ctx, q, nowStr)
 		if err != nil {

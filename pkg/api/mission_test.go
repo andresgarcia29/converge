@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	convergev1 "github.com/divergedev/converge/gen/converge/v1"
 	"github.com/divergedev/converge/gen/converge/v1/convergev1connect"
 	"github.com/divergedev/converge/pkg/auth"
+	"github.com/divergedev/converge/pkg/converge"
 	"github.com/divergedev/converge/pkg/index"
 	"github.com/divergedev/converge/pkg/ingest"
 	"github.com/divergedev/converge/pkg/planner"
@@ -457,6 +459,314 @@ visibility:
 	})
 	if err != nil || !mergedResp.Msg.GetMerged() || mergedResp.Msg.GetSummary().GetState() != convergev1.MissionState_MISSION_STATE_CONVERGED {
 		t.Fatalf("expected merged CONVERGED response, got %+v err=%v", mergedResp, err)
+	}
+}
+
+type errMissionCtrl struct {
+	stubMissionCtrl
+	signalErr error
+}
+
+func (c *errMissionCtrl) SignalMission(ctx context.Context, wfID, signalName string, arg any) error {
+	if c.signalErr != nil {
+		return c.signalErr
+	}
+	return c.stubMissionCtrl.SignalMission(ctx, wfID, signalName, arg)
+}
+
+func TestMissionSecurityHardening_SoDTemplatesScopeAndSteer(t *testing.T) {
+	const hmacSecret = "mission-sec-secret"
+	store := index.NewMemoryStore()
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	pol := auth.DefaultPolicy()
+	engine, err := auth.NewPolicyEngine(pol)
+	if err != nil {
+		t.Fatalf("NewPolicyEngine: %v", err)
+	}
+	gwAuth, err := auth.NewGatewayHeaderAuthenticator(auth.GatewayHeaderConfig{HMACSecret: hmacSecret})
+	if err != nil {
+		t.Fatalf("NewGatewayHeaderAuthenticator: %v", err)
+	}
+	dir := &missionDirectory{
+		principals: map[string]auth.Principal{
+			"alice@example.com": {
+				ID:          "alice@example.com",
+				Email:       "alice@example.com",
+				ScopedRoles: map[string]string{"team:platform": "lead", "tenant:hosp-a": "lead"},
+			},
+			"bob@example.com": {
+				ID:          "bob@example.com",
+				Email:       "bob@example.com",
+				GlobalRoles: []string{"security-auditor", "factory-fleet-operator"},
+				ScopedRoles: map[string]string{"team:platform": "lead", "tenant:hosp-a": "lead"},
+			},
+			"eve@example.com": {
+				ID:          "eve@example.com",
+				Email:       "eve@example.com",
+				ScopedRoles: map[string]string{"team:other": "lead", "tenant:hosp-b": "lead"},
+			},
+		},
+		repos: map[string]auth.RepoScope{
+			"github.com/org/api":      {Team: "platform", TenantID: "hosp-a", DataRegion: "us-central1"},
+			"github.com/org/other":    {Team: "other", TenantID: "hosp-b", DataRegion: "us-central1"},
+			"github.com/org/tier3api": {Team: "platform", TenantID: "hosp-a", DataRegion: "us-central1", TierFloor: converge.AutonomyTier3HighAssurance},
+		},
+	}
+
+	mCtrl := &errMissionCtrl{}
+	srv := NewServer(Config{
+		Authenticator:     gwAuth,
+		Directory:         dir,
+		Authorizer:        engine,
+		Residency:         &residency.Config{Mode: residency.ModeSovereignCell, CellRegion: "us-central1", AllowedOrigins: []string{"https://studio.example.com"}, Repos: residency.ReposResidencyConfig{AllowedDataRegions: []string{"us-central1"}}},
+		AllowedOrigins:    []string{"https://studio.example.com"},
+		RunIndex:          store,
+		MissionIndex:      store,
+		MissionController: mCtrl,
+		MergeExecutor:     &stubMergeExecutor{},
+	})
+	mux := http.NewServeMux()
+	srv.Register(mux)
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	withSSO := func(email string) http.Header {
+		nowStr := time.Now().UTC().Format(time.RFC3339)
+		h := make(http.Header)
+		h.Set("Origin", "https://studio.example.com")
+		h.Set("X-Auth-Request-Email", email)
+		h.Set("X-Auth-Request-User", email)
+		h.Set("X-Auth-Request-Regions", "us-central1")
+		h.Set("X-Auth-Request-Auth-Time", nowStr)
+		h.Set("X-Converge-Proxy-Timestamp", nowStr)
+		h.Set("X-Converge-Proxy-Signature", auth.SignGatewayHeaders(hmacSecret, auth.GatewaySignedHeaders{
+			Timestamp: nowStr,
+			Email:     email,
+			Subject:   email,
+			Regions:   "us-central1",
+			AuthTime:  nowStr,
+		}))
+		return h
+	}
+	client := convergev1connect.NewConvergeServiceClient(ts.Client(), ts.URL)
+
+	// 1. SaveTemplate overwrite blocked for unauthorized caller; CreateMission applies template auth + ForceRestrictedWhen + TierFloor.
+	if err := store.SaveTemplate(ctx, index.MissionTemplateRecord{
+		ID:             "tpl-other",
+		Name:           "Other Team Template",
+		Lane:           "SPEC",
+		DefaultTier:    "tier_1_scoped",
+		PromptTemplate: "Do work",
+		TargetRepos:    []string{"github.com/org/other"},
+		CreatedBy:      "eve@example.com",
+		UpdatedAt:      now,
+	}); err != nil {
+		t.Fatalf("SaveTemplate seed: %v", err)
+	}
+	if _, err := callWithHeaders(ctx, client.SaveTemplate, withSSO("alice@example.com"), &convergev1.SaveTemplateRequest{
+		Template: &convergev1.MissionTemplate{
+			Id:             "tpl-other",
+			Name:           "Hijacked",
+			PromptTemplate: "Hijacked",
+			TargetRepos:    []string{"github.com/org/api"},
+		},
+	}); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("expected PermissionDenied overwriting another team's template, got %v", err)
+	}
+	if _, err := callWithHeaders(ctx, client.CreateMission, withSSO("alice@example.com"), &convergev1.CreateMissionRequest{
+		Title:       "From disallowed template",
+		TemplateId:  "tpl-other",
+		Team:        "platform",
+		TenantId:    "hosp-a",
+		DataRegion:  "us-central1",
+		TargetRepos: []string{"github.com/org/api"},
+	}); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("expected PermissionDenied applying template with disallowed target repo, got %v", err)
+	}
+
+	created, err := callWithHeaders(ctx, client.CreateMission, withSSO("alice@example.com"), &convergev1.CreateMissionRequest{
+		Title:       "Tier3 floor + ForceRestricted",
+		Team:        "platform",
+		TenantId:    "hosp-a",
+		DataRegion:  "us-central1",
+		Environment: "dev",
+		Tier:        convergev1.AutonomyTier_AUTONOMY_TIER_1_SCOPED,
+		TargetRepos: []string{"github.com/org/tier3api"},
+	})
+	if err != nil {
+		t.Fatalf("CreateMission failed: %v", err)
+	}
+	mSummary := created.Msg.GetDetail().GetSummary()
+	if mSummary.GetTier() != convergev1.AutonomyTier_AUTONOMY_TIER_3_HIGH_ASSURANCE {
+		t.Fatalf("expected TierFloor Tier3, got %v", mSummary.GetTier())
+	}
+	if mSummary.GetVisibility() != auth.VisibilityRestricted {
+		t.Fatalf("expected VisibilityRestricted via ForceRestrictedWhen (tenant_id / tier_3), got %q", mSummary.GetVisibility())
+	}
+
+	// 2. Non-latest SpecVersion author (bob) MUST be blocked from self-approving plan & merge (alice authored v2).
+	mID := mSummary.GetMissionId()
+	_ = store.SaveSpecVersion(ctx, index.MissionSpecVersionRecord{
+		MissionID:   mID,
+		Version:     1,
+		SpecSHA256:  "sha-v1",
+		SpecJSON:    []byte(`{"draft":{"problemStatement":"v1","targetRepos":["github.com/org/tier3api"],"specSha256":"sha-v1","frozen":false},"plan":{"effectiveTier":4}}`),
+		AuthorActor: "bob@example.com",
+	})
+	_ = store.SaveSpecVersion(ctx, index.MissionSpecVersionRecord{
+		MissionID:   mID,
+		Version:     2,
+		SpecSHA256:  "sha-v2",
+		SpecJSON:    []byte(`{"draft":{"problemStatement":"v2","targetRepos":["github.com/org/tier3api"],"specSha256":"sha-v2","frozen":true},"plan":{"effectiveTier":4}}`),
+		AuthorActor: "alice@example.com",
+	})
+
+	// Missing expected_spec_sha256 rejected.
+	if _, err := callWithHeaders(ctx, client.ApprovePlan, withSSO("bob@example.com"), &convergev1.ApprovePlanRequest{
+		MissionId: mID,
+	}); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("expected InvalidArgument when expected_spec_sha256 omitted, got %v", err)
+	}
+	// Bob authored spec v1, so Bob cannot approve v2 either.
+	if _, err := callWithHeaders(ctx, client.ApprovePlan, withSSO("bob@example.com"), &convergev1.ApprovePlanRequest{
+		MissionId:          mID,
+		ExpectedSpecSha256: "sha-v2",
+	}); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("expected PermissionDenied for prior-spec author Bob on ApprovePlan, got %v", err)
+	}
+
+	// 3. Cross-mission workflow_id and DLP on anchor_ref in CreateReviewThread & SteerTask.
+	_ = store.UpsertRun(ctx, index.RunRecord{
+		WorkflowID: "wf-other-m",
+		RunID:      "run-other-m",
+		MissionID:  "other-mission",
+		DataRegion: "us-central1",
+		Team:       "platform",
+		TenantID:   "hosp-a",
+		RepoPath:   "github.com/org/tier3api",
+		Visibility: auth.VisibilityTeamScoped,
+		UpdatedAt:  now,
+	})
+	_ = store.UpsertRun(ctx, index.RunRecord{
+		WorkflowID: "wf-this-m",
+		RunID:      "run-this-m",
+		MissionID:  mID,
+		DataRegion: "us-central1",
+		Team:       "platform",
+		TenantID:   "hosp-a",
+		RepoPath:   "github.com/org/tier3api",
+		Visibility: auth.VisibilityTeamScoped,
+		UpdatedAt:  now,
+	})
+	if _, err := callWithHeaders(ctx, client.CreateReviewThread, withSSO("bob@example.com"), &convergev1.CreateReviewThreadRequest{
+		MissionId:  mID,
+		WorkflowId: "wf-other-m",
+		AnchorKind: "diff",
+		AnchorRef:  "a.go:1",
+		Body:       "Note",
+	}); connect.CodeOf(err) != connect.CodeNotFound {
+		t.Fatalf("expected NotFound for cross-mission workflow_id in CreateReviewThread, got %v", err)
+	}
+	if _, err := callWithHeaders(ctx, client.CreateReviewThread, withSSO("bob@example.com"), &convergev1.CreateReviewThreadRequest{
+		MissionId:  mID,
+		AnchorKind: "diff",
+		AnchorRef:  "MSH|^~\\&|APP|123-45-6789",
+		Body:       "Note",
+	}); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("expected DLP InvalidArgument on anchor_ref, got %v", err)
+	}
+	if _, err := callWithHeaders(ctx, client.SteerTask, withSSO("bob@example.com"), &convergev1.SteerTaskRequest{
+		MissionId:       mID,
+		WorkflowId:      "wf-other-m",
+		ExpectedHeadSha: "sha-1",
+		Instructions:    "Check edge",
+	}); connect.CodeOf(err) != connect.CodeNotFound {
+		t.Fatalf("expected NotFound for cross-mission workflow_id in SteerTask, got %v", err)
+	}
+	if _, err := callWithHeaders(ctx, client.SteerTask, withSSO("bob@example.com"), &convergev1.SteerTaskRequest{
+		MissionId:       mID,
+		WorkflowId:      "wf-this-m",
+		ExpectedHeadSha: "sha-1",
+		Instructions:    "Check edge",
+	}); err != nil {
+		t.Fatalf("SteerTask failed: %v", err)
+	}
+	lastSig := mCtrl.signals[len(mCtrl.signals)-1]
+	steerSig, ok := lastSig.arg.(workflows.MissionSteerTaskSignal)
+	if !ok || steerSig.RepoPath != "github.com/org/tier3api" {
+		t.Fatalf("expected SteerTask signal to forward RepoPath, got %+v", lastSig.arg)
+	}
+
+	// 4. ApproveAndMerge: prior author Bob denied, outside repo_path denied, missing head SHA denied, SignalMission error propagated.
+	if _, err := callWithHeaders(ctx, client.ApproveAndMerge, withSSO("bob@example.com"), &convergev1.ApproveAndMergeRequest{
+		MissionId:       mID,
+		RepoPath:        "github.com/org/tier3api",
+		ExpectedHeadSha: "sha-head",
+	}); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("expected PermissionDenied for prior-spec author Bob on ApproveAndMerge, got %v", err)
+	}
+
+	// Create a clean third-party approver mission to test repo_path outside TargetRepos and SignalMission error propagation.
+	cleanM := index.MissionRecord{
+		MissionID:   "m-clean",
+		DataRegion:  "us-central1",
+		Team:        "platform",
+		TenantID:    "hosp-a",
+		Visibility:  auth.VisibilityTeamScoped,
+		Lane:        "SPEC",
+		State:       workflows.MissionStateReviewing,
+		Tier:        "tier_1_scoped",
+		TargetRepos: []string{"github.com/org/api"},
+		WorkflowID:  "wf-m-clean",
+		CreatedBy:   "alice@example.com",
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}
+	_ = store.UpsertMission(ctx, cleanM)
+	_ = store.SaveSpecVersion(ctx, index.MissionSpecVersionRecord{
+		MissionID:   "m-clean",
+		Version:     1,
+		SpecSHA256:  "sha-clean",
+		SpecJSON:    []byte(`{"draft":{"problemStatement":"clean","targetRepos":["github.com/org/api"],"specSha256":"sha-clean","frozen":true},"plan":{"effectiveTier":2}}`),
+		AuthorActor: "alice@example.com",
+	})
+	if _, err := callWithHeaders(ctx, client.ApproveAndMerge, withSSO("bob@example.com"), &convergev1.ApproveAndMergeRequest{
+		MissionId:       "m-clean",
+		RepoPath:        "github.com/org/other",
+		ExpectedHeadSha: "sha-1",
+	}); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("expected PermissionDenied when repo_path not in TargetRepos, got %v", err)
+	}
+	if _, err := callWithHeaders(ctx, client.ApproveAndMerge, withSSO("bob@example.com"), &convergev1.ApproveAndMergeRequest{
+		MissionId: "m-clean",
+		RepoPath:  "github.com/org/api",
+	}); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("expected InvalidArgument when expected_head_sha omitted, got %v", err)
+	}
+
+	mCtrl.signalErr = errors.New("temporal unavailable")
+	if _, err := callWithHeaders(ctx, client.ControlRollout, withSSO("bob@example.com"), &convergev1.ControlRolloutRequest{
+		MissionId: "m-clean",
+		Action:    "abort",
+		Reason:    "Stop",
+	}); connect.CodeOf(err) != connect.CodeInternal {
+		t.Fatalf("expected Internal when SignalMission fails in ControlRollout, got %v", err)
+	}
+	if _, err := callWithHeaders(ctx, client.ApproveAndMerge, withSSO("bob@example.com"), &convergev1.ApproveAndMergeRequest{
+		MissionId:       "m-clean",
+		RepoPath:        "github.com/org/api",
+		ChangeId:        "42",
+		ExpectedHeadSha: "sha-1",
+	}); connect.CodeOf(err) != connect.CodeInternal {
+		t.Fatalf("expected Internal when SignalMission fails in ApproveAndMerge, got %v", err)
+	}
+	if _, err := callWithHeaders(ctx, client.ApprovePlan, withSSO("bob@example.com"), &convergev1.ApprovePlanRequest{
+		MissionId:          "m-clean",
+		ExpectedSpecSha256: "sha-clean",
+	}); connect.CodeOf(err) != connect.CodeInternal {
+		t.Fatalf("expected Internal when SignalMission fails in ApprovePlan, got %v", err)
 	}
 }
 

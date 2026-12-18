@@ -90,6 +90,12 @@ func sanitizeInline(raw string) string {
 
 // RebaseChange triggers a server-side rebase of the MR onto its target branch and detects conflicts.
 func (g *GitLabProvider) RebaseChange(ctx context.Context, repoPath, changeID string) (RebaseResult, error) {
+	if err := validateVCSRepoPath(repoPath); err != nil {
+		return RebaseResult{}, err
+	}
+	if err := validateVCSChangeID(changeID); err != nil {
+		return RebaseResult{}, err
+	}
 	endpoint := g.projectAPI(repoPath, "/merge_requests/"+url.PathEscape(changeID)+"/rebase")
 	if err := doJSONRequest(ctx, g.client, "gitlab", http.MethodPut, endpoint, g.headers(), nil, nil); err != nil {
 		var apiErr *APIError
@@ -157,6 +163,12 @@ func (g *GitLabProvider) CreateRevertChange(ctx context.Context, repoPath, commi
 
 // UpsertStickyComment updates an existing MR note containing marker or creates a new note.
 func (g *GitLabProvider) UpsertStickyComment(ctx context.Context, repoPath, changeID, marker, body string) error {
+	if err := validateVCSRepoPath(repoPath); err != nil {
+		return err
+	}
+	if err := validateVCSChangeID(changeID); err != nil {
+		return err
+	}
 	cleanMarker := strings.TrimSpace(marker)
 	if cleanMarker == "" {
 		cleanMarker = DefaultReceiptMarker
@@ -236,6 +248,12 @@ func (g *GitLabProvider) SweepStaleChanges(ctx context.Context, botAuthor string
 
 // RebaseChange triggers GitHub's update-branch API for PR changeID and detects merge conflicts.
 func (g *GitHubProvider) RebaseChange(ctx context.Context, repoPath, changeID string) (RebaseResult, error) {
+	if err := validateVCSRepoPath(repoPath); err != nil {
+		return RebaseResult{}, err
+	}
+	if err := validateVCSChangeID(changeID); err != nil {
+		return RebaseResult{}, err
+	}
 	endpoint := g.repoAPI(repoPath, "/pulls/"+url.PathEscape(changeID)+"/update-branch")
 	if err := doJSONRequest(ctx, g.client, "github", http.MethodPut, endpoint, g.headers(), map[string]interface{}{}, nil); err != nil {
 		var apiErr *APIError
@@ -321,6 +339,12 @@ func (g *GitHubProvider) CreateRevertChange(ctx context.Context, repoPath, commi
 
 // UpsertStickyComment updates an existing PR issue comment containing marker or creates one.
 func (g *GitHubProvider) UpsertStickyComment(ctx context.Context, repoPath, changeID, marker, body string) error {
+	if err := validateVCSRepoPath(repoPath); err != nil {
+		return err
+	}
+	if err := validateVCSChangeID(changeID); err != nil {
+		return err
+	}
 	cleanMarker := strings.TrimSpace(marker)
 	if cleanMarker == "" {
 		cleanMarker = DefaultReceiptMarker
@@ -418,6 +442,12 @@ func (g *GitHubProvider) RetryTransientCI(ctx context.Context, repoPath, changeI
 	if trimmedRepo == "" || trimmedChange == "" {
 		return false, nil
 	}
+	if err := validateVCSRepoPath(trimmedRepo); err != nil {
+		return false, err
+	}
+	if err := validateVCSChangeID(trimmedChange); err != nil {
+		return false, err
+	}
 
 	var pr githubPRResp
 	if err := doJSONRequest(ctx, g.client, "github", http.MethodGet, g.repoAPI(trimmedRepo, "/pulls/"+url.PathEscape(trimmedChange)), g.headers(), nil, &pr); err != nil {
@@ -429,6 +459,27 @@ func (g *GitHubProvider) RetryTransientCI(ctx context.Context, repoPath, changeI
 	}
 	if sha == "" {
 		return false, nil
+	}
+
+	var statusResp struct {
+		State    string `json:"state"`
+		Statuses []struct {
+			State string `json:"state"`
+		} `json:"statuses"`
+	}
+	statusEndpoint := g.repoAPI(trimmedRepo, "/commits/"+url.PathEscape(sha)+"/status")
+	if statusErr := doJSONRequest(ctx, g.client, "github", http.MethodGet, statusEndpoint, g.headers(), nil, &statusResp); statusErr != nil {
+		var apiErr *APIError
+		if !errors.As(statusErr, &apiErr) || apiErr.StatusCode != http.StatusNotFound {
+			return false, statusErr
+		}
+	} else {
+		for _, st := range statusResp.Statuses {
+			s := strings.ToLower(strings.TrimSpace(st.State))
+			if s == "failure" || s == "error" {
+				return false, nil
+			}
+		}
 	}
 
 	var runsResp struct {

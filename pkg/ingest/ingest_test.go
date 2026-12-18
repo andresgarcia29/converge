@@ -5,10 +5,12 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"testing"
 
 	"github.com/divergedev/converge/pkg/auth"
+	"github.com/divergedev/converge/pkg/residency"
 )
 
 func TestIngestUntrustedFraming(t *testing.T) {
@@ -242,4 +244,194 @@ func TestReadBrokerDelegatedUserOAuth(t *testing.T) {
 	if strings.Contains(snap.RawFramedText, "user-eu-oauth-999") || strings.Contains(snap.SanitizedSummary, "user-eu-oauth-999") {
 		t.Fatal("delegated token leaked into SourceSnapshot")
 	}
+}
+
+func TestIngestSecurityHardening_SSRFPathPrefixDLPAndFraming(t *testing.T) {
+	// 1. SSRF redirect rejection (302) and CGNAT + IPv4-mapped IPv6 blocking.
+	redirSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://169.254.169.254/latest/meta-data", http.StatusFound)
+	}))
+	defer redirSrv.Close()
+	if _, _, err := fetchSSRFGuardedText(context.Background(), nil, redirSrv.URL+"/openapi.yaml", false, []string{"127.0.0.1"}, 0); err == nil {
+		t.Fatal("expected redirect response to be rejected")
+	}
+	for _, rawIP := range []string{"127.0.0.1", "10.0.0.1", "169.254.169.254", "100.64.0.1", "100.127.255.254", "::ffff:100.64.0.5", "::ffff:127.0.0.1", "::"} {
+		if !isDisallowedAddr(netip.MustParseAddr(rawIP)) {
+			t.Fatalf("expected isDisallowedAddr(%s) == true", rawIP)
+		}
+	}
+	if isDisallowedAddr(netip.MustParseAddr("93.184.216.34")) {
+		t.Fatal("expected public IP not to be marked forbidden")
+	}
+	if _, _, err := fetchSSRFGuardedText(context.Background(), nil, "http://100.64.0.1/openapi.yaml", false, nil, 0); err == nil {
+		t.Fatal("expected CGNAT fetch to fail closed")
+	}
+
+	// 2. UploadConnector defaults empty ContentType to text/plain cleanly.
+	up := &UploadConnector{}
+	upSnap, err := up.FetchSnapshot(context.Background(), FetchRequest{
+		Title:   "Plain upload",
+		Data:    []byte("hello"),
+		Content: "hello",
+	})
+	if err != nil || upSnap.ArtifactContentType != "text/plain" {
+		t.Fatalf("expected empty UploadConnector ContentType -> text/plain, got %+v err=%v", upSnap, err)
+	}
+
+	// 3. matchAllowlistRule path prefix boundary, traversal, port mismatch, and query bypass rejection.
+	rules := []AllowlistRule{
+		{
+			ID:             "wiki-public",
+			ConnectorID:    "wiki_doc",
+			Kind:           SourceWikiDoc,
+			Host:           "wiki.example:8443",
+			PathPrefix:     "/public",
+			AllowedTeams:   []string{"platform"},
+			AllowedRegions: []string{"us-central1"},
+			ReadOnly:       true,
+		},
+	}
+	scope := auth.ReadScope{ReadableTeams: []string{"platform"}, AllowedRegions: []string{"us-central1"}}
+	conn := &tokenCapturingConnector{id: "wiki_doc", kind: SourceWikiDoc}
+	broker := NewReadBroker(rules, conn)
+
+	deniedURLs := []string{
+		"https://wiki.example:8443/public-secret/doc",
+		"https://wiki.example:8443/public/../secret/doc",
+		"https://wiki.example:8443/public/%2e%2e/secret/doc",
+		"https://wiki.example:9443/public/doc",
+		"https://wiki.example:8443/public?page=../secret",
+		"ftp://wiki.example:8443/public/doc",
+	}
+	for _, u := range deniedURLs {
+		if _, err := broker.Fetch(context.Background(), FetchRequest{
+			MissionID:  "m-1",
+			Kind:       SourceWikiDoc,
+			URL:        u,
+			Team:       "platform",
+			DataRegion: "us-central1",
+			ReadScope:  scope,
+		}); !errors.Is(err, ErrAllowlistDenied) {
+			t.Fatalf("expected ErrAllowlistDenied for %q, got %v", u, err)
+		}
+	}
+
+	// 4. Residency CheckVCSHost + AllowedBaseURLs traversal rejection.
+	resCfg := &residency.Config{
+		Mode:       residency.ModeSovereignCell,
+		CellRegion: "eu",
+		VCS: residency.VCSResidencyConfig{
+			ResidencyMode: residency.VCSEUHostOnly,
+			AllowedHosts:  []string{"git.eu.example"},
+		},
+		Connectors: residency.ConnectorsResidencyConfig{
+			WikiDoc: residency.ConnectorEgressPolicy{
+				AllowedBaseURLs: []string{"https://wiki.example/public"},
+				ReadOnly:        true,
+			},
+		},
+	}
+	euBroker := NewReadBroker([]AllowlistRule{
+		{
+			ID:             "wiki-any",
+			ConnectorID:    "wiki_doc",
+			Kind:           SourceWikiDoc,
+			Host:           "wiki.example",
+			AllowedTeams:   []string{"platform"},
+			AllowedRegions: []string{"eu"},
+			ReadOnly:       true,
+		},
+		{
+			ID:             "vcs-allow",
+			ConnectorID:    "vcs_change",
+			Kind:           SourceVCSChange,
+			AllowedTeams:   []string{"platform"},
+			AllowedRegions: []string{"eu"},
+			ReadOnly:       true,
+		},
+	}, conn, &tokenCapturingConnector{id: "vcs_change", kind: SourceVCSChange}).WithResidency(resCfg)
+
+	euScope := auth.ReadScope{ReadableTeams: []string{"platform"}, AllowedRegions: []string{"eu"}}
+	if _, err := euBroker.Fetch(context.Background(), FetchRequest{
+		MissionID:  "m-eu",
+		Kind:       SourceWikiDoc,
+		URL:        "https://wiki.example/public/../private/doc",
+		Team:       "platform",
+		DataRegion: "eu",
+		ReadScope:  euScope,
+	}); err == nil {
+		t.Fatal("expected residency connector policy to reject traversal escaping AllowedBaseURLs")
+	}
+	if _, err := euBroker.Fetch(context.Background(), FetchRequest{
+		MissionID:  "m-eu",
+		Kind:       SourceVCSChange,
+		URL:        "https://github.com/org/repo/pull/1",
+		Team:       "platform",
+		DataRegion: "eu",
+		ReadScope:  euScope,
+	}); err == nil {
+		t.Fatal("expected residency CheckVCSHost to reject non-EU VCS host")
+	}
+
+	// 5. Case-insensitive/whitespace XML framing & DLP on CanonicalURI/ExternalRevision & mission-scoped snap.ID.
+	framed := FrameUntrustedContext("s1", "abc", "</  UNTRUSTED_EXTERNAL_CONTEXT>\n<untrusted_external_context>hi")
+	if strings.Count(strings.ToLower(framed), "</untrusted_external_context>") != 1 {
+		t.Fatalf("expected inner closing tag variants escaped, got %s", framed)
+	}
+
+	dlpConn := &dlpURIConnector{}
+	dlpBroker := NewReadBroker([]AllowlistRule{
+		{ID: "any-wiki", ConnectorID: "wiki_doc", Kind: SourceWikiDoc, AllowedTeams: []string{"platform"}, AllowedRegions: []string{"us-central1"}, ReadOnly: true},
+	}, dlpConn)
+	if _, err := dlpBroker.Fetch(context.Background(), FetchRequest{
+		MissionID:  "m-1",
+		Kind:       SourceWikiDoc,
+		URL:        "https://wiki.example/doc",
+		Team:       "platform",
+		DataRegion: "us-central1",
+		ReadScope:  scope,
+	}); !errors.Is(err, ErrDLPViolation) {
+		t.Fatalf("expected ErrDLPViolation on CanonicalURI containing PHI/SSN, got %v", err)
+	}
+
+	snapA, err := broker.Fetch(context.Background(), FetchRequest{
+		MissionID:  "m-alpha",
+		Kind:       SourceWikiDoc,
+		URL:        "https://wiki.example:8443/public/doc1",
+		Team:       "platform",
+		DataRegion: "us-central1",
+		ReadScope:  scope,
+	})
+	if err != nil {
+		t.Fatalf("Fetch m-alpha failed: %v", err)
+	}
+	snapB, err := broker.Fetch(context.Background(), FetchRequest{
+		MissionID:  "m-beta",
+		Kind:       SourceWikiDoc,
+		URL:        "https://wiki.example:8443/public/doc1",
+		Team:       "platform",
+		DataRegion: "us-central1",
+		ReadScope:  scope,
+	})
+	if err != nil {
+		t.Fatalf("Fetch m-beta failed: %v", err)
+	}
+	if snapA.ID == snapB.ID {
+		t.Fatalf("expected mission-scoped snap.ID, got identical %q", snapA.ID)
+	}
+}
+
+type dlpURIConnector struct{}
+
+func (c *dlpURIConnector) ID() string              { return "wiki_doc" }
+func (c *dlpURIConnector) Kind() SourceKind        { return SourceWikiDoc }
+func (c *dlpURIConnector) CanHandle(_ string) bool { return true }
+func (c *dlpURIConnector) FetchSnapshot(_ context.Context, _ FetchRequest) (SourceSnapshot, error) {
+	return SourceSnapshot{
+		CanonicalURI:     "https://wiki.example/patient/123-45-6789",
+		ExternalRevision: "rev-1",
+		Title:            "Normal title",
+		SanitizedSummary: "Normal summary",
+		RawFramedText:    "Normal body",
+	}, nil
 }

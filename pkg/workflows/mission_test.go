@@ -353,3 +353,158 @@ func TestMissionWorkflow_MultiRepoFactoryDispatchReviseAndAbort(t *testing.T) {
 		t.Fatalf("expected ABORTED, got %+v", res)
 	}
 }
+
+func TestMissionWorkflowSecurityHardening(t *testing.T) {
+	// 1. Tier-3 SPEC lane enforces SoD, empty SHA rejected, late ABORT ignored after CONVERGED, ActiveChanges tracks ExistingBranch on steer.
+	var ts testsuite.WorkflowTestSuite
+	env := ts.NewTestWorkflowEnvironment()
+	acts := &activities.Activities{}
+	env.RegisterActivity(acts)
+	env.RegisterWorkflow(RepoTaskWorkflow)
+
+	// First RepoTask execution produces a change in REVIEWING; subsequent steer receives ExistingBranch + ExistingChangeID.
+	var steeredExistingBranch, steeredExistingChangeID string
+	env.OnWorkflow(RepoTaskWorkflow, mock.Anything, mock.MatchedBy(func(in RepoTaskInput) bool {
+		return in.FixInstructions == ""
+	})).Return(RepoTaskResult{
+		RunID:    "r-api-1",
+		RepoPath: "github.com/org/api",
+		Outcome:  "ESCALATED",
+		ChangeID: "88",
+		HeadSHA:  "head-sha-1",
+	}, nil).Once()
+	env.OnWorkflow(RepoTaskWorkflow, mock.Anything, mock.MatchedBy(func(in RepoTaskInput) bool {
+		if in.FixInstructions == "fix lint" {
+			steeredExistingBranch = in.ExistingBranch
+			steeredExistingChangeID = in.ExistingChangeID
+			return true
+		}
+		return false
+	})).Return(RepoTaskResult{
+		RunID:    "r-api-2",
+		RepoPath: "github.com/org/api",
+		Outcome:  "CONVERGED",
+		ChangeID: "88",
+		HeadSHA:  "head-sha-2",
+	}, nil).Once()
+
+	queryState := func() MissionStateSnapshot {
+		val, err := env.QueryWorkflow(QueryMissionState)
+		if err != nil {
+			t.Fatalf("QueryMissionState: %v", err)
+		}
+		var s MissionStateSnapshot
+		if err := val.Get(&s); err != nil {
+			t.Fatalf("decode state: %v", err)
+		}
+		return s
+	}
+
+	env.RegisterDelayedCallback(func() {
+		env.SignalWorkflow(SignalMissionMarkReady, MissionMarkReadySignal{
+			SpecVersion:   1,
+			SpecSHA256:    "sha-tier3",
+			SpecFrozen:    true,
+			ProposerActor: "alice@example.com",
+			Plan: planner.ExecutionPlan{
+				EffectiveTier: converge.AutonomyTier3HighAssurance,
+				Steps:         []planner.ExecutionStep{{StepID: "s1", RepoPath: "github.com/org/api"}},
+			},
+		})
+		// Self-approval on SPEC lane with Tier 3 MUST be ignored; stays PLAN_REVIEW.
+		env.SignalWorkflow(SignalMissionApprovePlan, MissionApprovePlanSignal{
+			SpecVersion:   1,
+			SpecSHA256:    "sha-tier3",
+			ApproverActor: "alice@example.com",
+			CallerKind:    "HUMAN",
+			CallerChannel: "WEB_INTERACTIVE",
+		})
+		// Empty SpecSHA256 MUST be ignored even for distinct approver.
+		env.SignalWorkflow(SignalMissionApprovePlan, MissionApprovePlanSignal{
+			SpecVersion:   1,
+			SpecSHA256:    "",
+			ApproverActor: "bob@example.com",
+			CallerKind:    "HUMAN",
+			CallerChannel: "WEB_INTERACTIVE",
+		})
+	}, 1*time.Millisecond)
+
+	env.RegisterDelayedCallback(func() {
+		if st := queryState(); st.State != MissionStatePlanReview {
+			t.Fatalf("expected state to remain PLAN_REVIEW after self/empty-sha plan approval attempts, got %+v", st)
+		}
+		// Distinct approver + valid SHA transitions to EXECUTING.
+		env.SignalWorkflow(SignalMissionApprovePlan, MissionApprovePlanSignal{
+			SpecVersion:   1,
+			SpecSHA256:    "sha-tier3",
+			ApproverActor: "bob@example.com",
+			CallerKind:    "HUMAN",
+			CallerChannel: "WEB_INTERACTIVE",
+		})
+	}, 5*time.Millisecond)
+
+	env.RegisterDelayedCallback(func() {
+		// Steer with empty ExpectedHeadSHA must not dispatch; with valid ExpectedHeadSHA passes ExistingBranch & ExistingChangeID.
+		env.SignalWorkflow(SignalMissionSteerTask, MissionSteerTaskSignal{
+			RepoPath:        "github.com/org/api",
+			ExpectedHeadSHA: "",
+			Instructions:    "ignored",
+			Actor:           "bob@example.com",
+		})
+		env.SignalWorkflow(SignalMissionSteerTask, MissionSteerTaskSignal{
+			RepoPath:        "github.com/org/api",
+			ExpectedHeadSHA: "head-sha-1",
+			Instructions:    "fix lint",
+			Actor:           "bob@example.com",
+		})
+	}, 10*time.Millisecond)
+
+	env.RegisterDelayedCallback(func() {
+		// Empty ExpectedHeadSHA on ApproveAndMerge must not converge; valid SHA converges and ignores subsequent Abort.
+		env.SignalWorkflow(SignalMissionApproveAndMerge, MissionApproveAndMergeSignal{
+			RepoPath:        "github.com/org/api",
+			ExpectedHeadSHA: "",
+			AuthorActor:     "alice@example.com",
+			ApproverActor:   "bob@example.com",
+			CallerKind:      "HUMAN",
+			CallerChannel:   "WEB_INTERACTIVE",
+		})
+		env.SignalWorkflow(SignalMissionApproveAndMerge, MissionApproveAndMergeSignal{
+			RepoPath:        "github.com/org/api",
+			ExpectedHeadSHA: "head-sha-2",
+			AuthorActor:     "alice@example.com",
+			ApproverActor:   "bob@example.com",
+			CallerKind:      "HUMAN",
+			CallerChannel:   "WEB_INTERACTIVE",
+		})
+		env.SignalWorkflow(SignalMissionAbort, MissionAbortSignal{
+			Reason:        "late abort must be ignored after terminal convergence",
+			Actor:         "bob@example.com",
+			CallerKind:    "HUMAN",
+			CallerChannel: "WEB_INTERACTIVE",
+		})
+	}, 20*time.Millisecond)
+
+	env.ExecuteWorkflow(MissionWorkflow, MissionInput{
+		MissionID:   "m-tier3-hardening",
+		Title:       "Tier 3 SPEC hardening",
+		Lane:        "SPEC",
+		DataRegion:  "us-central1",
+		Team:        "platform",
+		TargetRepos: []string{"github.com/org/api"},
+		CreatedBy:   "alice@example.com",
+	})
+	if err := env.GetWorkflowError(); err != nil {
+		t.Fatal(err)
+	}
+	var res MissionResult
+	if err := env.GetWorkflowResult(&res); err != nil {
+		t.Fatal(err)
+	}
+	if res.State != MissionStateConverged || res.Outcome != "CONVERGED" {
+		t.Fatalf("expected terminal CONVERGED despite late Abort signal, got %+v", res)
+	}
+	if steeredExistingChangeID != "88" || steeredExistingBranch != "converge/r-api-1" {
+		t.Fatalf("expected steer RepoTaskInput to carry ExistingChangeID=88 and ExistingBranch=converge/r-api-1, got change=%q branch=%q", steeredExistingChangeID, steeredExistingBranch)
+	}
+}

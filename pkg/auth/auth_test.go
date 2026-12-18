@@ -628,3 +628,78 @@ func TestPolicyEngine_MultiTenantEscalationAndUnmappedRepoLeak(t *testing.T) {
 		t.Fatalf("expected scope:scoped role in GlobalRoles to be denied on unmapped repo, got %+v err=%v", d, err)
 	}
 }
+
+func TestDefaultPolicy_ControlWaveGuardrails(t *testing.T) {
+	eng, err := NewPolicyEngine(DefaultPolicy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	ctx := t.Context()
+
+	// AGENT_OBO / CLI_JWT / stale AuthTime MUST be denied on fleet:control_wave.
+	for _, tc := range []struct {
+		name      string
+		principal Principal
+		wantCode  string
+	}{
+		{
+			name: "agent_obo_denied",
+			principal: Principal{
+				ID:          "fleet@example.com",
+				Kind:        PrincipalHuman,
+				Channel:     ChannelAgentOBO,
+				AuthTime:    now,
+				GlobalRoles: []string{"factory-fleet-operator"},
+			},
+			wantCode: "HUMAN_CONFIRMATION_REQUIRED",
+		},
+		{
+			name: "cli_jwt_requires_web",
+			principal: Principal{
+				ID:          "fleet@example.com",
+				Kind:        PrincipalHuman,
+				Channel:     ChannelCLIJWT,
+				AuthTime:    now,
+				GlobalRoles: []string{"factory-fleet-operator"},
+			},
+			wantCode: "HUMAN_CONFIRMATION_REQUIRED",
+		},
+		{
+			name: "stale_auth_time",
+			principal: Principal{
+				ID:          "fleet@example.com",
+				Kind:        PrincipalHuman,
+				Channel:     ChannelWebInteractive,
+				AuthTime:    now.Add(-30 * time.Minute),
+				GlobalRoles: []string{"factory-fleet-operator"},
+			},
+			wantCode: "FRESH_AUTH_REQUIRED",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, err := eng.Authorize(ctx, AuthzRequest{
+				Principal: tc.principal,
+				Action:    ActionFleetControlWave,
+			})
+			if err != nil || d.Allowed || d.Code != tc.wantCode {
+				t.Fatalf("expected denied (%s) on fleet:control_wave, got %+v err=%v", tc.wantCode, d, err)
+			}
+		})
+	}
+
+	// Fresh WEB_INTERACTIVE human operator succeeds.
+	d, err := eng.Authorize(ctx, AuthzRequest{
+		Principal: Principal{
+			ID:          "fleet@example.com",
+			Kind:        PrincipalHuman,
+			Channel:     ChannelWebInteractive,
+			AuthTime:    now,
+			GlobalRoles: []string{"factory-fleet-operator"},
+		},
+		Action: ActionFleetControlWave,
+	})
+	if err != nil || !d.Allowed {
+		t.Fatalf("expected fresh WEB_INTERACTIVE fleet:control_wave allowed, got %+v err=%v", d, err)
+	}
+}

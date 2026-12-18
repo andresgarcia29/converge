@@ -430,9 +430,11 @@ func (s *Server) GetCallerIdentity(ctx context.Context, req *connect.Request[con
 	cellRegion := s.cellRegion()
 	identity := CallerIdentityToProto(p, caps, cellRegion)
 	if s.cfg.TokenVault != nil && strings.TrimSpace(p.ID) != "" {
-		connected, listErr := s.cfg.TokenVault.ListConnected(ctx, p.ID, s.vaultRegion())
-		if listErr == nil && len(connected) > 0 {
-			identity.ConnectedOauthConnectors = connected
+		if vr, vrErr := s.vaultRegion(); vrErr == nil {
+			connected, listErr := s.cfg.TokenVault.ListConnected(ctx, p.ID, vr)
+			if listErr == nil && len(connected) > 0 {
+				identity.ConnectedOauthConnectors = connected
+			}
 		}
 	}
 	return connect.NewResponse(&convergev1.GetCallerIdentityResponse{

@@ -520,3 +520,153 @@ func TestStudioStrictInteractiveOpsFlagsCanaryAuditAndRedaction(t *testing.T) {
 		t.Fatalf("expected redacted run in store, got %+v", got)
 	}
 }
+
+func TestStudioSecurityHardening_Group5(t *testing.T) {
+	now := time.Now().UTC()
+	store := index.NewMemoryStore()
+	mBroker := index.NewMemoryBroker(store)
+	ctx := context.Background()
+
+	// Seed mission without any RunRecord (testing RedactMissionContent fallback & WatchMission ReadScope), plus multi-tenant leases.
+	_ = store.UpsertMission(ctx, index.MissionRecord{
+		MissionID:  "m-only-a",
+		DataRegion: "us-central1",
+		Team:       "platform",
+		TenantID:   "hosp-a",
+		Visibility: auth.VisibilityTeamScoped,
+		Title:      "Sensitive Mission Only",
+		CreatedAt:  now,
+		UpdatedAt:  now,
+	})
+	_ = store.UpsertMission(ctx, index.MissionRecord{
+		MissionID:  "m-only-b",
+		DataRegion: "us-central1",
+		Team:       "other",
+		TenantID:   "hosp-b",
+		Visibility: auth.VisibilityTeamScoped,
+		Title:      "Other Tenant Mission",
+		CreatedAt:  now,
+		UpdatedAt:  now,
+	})
+
+	deps := &stubStudioDeps{
+		leases: []LeaseInfo{
+			{RepoPath: "github.com/org/a", Team: "platform", TenantID: "hosp-a", DataRegion: "us-central1", HolderWorkflowID: "wf-a"},
+			{RepoPath: "github.com/org/b", Team: "platform", TenantID: "hosp-b", DataRegion: "us-central1", HolderWorkflowID: "wf-b"},
+		},
+	}
+	pol := auth.DefaultPolicy()
+	pol.Visibility.ForceRestrictedWhen = nil
+	engine, err := auth.NewPolicyEngine(pol)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := NewServer(Config{
+		AuthToken:          "unused-test-token",
+		Authorizer:         engine,
+		Residency:          &residency.Config{Mode: residency.ModeSovereignCell, CellRegion: "us-central1", AllowedOrigins: []string{"https://studio.example.com"}, Repos: residency.ReposResidencyConfig{AllowedDataRegions: []string{"us-central1"}}},
+		RunIndex:           store,
+		MissionIndex:       store,
+		MissionStream:      mBroker,
+		LeaseLister:        deps,
+		ControlFlags:       deps,
+		ControlFlagsWriter: deps,
+	})
+
+	// 1. GetFactorySummary denies spec-contributor (lacks run:read).
+	specCtx := auth.WithPrincipal(ctx, auth.Principal{
+		ID:          "spec@example.com",
+		Kind:        auth.PrincipalHuman,
+		Channel:     auth.ChannelWebInteractive,
+		AuthTime:    now,
+		ScopedRoles: map[string]string{"team:platform": "spec-contributor", "tenant:hosp-a": "spec-contributor"},
+	})
+	if _, err := srv.GetFactorySummary(specCtx, connect.NewRequest(&convergev1.GetFactorySummaryRequest{Window: durationpb.New(time.Hour)})); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("expected spec-contributor PermissionDenied on GetFactorySummary, got %v", err)
+	}
+
+	// 2. ListLeases enforces LeaseInfo.TenantID isolation.
+	engCtx := auth.WithPrincipal(ctx, auth.Principal{
+		ID:          "eng@example.com",
+		Kind:        auth.PrincipalHuman,
+		Channel:     auth.ChannelWebInteractive,
+		AuthTime:    now,
+		ScopedRoles: map[string]string{"team:platform": "viewer", "tenant:hosp-a": "viewer"},
+	})
+	leaseResp, err := srv.ListLeases(engCtx, connect.NewRequest(&convergev1.ListLeasesRequest{}))
+	if err != nil || len(leaseResp.Msg.GetLeases()) != 1 || leaseResp.Msg.GetLeases()[0].GetRepoPath() != "github.com/org/a" {
+		t.Fatalf("expected only hosp-a lease, got %+v err=%v", leaseResp, err)
+	}
+
+	// 3. Direct serverMCPBridge enforces ChannelAgentOBO even if caller context held WEB_INTERACTIVE principal.
+	adminWebCtx := auth.WithPrincipal(ctx, auth.Principal{
+		ID:          "admin@example.com",
+		Kind:        auth.PrincipalHuman,
+		Channel:     auth.ChannelWebInteractive,
+		AuthTime:    now,
+		GlobalRoles: []string{"platform-admin"},
+	})
+	if _, err := srv.MCPHandler("").SetControlFlags(adminWebCtx, &convergev1.SetControlFlagsRequest{Paused: true, Reason: "mcp"}); connect.CodeOf(err) != connect.CodePermissionDenied || !strings.Contains(err.Error(), "AGENT_OBO") {
+		t.Fatalf("expected serverMCPBridge to enforce AGENT_OBO denial, got %v", err)
+	}
+
+	// 4. RedactMissionContent resolves MissionIndex when no RunRecord exists (cross-tenant -> 404, same-tenant/admin -> redacted).
+	if _, err := srv.RedactMissionContent(adminWebCtx, connect.NewRequest(&convergev1.RedactMissionContentRequest{
+		TargetId: "m-only-a",
+		Reason:   "cleanup",
+	})); err != nil {
+		t.Fatalf("RedactMissionContent on mission-only target failed: %v", err)
+	}
+	gotM, err := store.GetMission(ctx, auth.ReadScope{GlobalRead: true}, "m-only-a")
+	if err != nil || !gotM.ContentRedacted {
+		t.Fatalf("expected mission m-only-a marked ContentRedacted, got %+v err=%v", gotM, err)
+	}
+	// Non-admin factory-operator in wrong region cannot redact cross-region/missing mission -> 404 NotFound.
+	euOpCtx := auth.WithPrincipal(ctx, auth.Principal{
+		ID:             "op@example.com",
+		Kind:           auth.PrincipalHuman,
+		Channel:        auth.ChannelWebInteractive,
+		AuthTime:       now,
+		GlobalRoles:    []string{"factory-operator"},
+		AllowedRegions: []string{"eu"},
+	})
+	if _, err := srv.RedactMissionContent(euOpCtx, connect.NewRequest(&convergev1.RedactMissionContentRequest{
+		TargetId: "m-only-b",
+		Reason:   "probe",
+	})); connect.CodeOf(err) != connect.CodeNotFound {
+		t.Fatalf("expected 404 NotFound on cross-region RedactMissionContent, got %v", err)
+	}
+
+	// 5. WatchMission HTTP streaming enforces caller ReadScope (never GlobalRead:true).
+	mux := http.NewServeMux()
+	srv.Register(mux)
+	httpSrv := httptest.NewServer(mux)
+	defer httpSrv.Close()
+	client := convergev1connect.NewConvergeServiceClient(httpSrv.Client(), httpSrv.URL)
+
+	// Configure a minimal authenticator for HTTP WatchMission test.
+	srv.cfg.Authenticator = missionFnAuth{fn: func(_ context.Context, r *http.Request) (auth.Principal, error) {
+		return auth.Principal{
+			ID:             "eng@example.com",
+			Kind:           auth.PrincipalHuman,
+			Channel:        auth.ChannelWebInteractive,
+			AuthTime:       now,
+			ScopedRoles:    map[string]string{"team:platform": "viewer", "tenant:hosp-a": "viewer"},
+			AllowedRegions: []string{"us-central1"},
+		}, nil
+	}}
+	wCtx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	wReq := connect.NewRequest(&convergev1.WatchMissionRequest{MissionId: "m-only-b"})
+	wReq.Header().Set("Origin", "https://studio.example.com")
+	stream, err := client.WatchMission(wCtx, wReq)
+	if err == nil && stream.Receive() {
+		t.Fatal("expected WatchMission on cross-tenant mission m-only-b to fail")
+	}
+	if err == nil && connect.CodeOf(stream.Err()) != connect.CodeNotFound {
+		t.Fatalf("expected WatchMission 404 CodeNotFound for m-only-b, got %v", stream.Err())
+	}
+	if err != nil && connect.CodeOf(err) != connect.CodeNotFound {
+		t.Fatalf("expected WatchMission 404 CodeNotFound for m-only-b, got %v", err)
+	}
+}

@@ -39,10 +39,11 @@ type HTTPPlannerConfig struct {
 
 // HTTPPlanner implements SpecPlanner against a regional LLM HTTP endpoint with budget and residency checks.
 type HTTPPlanner struct {
-	cfg    HTTPPlannerConfig
-	client *http.Client
-	mu     sync.Mutex
-	spent  map[string]int32
+	cfg           HTTPPlannerConfig
+	client        *http.Client
+	mu            sync.Mutex
+	spent         map[string]int32
+	budgetCreated map[string]bool
 }
 
 // NewHTTPPlanner validates configuration and residency boundaries fail-closed.
@@ -73,14 +74,21 @@ func NewHTTPPlanner(cfg HTTPPlannerConfig) (*HTTPPlanner, error) {
 	if cfg.SpendPerTurnCents <= 0 {
 		cfg.SpendPerTurnCents = defaultHTTPPlannerSpendCents
 	}
-	hc := cfg.Client
-	if hc == nil {
-		hc = &http.Client{Timeout: 60 * time.Second}
+	var clientCopy http.Client
+	if cfg.Client != nil {
+		clientCopy = *cfg.Client
+	}
+	if clientCopy.Timeout <= 0 {
+		clientCopy.Timeout = 60 * time.Second
+	}
+	clientCopy.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
 	}
 	return &HTTPPlanner{
-		cfg:    cfg,
-		client: hc,
-		spent:  make(map[string]int32),
+		cfg:           cfg,
+		client:        &clientCopy,
+		spent:         make(map[string]int32),
+		budgetCreated: make(map[string]bool),
 	}, nil
 }
 
@@ -92,21 +100,43 @@ func (p *HTTPPlanner) PlanTurn(ctx context.Context, req PlanRequest) (PlanRespon
 		}
 	}
 
+	missionID := strings.TrimSpace(req.MissionID)
 	turnCost := p.cfg.SpendPerTurnCents
-	budgetKey := "mission-plan-" + strings.TrimSpace(req.MissionID)
+	budgetKey := "mission-plan-" + missionID
+	reserved := false
+	var prevSpend int32
 	if req.BudgetCents > 0 {
 		p.mu.Lock()
-		prev := p.spent[req.MissionID]
-		if prev+turnCost > req.BudgetCents {
+		prevSpend = p.spent[missionID]
+		if prevSpend+turnCost > req.BudgetCents {
 			p.mu.Unlock()
-			return PlanResponse{}, fmt.Errorf("planner/http: planning budget exhausted (%d/%d cents)", prev, req.BudgetCents)
+			return PlanResponse{}, fmt.Errorf("planner/http: planning budget exhausted (%d/%d cents)", prevSpend, req.BudgetCents)
 		}
-		p.spent[req.MissionID] = prev + turnCost
+		p.spent[missionID] = prevSpend + turnCost
+		reserved = true
 		p.mu.Unlock()
 	}
-	if p.cfg.Budget != nil && strings.TrimSpace(req.MissionID) != "" && req.BudgetCents > 0 {
-		if err := p.cfg.Budget.CreateTaskBudget(ctx, budgetKey, int(req.BudgetCents)); err != nil {
-			return PlanResponse{}, fmt.Errorf("planner/http: reserve planning budget: %w", err)
+	rollbackSpend := func() {
+		if !reserved {
+			return
+		}
+		p.mu.Lock()
+		p.spent[missionID] = prevSpend
+		p.mu.Unlock()
+	}
+
+	if p.cfg.Budget != nil && missionID != "" && req.BudgetCents > 0 {
+		p.mu.Lock()
+		alreadyCreated := p.budgetCreated[budgetKey]
+		p.mu.Unlock()
+		if !alreadyCreated {
+			if err := p.cfg.Budget.CreateTaskBudget(ctx, budgetKey, int(req.BudgetCents)); err != nil {
+				rollbackSpend()
+				return PlanResponse{}, fmt.Errorf("planner/http: reserve planning budget: %w", err)
+			}
+			p.mu.Lock()
+			p.budgetCreated[budgetKey] = true
+			p.mu.Unlock()
 		}
 	}
 
@@ -126,11 +156,13 @@ func (p *HTTPPlanner) PlanTurn(ctx context.Context, req PlanRequest) (PlanRespon
 		"temperature": 0.1,
 	})
 	if err != nil {
+		rollbackSpend()
 		return PlanResponse{}, err
 	}
 
 	attempts, err := p.resolveRegionalAttempts()
 	if err != nil {
+		rollbackSpend()
 		return PlanResponse{}, err
 	}
 	cacheKey := computeLLMCacheKey(p.cfg.Residency, req)
@@ -140,6 +172,7 @@ func (p *HTTPPlanner) PlanTurn(ctx context.Context, req PlanRequest) (PlanRespon
 	for _, attempt := range attempts {
 		httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, attempt.endpoint, bytes.NewReader(bodyBytes))
 		if err != nil {
+			rollbackSpend()
 			return PlanResponse{}, err
 		}
 		httpReq.Header.Set("Content-Type", "application/json")
@@ -158,11 +191,13 @@ func (p *HTTPPlanner) PlanTurn(ctx context.Context, req PlanRequest) (PlanRespon
 
 		resp, err := p.client.Do(httpReq)
 		if err != nil {
+			rollbackSpend()
 			return PlanResponse{}, fmt.Errorf("planner/http: call endpoint (%s): %w", attempt.region, err)
 		}
 		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
 		_ = resp.Body.Close()
 		if readErr != nil {
+			rollbackSpend()
 			return PlanResponse{}, readErr
 		}
 		if resp.StatusCode == http.StatusTooManyRequests {
@@ -170,12 +205,14 @@ func (p *HTTPPlanner) PlanTurn(ctx context.Context, req PlanRequest) (PlanRespon
 			continue
 		}
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			rollbackSpend()
 			return PlanResponse{}, fmt.Errorf("planner/http: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 		}
 		rawResp = body
 		break
 	}
 	if len(rawResp) == 0 && rateLimitedCount == len(attempts) {
+		rollbackSpend()
 		return PlanResponse{}, fmt.Errorf("%w (%d regions)", ErrLLMRegionExhausted, len(attempts))
 	}
 
@@ -187,9 +224,11 @@ func (p *HTTPPlanner) PlanTurn(ctx context.Context, req PlanRequest) (PlanRespon
 		} `json:"choices"`
 	}
 	if err := json.Unmarshal(rawResp, &envelope); err != nil {
+		rollbackSpend()
 		return PlanResponse{}, fmt.Errorf("planner/http: decode completion: %w", err)
 	}
 	if len(envelope.Choices) == 0 {
+		rollbackSpend()
 		return PlanResponse{}, errors.New("planner/http: empty completion choices")
 	}
 
@@ -201,6 +240,7 @@ func (p *HTTPPlanner) PlanTurn(ctx context.Context, req PlanRequest) (PlanRespon
 
 	var out PlanResponse
 	if err := json.Unmarshal([]byte(content), &out); err != nil {
+		rollbackSpend()
 		return PlanResponse{}, fmt.Errorf("planner/http: parse structured plan JSON: %w", err)
 	}
 	// Enforce tier monotonicity: planner may escalate upward, never downward.
@@ -239,8 +279,11 @@ func (p *HTTPPlanner) resolveRegionalAttempts() ([]llmAttemptTarget, error) {
 			return nil, fmt.Errorf("planner/http: %w: region %q outside allowed_cloud_regions", residency.ErrResidencyViolation, reg)
 		}
 		ep := p.cfg.Endpoint
-		if custom := strings.TrimSpace(p.cfg.RegionalEndpoints[reg]); custom != "" {
-			ep = custom
+		for k, v := range p.cfg.RegionalEndpoints {
+			if strings.EqualFold(strings.TrimSpace(k), reg) && strings.TrimSpace(v) != "" {
+				ep = strings.TrimSpace(v)
+				break
+			}
 		}
 		if p.cfg.Residency.Mode == residency.ModeSovereignCell && strings.Contains(strings.ToLower(ep), "locations/global") {
 			return nil, fmt.Errorf("planner/http: %w: endpoint %q uses forbidden locations/global", residency.ErrResidencyViolation, ep)
@@ -257,11 +300,10 @@ func computeLLMCacheKey(cfg *residency.Config, req PlanRequest) string {
 	if cfg == nil || !strings.EqualFold(strings.TrimSpace(cfg.Connectors.LLMEgress.CacheKeyScope), "region_tenant_mission") {
 		return ""
 	}
-	sum := sha256.Sum256([]byte(
-		strings.TrimSpace(req.DataRegion) + "\x00" +
-			strings.TrimSpace(req.TenantID) + "\x00" +
-			strings.TrimSpace(req.MissionID),
-	))
+	dr := strings.ToLower(strings.TrimSpace(req.DataRegion))
+	tn := strings.TrimSpace(req.TenantID)
+	ms := strings.TrimSpace(req.MissionID)
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%d:%s\x00%d:%s\x00%d:%s", len(dr), dr, len(tn), tn, len(ms), ms)))
 	return hex.EncodeToString(sum[:])
 }
 

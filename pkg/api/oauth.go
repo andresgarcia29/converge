@@ -12,6 +12,7 @@ import (
 	"connectrpc.com/connect"
 	convergev1 "github.com/divergedev/converge/gen/converge/v1"
 	"github.com/divergedev/converge/pkg/auth"
+	"github.com/divergedev/converge/pkg/residency"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
@@ -19,14 +20,21 @@ func (s *Server) cellRegion() string {
 	if s.cfg.Residency == nil {
 		return ""
 	}
-	return strings.TrimSpace(s.cfg.Residency.CellRegion)
+	return strings.ToLower(strings.TrimSpace(s.cfg.Residency.CellRegion))
 }
 
-func (s *Server) vaultRegion() string {
-	if r := s.cellRegion(); r != "" {
-		return r
+func (s *Server) vaultRegion() (string, error) {
+	if s.cfg.Residency != nil && s.cfg.Residency.Mode == residency.ModeSovereignCell {
+		r := s.cellRegion()
+		if r == "" {
+			return "", errors.New("sovereign_cell residency requires cell_region")
+		}
+		return r, nil
 	}
-	return "default"
+	if r := s.cellRegion(); r != "" {
+		return r, nil
+	}
+	return "default", nil
 }
 
 // ListConnectedOAuth lists non-secret metadata for the caller's cell-scoped delegated OAuth accounts.
@@ -39,7 +47,10 @@ func (s *Server) ListConnectedOAuth(ctx context.Context, req *connect.Request[co
 	if err != nil {
 		return nil, err
 	}
-	dataRegion := s.vaultRegion()
+	dataRegion, regErr := s.vaultRegion()
+	if regErr != nil {
+		return nil, connect.NewError(connect.CodeFailedPrecondition, regErr)
+	}
 	resp := &convergev1.ListConnectedOAuthResponse{
 		DataRegion: s.cellRegion(),
 	}
@@ -117,7 +128,10 @@ func (s *Server) RevokeConnectedOAuth(ctx context.Context, req *connect.Request[
 		return nil, connect.NewError(connect.CodeUnimplemented, errors.New("token vault not configured"))
 	}
 
-	dataRegion := s.vaultRegion()
+	dataRegion, regErr := s.vaultRegion()
+	if regErr != nil {
+		return nil, connect.NewError(connect.CodeFailedPrecondition, regErr)
+	}
 	if err := s.cfg.TokenVault.DeleteConnectorToken(ctx, p.ID, dataRegion, connector); err != nil {
 		if errors.Is(err, auth.ErrTokenNotFound) {
 			return nil, connect.NewError(connect.CodeNotFound, errors.New("connected oauth account not found"))

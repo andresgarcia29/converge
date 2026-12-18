@@ -195,6 +195,9 @@ func (s *MemoryStore) AppendRunEvent(_ context.Context, workflowID, eventType st
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	workflowID = strings.TrimSpace(workflowID)
+	if rec, ok := s.runs[workflowID]; ok && rec.ContentRedacted {
+		return RunEvent{}, ErrContentRedacted
+	}
 	seq := int64(len(s.events[workflowID]) + 1)
 	if len(payload) == 0 {
 		payload = []byte("{}")
@@ -272,6 +275,7 @@ func (s *MemoryStore) RedactMissionContent(_ context.Context, scope auth.ReadSco
 	for _, wfID := range matchedIDs {
 		rec := s.runs[wfID]
 		rec.WaitingOn = ""
+		rec.ReasonCode = ""
 		rec.SnapshotJSON = []byte("{}")
 		rec.ContentRedacted = true
 		rec.UpdatedAt = now
@@ -308,6 +312,7 @@ func (s *MemoryStore) PurgeExpiredContent(_ context.Context, now time.Time) (int
 			continue
 		}
 		rec.WaitingOn = ""
+		rec.ReasonCode = ""
 		rec.SnapshotJSON = []byte("{}")
 		rec.ContentRedacted = true
 		rec.UpdatedAt = now

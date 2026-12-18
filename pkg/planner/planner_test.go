@@ -261,3 +261,94 @@ func TestHTTPPlanner_IntraRegion429FallbackAndScopedCacheKey(t *testing.T) {
 		t.Fatalf("expected ErrLLMRegionExhausted, got %v", err)
 	}
 }
+
+type stubPlannerBudget struct {
+	creates int
+}
+
+func (b *stubPlannerBudget) CreateTaskBudget(_ context.Context, _ string, _ int) error {
+	b.creates++
+	return nil
+}
+
+func (b *stubPlannerBudget) DeleteTaskBudget(_ context.Context, _ string) error {
+	return nil
+}
+
+func TestHTTPPlannerSecurityHardening_RollbackBudgetRedirectAndCaseInsensitiveEndpoints(t *testing.T) {
+	// 1. Spend rollback on 500 error & single CreateTaskBudget call on subsequent turns; redirect rejected; case-insensitive RegionalEndpoints.
+	var return500 bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/redirect" {
+			http.Redirect(w, r, "http://169.254.169.254/secret", http.StatusFound)
+			return
+		}
+		if return500 {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		planJSON, _ := json.Marshal(PlanResponse{
+			ReplyMarkdown: "Recovered",
+			DraftSpec:     SpecDraft{ProblemStatement: "Fix"},
+			Plan:          ExecutionPlan{EffectiveTier: converge.AutonomyTier1Scoped},
+		})
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{"message": map[string]string{"content": string(planJSON)}}},
+		})
+	}))
+	defer srv.Close()
+
+	// Reject redirects fail closed.
+	redirPlanner, err := NewHTTPPlanner(HTTPPlannerConfig{Endpoint: srv.URL + "/redirect"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := redirPlanner.PlanTurn(context.Background(), PlanRequest{MissionID: "m-redir"}); err == nil {
+		t.Fatal("expected HTTP 302 redirect to fail closed in HTTPPlanner")
+	}
+
+	budget := &stubPlannerBudget{}
+	hp, err := NewHTTPPlanner(HTTPPlannerConfig{
+		Endpoint: srv.URL,
+		RegionalEndpoints: map[string]string{
+			"EUROPE-WEST4": srv.URL,
+		},
+		Residency: &residency.Config{
+			Mode:                residency.ModeSovereignCell,
+			CellRegion:          "eu",
+			AllowedCloudRegions: []string{"europe-west4"},
+			Connectors: residency.ConnectorsResidencyConfig{
+				LLMEgress: residency.LLMEgressPolicy{
+					AllowedEndpoints:       []string{srv.URL},
+					AllowedFallbackRegions: []string{"europe-west4"},
+					ForbidGlobalLocation:   true,
+					CacheKeyScope:          "region_tenant_mission",
+				},
+			},
+		},
+		Budget:            budget,
+		SpendPerTurnCents: 60,
+	})
+	if err != nil {
+		t.Fatalf("NewHTTPPlanner: %v", err)
+	}
+
+	// Failing turn rolls back spend so budget=100 allows two subsequent 60-cent? Wait: 60+60 > 100, so first turn rolls back leaving 0 spent, next turn succeeds!
+	return500 = true
+	if _, err := hp.PlanTurn(context.Background(), PlanRequest{
+		MissionID:   "m-rollback",
+		BudgetCents: 100,
+	}); err == nil {
+		t.Fatal("expected 500 error")
+	}
+	return500 = false
+	if _, err := hp.PlanTurn(context.Background(), PlanRequest{
+		MissionID:   "m-rollback",
+		BudgetCents: 100,
+	}); err != nil {
+		t.Fatalf("expected subsequent turn to succeed after spend rollback, got %v", err)
+	}
+	if budget.creates != 1 {
+		t.Fatalf("expected CreateTaskBudget called once per mission, got %d", budget.creates)
+	}
+}

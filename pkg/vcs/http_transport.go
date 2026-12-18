@@ -80,6 +80,9 @@ func NewRateLimitedHTTPClient(timeout time.Duration, cfg HTTPTransportConfig) *h
 	return &http.Client{
 		Timeout:   timeout,
 		Transport: NewRateLimitTransport(cfg),
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
 	}
 }
 

@@ -12,6 +12,12 @@ var migrationsFS embed.FS
 // ErrNotFound is returned when a record does not exist or falls outside the caller's ReadScope.
 var ErrNotFound = errors.New("index: not found")
 
+// ErrContentRedacted is returned when mutating operational Class A content on an already-redacted run or mission.
+var ErrContentRedacted = errors.New("index: content has been redacted")
+
+// ErrConflict is returned when inserting or updating an identifier owned by a different mission.
+var ErrConflict = errors.New("index: record belongs to a different mission")
+
 // RunRecord stores projected workflow execution state and Class B scoping metadata.
 type RunRecord struct {
 	WorkflowID            string     `json:"workflowId"`

@@ -305,6 +305,15 @@ func (s *PostgresStore) AppendRunEvent(ctx context.Context, workflowID, eventTyp
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	var redacted bool
+	if err := tx.QueryRow(ctx, "SELECT content_redacted FROM runs WHERE workflow_id = $1", workflowID).Scan(&redacted); err == nil {
+		if redacted {
+			return RunEvent{}, ErrContentRedacted
+		}
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return RunEvent{}, fmt.Errorf("index/postgres: check run redaction: %w", err)
+	}
+
 	var seq int64
 	if err := tx.QueryRow(ctx, `
 INSERT INTO run_events (workflow_id, seq, event_type, payload_json, created_at)
@@ -422,7 +431,7 @@ func (s *PostgresStore) RedactMissionContent(ctx context.Context, scope auth.Rea
 
 	var totalRows int64
 	for _, wfID := range wfIDs {
-		tag, err := tx.Exec(ctx, "UPDATE runs SET waiting_on = '', snapshot_json = '{}'::jsonb, content_redacted = TRUE, updated_at = $1 WHERE workflow_id = $2", now, wfID)
+		tag, err := tx.Exec(ctx, "UPDATE runs SET waiting_on = '', reason_code = '', snapshot_json = '{}'::jsonb, content_redacted = TRUE, updated_at = $1 WHERE workflow_id = $2", now, wfID)
 		if err != nil {
 			return RedactResult{}, err
 		}
@@ -439,10 +448,10 @@ func (s *PostgresStore) RedactMissionContent(ctx context.Context, scope auth.Rea
 			args []any
 		}{
 			{"UPDATE missions SET title = '[redacted]', waiting_on = '', content_redacted = TRUE, updated_at = $1 WHERE mission_id = $2", []any{now, mID}},
-			{"UPDATE mission_sources SET title = '[redacted]', sanitized_summary = '[redacted]' WHERE mission_id = $1", []any{mID}},
+			{"UPDATE mission_sources SET canonical_uri = '[redacted]', title = '[redacted]', sanitized_summary = '[redacted]' WHERE mission_id = $1", []any{mID}},
 			{"UPDATE mission_spec_versions SET spec_json = '{}'::jsonb WHERE mission_id = $1", []any{mID}},
 			{"UPDATE mission_messages SET body_markdown = '[redacted]', structured_card_json = NULL WHERE mission_id = $1", []any{mID}},
-			{"UPDATE review_threads SET body = '[redacted]' WHERE mission_id = $1", []any{mID}},
+			{"UPDATE review_threads SET anchor_ref = '[redacted]', body = '[redacted]' WHERE mission_id = $1", []any{mID}},
 		} {
 			tag, err := tx.Exec(ctx, stmt.sql, stmt.args...)
 			if err != nil {
@@ -487,7 +496,7 @@ WHERE workflow_id IN (
 	totalRows += tag.RowsAffected()
 
 	tag, err = tx.Exec(ctx, `
-UPDATE runs SET waiting_on = '', snapshot_json = '{}'::jsonb, content_redacted = TRUE, updated_at = $1
+UPDATE runs SET waiting_on = '', reason_code = '', snapshot_json = '{}'::jsonb, content_redacted = TRUE, updated_at = $1
 WHERE content_redacted = FALSE AND content_expires_at IS NOT NULL AND content_expires_at <= $1`, now)
 	if err != nil {
 		return 0, err
@@ -495,10 +504,10 @@ WHERE content_redacted = FALSE AND content_expires_at IS NOT NULL AND content_ex
 	totalRows += tag.RowsAffected()
 
 	for _, q := range []string{
-		`UPDATE mission_sources SET title = '[redacted]', sanitized_summary = '[redacted]' WHERE mission_id IN (SELECT mission_id FROM missions WHERE content_redacted = FALSE AND content_expires_at IS NOT NULL AND content_expires_at <= $1)`,
+		`UPDATE mission_sources SET canonical_uri = '[redacted]', title = '[redacted]', sanitized_summary = '[redacted]' WHERE mission_id IN (SELECT mission_id FROM missions WHERE content_redacted = FALSE AND content_expires_at IS NOT NULL AND content_expires_at <= $1)`,
 		`UPDATE mission_spec_versions SET spec_json = '{}'::jsonb WHERE mission_id IN (SELECT mission_id FROM missions WHERE content_redacted = FALSE AND content_expires_at IS NOT NULL AND content_expires_at <= $1)`,
 		`UPDATE mission_messages SET body_markdown = '[redacted]', structured_card_json = NULL WHERE mission_id IN (SELECT mission_id FROM missions WHERE content_redacted = FALSE AND content_expires_at IS NOT NULL AND content_expires_at <= $1)`,
-		`UPDATE review_threads SET body = '[redacted]' WHERE mission_id IN (SELECT mission_id FROM missions WHERE content_redacted = FALSE AND content_expires_at IS NOT NULL AND content_expires_at <= $1)`,
+		`UPDATE review_threads SET anchor_ref = '[redacted]', body = '[redacted]' WHERE mission_id IN (SELECT mission_id FROM missions WHERE content_redacted = FALSE AND content_expires_at IS NOT NULL AND content_expires_at <= $1)`,
 	} {
 		tag, err := tx.Exec(ctx, q, now)
 		if err != nil {

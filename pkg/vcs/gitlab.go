@@ -112,7 +112,14 @@ func (g *GitLabProvider) headers() map[string]string {
 }
 
 func (g *GitLabProvider) projectAPI(repoPath, suffix string) string {
-	return fmt.Sprintf("%s/api/v4/projects/%s%s", g.baseURL, url.PathEscape(repoPath), suffix)
+	if validateVCSRepoPath(repoPath) != nil {
+		return ""
+	}
+	norm := stripHostPrefix(repoPath, g.baseURL, "gitlab.com")
+	if validateVCSRepoPath(norm) != nil {
+		return ""
+	}
+	return fmt.Sprintf("%s/api/v4/projects/%s%s", g.baseURL, url.PathEscape(norm), suffix)
 }
 
 type gitlabBranchResp struct {
@@ -156,6 +163,12 @@ type gitlabMRResp struct {
 
 // GetLiveMergeState reads current MR head SHA, Merged-Results-safe CI source SHA, and default branch HEAD SHA.
 func (g *GitLabProvider) GetLiveMergeState(ctx context.Context, repoPath, changeID string) (converge.MergeState, error) {
+	if err := validateVCSRepoPath(repoPath); err != nil {
+		return converge.MergeState{}, err
+	}
+	if err := validateVCSChangeID(changeID); err != nil {
+		return converge.MergeState{}, err
+	}
 	endpoint := g.projectAPI(repoPath, "/merge_requests/"+url.PathEscape(changeID))
 	var mr gitlabMRResp
 	if err := doJSONRequest(ctx, g.client, "gitlab", http.MethodGet, endpoint, g.headers(), nil, &mr); err != nil {
@@ -206,6 +219,12 @@ func (g *GitLabProvider) OpenDraftChange(ctx context.Context, repoPath, branch, 
 // MarkChangeReady strips Draft:/WIP: prefixes, removes the verifying janitor marker,
 // applies the review label, and assigns numeric reviewer IDs.
 func (g *GitLabProvider) MarkChangeReady(ctx context.Context, repoPath, changeID string, reviewerIDs []string) error {
+	if err := validateVCSRepoPath(repoPath); err != nil {
+		return err
+	}
+	if err := validateVCSChangeID(changeID); err != nil {
+		return err
+	}
 	endpoint := g.projectAPI(repoPath, "/merge_requests/"+url.PathEscape(changeID))
 	var mr gitlabMRResp
 	if err := doJSONRequest(ctx, g.client, "gitlab", http.MethodGet, endpoint, g.headers(), nil, &mr); err != nil {
@@ -238,10 +257,13 @@ func (g *GitLabProvider) MarkChangeReady(ctx context.Context, repoPath, changeID
 
 // UpdateChangeBody updates the merge request description body.
 func (g *GitLabProvider) UpdateChangeBody(ctx context.Context, repoPath, changeID, body string) error {
-	trimmedID := strings.TrimSpace(changeID)
-	if trimmedID == "" {
-		return errors.New("gitlab changeID is required")
+	if err := validateVCSRepoPath(repoPath); err != nil {
+		return err
 	}
+	if err := validateVCSChangeID(changeID); err != nil {
+		return err
+	}
+	trimmedID := strings.TrimSpace(changeID)
 	endpoint := g.projectAPI(repoPath, "/merge_requests/"+url.PathEscape(trimmedID))
 	return doJSONRequest(ctx, g.client, "gitlab", http.MethodPut, endpoint, g.headers(), map[string]interface{}{
 		"description": body,
@@ -250,6 +272,12 @@ func (g *GitLabProvider) UpdateChangeBody(ctx context.Context, repoPath, changeI
 
 // AtomicMerge merges an MR iff remote HEAD matches expectedHeadSHA, deleting its source branch.
 func (g *GitLabProvider) AtomicMerge(ctx context.Context, repoPath, changeID, expectedHeadSHA string) error {
+	if err := validateVCSRepoPath(repoPath); err != nil {
+		return err
+	}
+	if err := validateVCSChangeID(changeID); err != nil {
+		return err
+	}
 	endpoint := g.projectAPI(repoPath, "/merge_requests/"+url.PathEscape(changeID)+"/merge")
 	payload := map[string]interface{}{
 		"sha":                         expectedHeadSHA,
@@ -268,6 +296,12 @@ func (g *GitLabProvider) AtomicMerge(ctx context.Context, repoPath, changeID, ex
 
 // PollChangeStatus queries live MR pipeline and approval status for fallback polling.
 func (g *GitLabProvider) PollChangeStatus(ctx context.Context, repoPath, changeID string) (activities.ChangeStatusResult, error) {
+	if err := validateVCSRepoPath(repoPath); err != nil {
+		return activities.ChangeStatusResult{}, err
+	}
+	if err := validateVCSChangeID(changeID); err != nil {
+		return activities.ChangeStatusResult{}, err
+	}
 	mrEndpoint := g.projectAPI(repoPath, "/merge_requests/"+url.PathEscape(changeID))
 	var mr gitlabMRResp
 	if err := doJSONRequest(ctx, g.client, "gitlab", http.MethodGet, mrEndpoint, g.headers(), nil, &mr); err != nil {
@@ -704,7 +738,13 @@ func (g *GitLabProvider) latestAIReviewConfidence(ctx context.Context, repoPath,
 
 // CloseChange closes an abandoned MR and attempts to clean up its temporary branch.
 func (g *GitLabProvider) CloseChange(ctx context.Context, repoPath, changeID, branch, reason string) error {
+	if err := validateVCSRepoPath(repoPath); err != nil {
+		return err
+	}
 	if strings.TrimSpace(changeID) != "" {
+		if err := validateVCSChangeID(changeID); err != nil {
+			return err
+		}
 		mrEndpoint := g.projectAPI(repoPath, "/merge_requests/"+url.PathEscape(changeID))
 		if err := doJSONRequest(ctx, g.client, "gitlab", http.MethodPut, mrEndpoint, g.headers(), map[string]interface{}{
 			"state_event": "close",

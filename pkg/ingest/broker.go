@@ -6,7 +6,10 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
+	"path"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -120,6 +123,8 @@ func (b *ReadBroker) Fetch(ctx context.Context, req FetchRequest) (SourceSnapsho
 	}
 
 	var dlpHits []string
+	dlpHits = append(dlpHits, dlp.CheckText(snap.CanonicalURI)...)
+	dlpHits = append(dlpHits, dlp.CheckText(snap.ExternalRevision)...)
 	dlpHits = append(dlpHits, dlp.CheckText(snap.Title)...)
 	dlpHits = append(dlpHits, dlp.CheckText(snap.SanitizedSummary)...)
 	dlpHits = append(dlpHits, dlp.CheckText(snap.RawFramedText)...)
@@ -131,7 +136,8 @@ func (b *ReadBroker) Fetch(ctx context.Context, req FetchRequest) (SourceSnapsho
 		snap.ContentSHA256 = computeSnapshotSHA256(snap)
 	}
 	if snap.ID == "" {
-		snap.ID = fmt.Sprintf("%s-%s", snap.Kind, snap.ContentSHA256[:min(12, len(snap.ContentSHA256))])
+		h := sha256.Sum256([]byte(strings.TrimSpace(req.MissionID) + "\x00" + string(snap.Kind) + "\x00" + snap.ContentSHA256))
+		snap.ID = fmt.Sprintf("%s-%s", snap.Kind, hex.EncodeToString(h[:8]))
 	}
 	snap.RawFramedText = FrameUntrustedContext(snap.ID, snap.ContentSHA256, snap.RawFramedText)
 	return snap, nil
@@ -157,12 +163,36 @@ func (b *ReadBroker) matchAllowlistRule(conn ContextConnector, req FetchRequest)
 	if len(b.rules) == 0 {
 		return AllowlistRule{}, false
 	}
-	parsed, _ := url.Parse(strings.TrimSpace(req.URL))
+	rawURL := strings.TrimSpace(req.URL)
+	var parsed *url.URL
+	if rawURL != "" {
+		var err error
+		parsed, err = url.Parse(rawURL)
+		if err != nil {
+			return AllowlistRule{}, false
+		}
+		if hasTraversalSequence(rawURL, parsed) {
+			return AllowlistRule{}, false
+		}
+		scheme := strings.ToLower(parsed.Scheme)
+		if conn.Kind() == SourceUpload {
+			if scheme != "" && scheme != "upload" {
+				return AllowlistRule{}, false
+			}
+		} else if scheme != "https" && scheme != "http" {
+			return AllowlistRule{}, false
+		}
+	}
+
 	reqHost := ""
-	reqPath := ""
+	reqPort := ""
+	reqPath := "/"
 	if parsed != nil {
 		reqHost = strings.ToLower(parsed.Hostname())
-		reqPath = parsed.Path
+		reqPort = parsed.Port()
+		if parsed.Path != "" {
+			reqPath = path.Clean("/" + parsed.Path)
+		}
 	}
 
 	for _, rule := range b.rules {
@@ -172,11 +202,19 @@ func (b *ReadBroker) matchAllowlistRule(conn ContextConnector, req FetchRequest)
 		if rule.Kind != "" && rule.Kind != conn.Kind() {
 			continue
 		}
-		if rule.Host != "" && !strings.EqualFold(rule.Host, reqHost) && rule.Host != "*" {
-			continue
+		if rule.Host != "" && rule.Host != "*" {
+			if !matchAllowlistHost(rule.Host, reqHost, reqPort) {
+				continue
+			}
 		}
-		if rule.PathPrefix != "" && !strings.HasPrefix(reqPath, rule.PathPrefix) {
-			continue
+		if rule.PathPrefix != "" {
+			if parsed == nil || hasQueryBypass(parsed) {
+				continue
+			}
+			cleanPref := strings.TrimRight(path.Clean("/"+rule.PathPrefix), "/")
+			if cleanPref != "" && reqPath != cleanPref && !strings.HasPrefix(reqPath, cleanPref+"/") {
+				continue
+			}
 		}
 		if len(rule.AllowedRegions) > 0 && !containsFoldOrWildcard(rule.AllowedRegions, req.DataRegion) {
 			continue
@@ -192,9 +230,52 @@ func (b *ReadBroker) matchAllowlistRule(conn ContextConnector, req FetchRequest)
 	return AllowlistRule{}, false
 }
 
+func matchAllowlistHost(ruleHost, reqHost, reqPort string) bool {
+	rh := strings.TrimSpace(ruleHost)
+	if h, p, err := net.SplitHostPort(rh); err == nil {
+		return strings.EqualFold(h, reqHost) && p == reqPort
+	}
+	return strings.EqualFold(rh, reqHost)
+}
+
+func hasTraversalSequence(raw string, parsed *url.URL) bool {
+	lowerRaw := strings.ToLower(raw)
+	if strings.Contains(lowerRaw, "%2e") || strings.Contains(lowerRaw, ";") {
+		return true
+	}
+	checkPath := parsed.Path
+	if parsed.RawPath != "" {
+		checkPath += "/" + parsed.RawPath
+	}
+	for _, seg := range strings.Split(checkPath, "/") {
+		if seg == ".." || seg == "." {
+			return true
+		}
+	}
+	return false
+}
+
+func hasQueryBypass(parsed *url.URL) bool {
+	if parsed.RawQuery == "" {
+		return false
+	}
+	lowerQ := strings.ToLower(parsed.RawQuery)
+	return strings.Contains(lowerQ, "..") || strings.Contains(lowerQ, "%2e")
+}
+
 func (b *ReadBroker) checkResidencyConnectorPolicy(kind SourceKind, rule AllowlistRule, rawURL string) error {
 	if b.residencyCfg == nil || b.residencyCfg.Mode != residency.ModeSovereignCell {
 		return nil
+	}
+	trimmedURL := strings.TrimSpace(rawURL)
+	if kind == SourceVCSChange && trimmedURL != "" {
+		parsed, err := url.Parse(trimmedURL)
+		if err != nil {
+			return fmt.Errorf("%w: invalid vcs url", ErrAllowlistDenied)
+		}
+		if err := residency.CheckVCSHost(b.residencyCfg, parsed.Hostname()); err != nil {
+			return fmt.Errorf("%w: %w", ErrAllowlistDenied, err)
+		}
 	}
 	var pol *residency.ConnectorEgressPolicy
 	switch kind {
@@ -211,11 +292,24 @@ func (b *ReadBroker) checkResidencyConnectorPolicy(kind SourceKind, rule Allowli
 	if pol.ReadOnly && !rule.ReadOnly {
 		return fmt.Errorf("%w: connector %s requires read_only=true in sovereign cell", ErrAllowlistDenied, kind)
 	}
-	if len(pol.AllowedBaseURLs) > 0 && strings.TrimSpace(rawURL) != "" {
+	if len(pol.AllowedBaseURLs) > 0 && trimmedURL != "" {
+		parsedReq, err := url.Parse(trimmedURL)
+		if err != nil || hasTraversalSequence(trimmedURL, parsedReq) {
+			return fmt.Errorf("%w: invalid connector url", ErrAllowlistDenied)
+		}
+		reqPath := path.Clean("/" + parsedReq.Path)
 		matched := false
 		for _, base := range pol.AllowedBaseURLs {
-			bTrim := strings.TrimRight(strings.TrimSpace(base), "/")
-			if bTrim != "" && (strings.HasPrefix(rawURL, bTrim+"/") || rawURL == bTrim) {
+			baseParsed, baseErr := url.Parse(strings.TrimSpace(base))
+			if baseErr != nil || !strings.EqualFold(baseParsed.Scheme, parsedReq.Scheme) || !strings.EqualFold(baseParsed.Host, parsedReq.Host) {
+				continue
+			}
+			cleanBase := strings.TrimRight(path.Clean("/"+baseParsed.Path), "/")
+			if cleanBase == "/" || cleanBase == "" {
+				matched = true
+				break
+			}
+			if reqPath == cleanBase || strings.HasPrefix(reqPath, cleanBase+"/") {
 				matched = true
 				break
 			}
@@ -255,11 +349,14 @@ func computeSnapshotSHA256(snap SourceSnapshot) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
+var untrustedContextTagRe = regexp.MustCompile(`(?i)</?\s*untrusted_external_context\b`)
+
 // FrameUntrustedContext wraps external text in an explicit untrusted_external_context tag
 // while escaping any colliding open/closing tag sequences inside rawText.
 func FrameUntrustedContext(sourceID, sha256Hex, rawText string) string {
-	escaped := strings.ReplaceAll(rawText, "</untrusted_external_context>", "&lt;/untrusted_external_context&gt;")
-	escaped = strings.ReplaceAll(escaped, "<untrusted_external_context", "&lt;untrusted_external_context")
+	escaped := untrustedContextTagRe.ReplaceAllStringFunc(rawText, func(match string) string {
+		return "&lt;" + match[1:]
+	})
 	safeID := strings.ReplaceAll(strings.TrimSpace(sourceID), `"`, "'")
 	safeSHA := strings.ReplaceAll(strings.TrimSpace(sha256Hex), `"`, "'")
 	return fmt.Sprintf("<untrusted_external_context source_id=%q sha256=%q>\n%s\n</untrusted_external_context>", safeID, safeSHA, escaped)

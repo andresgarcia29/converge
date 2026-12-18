@@ -75,7 +75,7 @@ func DeriveVaultKey(secret string) []byte {
 	return out
 }
 
-// ParseOrDeriveVaultKey parses a 64-hex, base64-encoded 32-byte key, raw 32-byte key, or derives a 32-byte key via SHA-256.
+// ParseOrDeriveVaultKey parses a 64-hex, strict base64-encoded 32-byte key, trimmed 32-byte key, or derives a 32-byte key from a >=16-char secret.
 func ParseOrDeriveVaultKey(raw string) ([]byte, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
@@ -87,19 +87,20 @@ func ParseOrDeriveVaultKey(raw string) ([]byte, error) {
 		}
 	}
 	for _, enc := range []*base64.Encoding{
-		base64.StdEncoding,
-		base64.RawStdEncoding,
-		base64.URLEncoding,
-		base64.RawURLEncoding,
+		base64.StdEncoding.Strict(),
+		base64.RawStdEncoding.Strict(),
+		base64.URLEncoding.Strict(),
+		base64.RawURLEncoding.Strict(),
 	} {
 		if b, err := enc.DecodeString(trimmed); err == nil && len(b) == 32 {
 			return b, nil
 		}
 	}
-	if len(raw) == 32 {
-		out := make([]byte, 32)
-		copy(out, raw)
-		return out, nil
+	if len(trimmed) == 32 {
+		return []byte(trimmed), nil
+	}
+	if len(trimmed) < 16 {
+		return nil, fmt.Errorf("%w: secret passphrase must be at least 16 characters", ErrInvalidVaultKey)
 	}
 	return DeriveVaultKey(trimmed), nil
 }
@@ -219,9 +220,12 @@ func (v *EncryptedTokenVault) ListConnected(ctx context.Context, principalID, da
 // ListConnectedMetadata returns decrypted non-secret metadata for all stored connectors in dataRegion.
 func (v *EncryptedTokenVault) ListConnectedMetadata(ctx context.Context, principalID, dataRegion string) ([]ConnectedTokenMetadata, error) {
 	principalID = strings.TrimSpace(principalID)
-	dataRegion = strings.TrimSpace(dataRegion)
+	dataRegion = strings.ToLower(strings.TrimSpace(dataRegion))
 	if principalID == "" || dataRegion == "" {
 		return nil, errors.New("auth: principalID and dataRegion are required")
+	}
+	if strings.ContainsRune(principalID, '\x00') || strings.ContainsRune(dataRegion, '\x00') {
+		return nil, errors.New("auth: NUL bytes are forbidden in vault keys")
 	}
 	recs, err := v.store.ListTokenBlobs(ctx, principalID, dataRegion)
 	if err != nil {
@@ -296,16 +300,23 @@ func (v *EncryptedTokenVault) openToken(principalID, dataRegion, connector strin
 
 func normalizeVaultKeys(principalID, dataRegion, connector string) (string, string, string, error) {
 	principalID = strings.TrimSpace(principalID)
-	dataRegion = strings.TrimSpace(dataRegion)
+	dataRegion = strings.ToLower(strings.TrimSpace(dataRegion))
 	connector = strings.TrimSpace(connector)
 	if principalID == "" || dataRegion == "" || connector == "" {
 		return "", "", "", errors.New("auth: principalID, dataRegion, and connector are required")
+	}
+	if strings.ContainsRune(principalID, '\x00') || strings.ContainsRune(dataRegion, '\x00') || strings.ContainsRune(connector, '\x00') {
+		return "", "", "", errors.New("auth: NUL bytes are forbidden in vault keys")
 	}
 	return principalID, dataRegion, connector, nil
 }
 
 func tokenVaultAAD(principalID, connector, dataRegion string) []byte {
-	return []byte(principalID + "\x00" + connector + "\x00" + dataRegion)
+	return []byte(fmt.Sprintf("%d:%s\x00%d:%s\x00%d:%s",
+		len(principalID), principalID,
+		len(connector), connector,
+		len(dataRegion), dataRegion,
+	))
 }
 
 func zeroBytes(b []byte) {

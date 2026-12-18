@@ -415,7 +415,7 @@ func TestPostgresQueryBuilders(t *testing.T) {
 		AllowedRegions:  []string{"us-central1"},
 	}
 	getSQL, getArgs := BuildPostgresGetRunQuery(scope, "wf-42")
-	if !strings.Contains(getSQL, "LOWER(data_region) IN ($1)") || !strings.Contains(getSQL, "tenant_id IN ($2)") || !strings.Contains(getSQL, "workflow_id = $7") {
+	if !strings.Contains(getSQL, "LOWER(data_region) IN ($1)") || !strings.Contains(getSQL, "LOWER(tenant_id) IN ($2)") || !strings.Contains(getSQL, "LOWER(team) IN ($5)") || !strings.Contains(getSQL, "workflow_id = $7") {
 		t.Fatalf("unexpected GetRun SQL: %s (args=%v)", getSQL, getArgs)
 	}
 	if len(getArgs) != 7 || getArgs[0] != "us-central1" || getArgs[1] != "hosp-a" || getArgs[6] != "wf-42" {
@@ -427,7 +427,7 @@ func TestPostgresQueryBuilders(t *testing.T) {
 		Team:     "platform",
 		PageSize: 25,
 	})
-	if !strings.Contains(countSQL, "state IN ($7, $8)") || !strings.Contains(countSQL, "team = $9") || len(countArgs) != 9 {
+	if !strings.Contains(countSQL, "state IN ($7, $8)") || !strings.Contains(countSQL, "LOWER(team) = $9") || len(countArgs) != 9 {
 		t.Fatalf("unexpected count SQL=%s args=%#v", countSQL, countArgs)
 	}
 	if !strings.Contains(pageSQL, "LIMIT $10 OFFSET $11") || len(pageArgs) != 11 || pageArgs[9] != 25 || pageArgs[10] != 0 {
@@ -915,6 +915,214 @@ func TestTokenVaultStoreConformance(t *testing.T) {
 				t.Fatalf("NewSQLiteStore: %v", err)
 			}
 			t.Cleanup(func() { _ = s.Close() })
+			return s
+		})
+	})
+}
+
+func runIndexHardeningTests(t *testing.T, newStore func(t *testing.T) interface {
+	RunIndex
+	MissionIndex
+}) {
+	t.Helper()
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+
+	t.Run("cross_mission_source_and_thread_conflict", func(t *testing.T) {
+		s := newStore(t)
+		t.Cleanup(func() { _ = s.Close() })
+
+		for _, mID := range []string{"m-1", "m-2"} {
+			if err := s.UpsertMission(ctx, MissionRecord{
+				MissionID:  mID,
+				DataRegion: "us-central1",
+				Team:       "platform",
+				Visibility: auth.VisibilityTeamScoped,
+				Title:      mID,
+				CreatedAt:  now,
+				UpdatedAt:  now,
+			}); err != nil {
+				t.Fatalf("UpsertMission %s: %v", mID, err)
+			}
+		}
+		if err := s.UpsertMissionSource(ctx, MissionSourceRecord{
+			ID:           "shared-src",
+			MissionID:    "m-1",
+			Kind:         "design_spec",
+			CanonicalURI: "https://docs.example/a",
+			FetchedAt:    now,
+		}); err != nil {
+			t.Fatalf("UpsertMissionSource m-1: %v", err)
+		}
+		if err := s.UpsertMissionSource(ctx, MissionSourceRecord{
+			ID:           "shared-src",
+			MissionID:    "m-2",
+			Kind:         "design_spec",
+			CanonicalURI: "https://docs.example/hijack",
+			FetchedAt:    now,
+		}); !errors.Is(err, ErrConflict) {
+			t.Fatalf("expected ErrConflict overwriting m-1 source from m-2, got %v", err)
+		}
+		srcs, err := s.ListMissionSources(ctx, auth.ReadScope{GlobalRead: true}, "m-1")
+		if err != nil || len(srcs) != 1 || srcs[0].CanonicalURI != "https://docs.example/a" {
+			t.Fatalf("m-1 source was corrupted: %+v err=%v", srcs, err)
+		}
+
+		if err := s.UpsertReviewThread(ctx, ReviewThreadRecord{
+			ID:         "shared-thr",
+			MissionID:  "m-1",
+			AnchorKind: "diff",
+			AnchorRef:  "a.go:1",
+			Body:       "original",
+			Status:     "open",
+			CreatedAt:  now,
+		}); err != nil {
+			t.Fatalf("UpsertReviewThread m-1: %v", err)
+		}
+		if err := s.UpsertReviewThread(ctx, ReviewThreadRecord{
+			ID:         "shared-thr",
+			MissionID:  "m-2",
+			AnchorKind: "diff",
+			AnchorRef:  "evil.go:9",
+			Body:       "hijack",
+			Status:     "open",
+			CreatedAt:  now,
+		}); !errors.Is(err, ErrConflict) {
+			t.Fatalf("expected ErrConflict overwriting m-1 thread from m-2, got %v", err)
+		}
+	})
+
+	t.Run("redact_scrubs_uri_anchor_reason_and_blocks_post_redaction_writes", func(t *testing.T) {
+		s := newStore(t)
+		t.Cleanup(func() { _ = s.Close() })
+
+		exp := now.Add(48 * time.Hour)
+		if err := s.UpsertMission(ctx, MissionRecord{
+			MissionID:        "m-red",
+			DataRegion:       "US-Central1",
+			Team:             "Platform",
+			TenantID:         "Hosp-A",
+			Visibility:       auth.VisibilityTeamScoped,
+			Title:            "Sensitive title",
+			ContentExpiresAt: &exp,
+			CreatedAt:        now,
+			UpdatedAt:        now,
+		}); err != nil {
+			t.Fatalf("UpsertMission: %v", err)
+		}
+		// Subsequent UpsertMission omitting ContentExpiresAt must preserve existing TTL.
+		if err := s.UpsertMission(ctx, MissionRecord{
+			MissionID:  "m-red",
+			DataRegion: "US-Central1",
+			Team:       "Platform",
+			TenantID:   "Hosp-A",
+			Visibility: auth.VisibilityTeamScoped,
+			Title:      "Sensitive title updated",
+			CreatedAt:  now,
+			UpdatedAt:  now.Add(time.Second),
+		}); err != nil {
+			t.Fatalf("UpsertMission update: %v", err)
+		}
+		// Case-insensitive ReadScope must match mixed-case Team/TenantID/DataRegion.
+		ciScope := auth.ReadScope{
+			ReadableTeams:   []string{"platform"},
+			ReadableTenants: []string{"hosp-a"},
+			AllowedRegions:  []string{"us-central1"},
+		}
+		gotM, err := s.GetMission(ctx, ciScope, "m-red")
+		if err != nil || gotM.ContentExpiresAt == nil || !gotM.ContentExpiresAt.Equal(exp) {
+			t.Fatalf("expected case-insensitive GetMission & preserved ContentExpiresAt, got %+v err=%v", gotM, err)
+		}
+		if page, err := s.ListMissions(ctx, ciScope, ListMissionsFilter{Team: "platform"}); err != nil || len(page.Missions) != 1 {
+			t.Fatalf("expected case-insensitive ListMissions match, got %+v err=%v", page, err)
+		}
+
+		_ = s.UpsertRun(ctx, RunRecord{
+			WorkflowID: "wf-red",
+			RunID:      "run-red",
+			MissionID:  "m-red",
+			DataRegion: "us-central1",
+			Team:       "platform",
+			TenantID:   "hosp-a",
+			Visibility: auth.VisibilityTeamScoped,
+			State:      "FAILED",
+			ReasonCode: "secret_reason_text",
+			UpdatedAt:  now,
+		})
+		_ = s.UpsertMissionSource(ctx, MissionSourceRecord{
+			ID:           "src-red",
+			MissionID:    "m-red",
+			Kind:         "design_spec",
+			CanonicalURI: "https://docs.example/secret-uri?tok=1",
+			Title:        "Spec",
+			FetchedAt:    now,
+		})
+		_ = s.UpsertReviewThread(ctx, ReviewThreadRecord{
+			ID:         "thr-red",
+			MissionID:  "m-red",
+			AnchorKind: "screenshot",
+			AnchorRef:  "art-1@x=10,y=20#secret",
+			Body:       "Sensitive comment",
+			Status:     "open",
+			CreatedAt:  now,
+		})
+
+		if _, err := s.RedactMissionContent(ctx, ciScope, "m-red", "admin@example.com", "gdpr"); err != nil {
+			t.Fatalf("RedactMissionContent: %v", err)
+		}
+		srcs, _ := s.ListMissionSources(ctx, ciScope, "m-red")
+		if len(srcs) != 1 || srcs[0].CanonicalURI != "[redacted]" {
+			t.Fatalf("expected CanonicalURI scrubbed to [redacted], got %+v", srcs)
+		}
+		thrs, _ := s.ListReviewThreads(ctx, ciScope, "m-red")
+		if len(thrs) != 1 || thrs[0].AnchorRef != "[redacted]" || thrs[0].Body != "[redacted]" {
+			t.Fatalf("expected AnchorRef & Body scrubbed, got %+v", thrs)
+		}
+		runAfter, err := s.GetRun(ctx, ciScope, "wf-red")
+		if err != nil || runAfter.ReasonCode != "" || !runAfter.ContentRedacted {
+			t.Fatalf("expected run ReasonCode cleared and ContentRedacted=true, got %+v err=%v", runAfter, err)
+		}
+
+		// Post-redaction writes must fail closed with ErrContentRedacted.
+		if _, err := s.AppendRunEvent(ctx, "wf-red", "late", []byte(`{"x":1}`)); !errors.Is(err, ErrContentRedacted) {
+			t.Fatalf("expected ErrContentRedacted on AppendRunEvent, got %v", err)
+		}
+		if _, err := s.AppendMissionMessage(ctx, MissionMessageRecord{MissionID: "m-red", BodyMarkdown: "late"}); !errors.Is(err, ErrContentRedacted) {
+			t.Fatalf("expected ErrContentRedacted on AppendMissionMessage, got %v", err)
+		}
+		if err := s.UpsertMissionSource(ctx, MissionSourceRecord{ID: "src-new", MissionID: "m-red", Kind: "upload"}); !errors.Is(err, ErrContentRedacted) {
+			t.Fatalf("expected ErrContentRedacted on UpsertMissionSource, got %v", err)
+		}
+		if err := s.SaveSpecVersion(ctx, MissionSpecVersionRecord{MissionID: "m-red", Version: 9, SpecSHA256: "abc"}); !errors.Is(err, ErrContentRedacted) {
+			t.Fatalf("expected ErrContentRedacted on SaveSpecVersion, got %v", err)
+		}
+		if err := s.UpsertReviewThread(ctx, ReviewThreadRecord{ID: "thr-new", MissionID: "m-red", Body: "late"}); !errors.Is(err, ErrContentRedacted) {
+			t.Fatalf("expected ErrContentRedacted on UpsertReviewThread, got %v", err)
+		}
+	})
+}
+
+func TestIndexSecurityHardeningConformance(t *testing.T) {
+	t.Run("memory", func(t *testing.T) {
+		runIndexHardeningTests(t, func(t *testing.T) interface {
+			RunIndex
+			MissionIndex
+		} {
+			t.Helper()
+			return NewMemoryStore()
+		})
+	})
+
+	t.Run("sqlite", func(t *testing.T) {
+		runIndexHardeningTests(t, func(t *testing.T) interface {
+			RunIndex
+			MissionIndex
+		} {
+			t.Helper()
+			s, err := NewSQLiteStore(context.Background(), filepath.Join(t.TempDir(), "hardening.db"))
+			if err != nil {
+				t.Fatalf("NewSQLiteStore: %v", err)
+			}
 			return s
 		})
 	})

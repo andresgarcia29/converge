@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"errors"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -328,6 +330,220 @@ func TestPhase4RPCs_RuleProposalEscalationAndSpecContributorMatrix(t *testing.T)
 	engIDResp, err := callWithHeaders(ctx, client.GetCallerIdentity, withSSO("eng@example.com"), &convergev1.GetCallerIdentityRequest{})
 	if err != nil || !engIDResp.Msg.GetIdentity().GetCapabilities().GetCanProposeRule() {
 		t.Fatalf("expected engineer CanProposeRule=true, got %+v err=%v", engIDResp, err)
+	}
+}
+
+type failScopeDirectory struct {
+	*missionDirectory
+	errRepo string
+}
+
+func (d *failScopeDirectory) ResolveRepoScope(ctx context.Context, repo string) (auth.RepoScope, error) {
+	if repo == d.errRepo {
+		return auth.RepoScope{}, errors.New("directory lookup failed")
+	}
+	return d.missionDirectory.ResolveRepoScope(ctx, repo)
+}
+
+func TestPhase4SecurityHardening_ProposeRuleAndEscalateRun(t *testing.T) {
+	const hmacSecret = "phase4-sec-secret"
+	store := index.NewMemoryStore()
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	_ = store.UpsertMission(ctx, index.MissionRecord{
+		MissionID:  "m-a",
+		DataRegion: "us-central1",
+		Team:       "platform",
+		TenantID:   "hosp-a",
+		Visibility: auth.VisibilityTeamScoped,
+		Title:      "Mission A",
+		CreatedBy:  "eng@example.com",
+		CreatedAt:  now,
+		UpdatedAt:  now,
+	})
+	_ = store.UpsertRun(ctx, index.RunRecord{
+		WorkflowID:          "wf-a",
+		RunID:               "run-a",
+		MissionID:           "m-a",
+		DataRegion:          "us-central1",
+		Team:                "platform",
+		TenantID:            "hosp-a",
+		RepoPath:            "github.com/org/api",
+		Visibility:          auth.VisibilityTeamScoped,
+		Tier:                "tier_1_scoped",
+		State:               "ESCALATED",
+		ChangeID:            "88",
+		BudgetLimitCentsUSD: 150,
+		SnapshotJSON:        []byte(`{"driver":"pi","model":"gemini-2.5-flash"}`),
+		UpdatedAt:           now,
+	})
+	_ = store.UpsertRun(ctx, index.RunRecord{
+		WorkflowID:   "wf-b",
+		RunID:        "run-b",
+		MissionID:    "m-b",
+		DataRegion:   "us-central1",
+		Team:         "other",
+		TenantID:     "hosp-b",
+		RepoPath:     "github.com/org/other",
+		Visibility:   auth.VisibilityTeamScoped,
+		Tier:         "tier_1_scoped",
+		State:        "ESCALATED",
+		SnapshotJSON: []byte(`{"rungId":"codemod"}`),
+		UpdatedAt:    now,
+	})
+	_ = store.UpsertRun(ctx, index.RunRecord{
+		WorkflowID:   "wf-err-repo",
+		RunID:        "run-err-repo",
+		DataRegion:   "us-central1",
+		Team:         "platform",
+		TenantID:     "hosp-a",
+		RepoPath:     "github.com/org/broken",
+		Visibility:   auth.VisibilityTeamScoped,
+		Tier:         "tier_1_scoped",
+		State:        "ESCALATED",
+		SnapshotJSON: []byte(`{"rungId":"codemod"}`),
+		UpdatedAt:    now,
+	})
+
+	pol := auth.DefaultPolicy()
+	pol.Visibility.ForceRestrictedWhen = nil
+	engine, err := auth.NewPolicyEngine(pol)
+	if err != nil {
+		t.Fatalf("NewPolicyEngine: %v", err)
+	}
+	gwAuth, err := auth.NewGatewayHeaderAuthenticator(auth.GatewayHeaderConfig{HMACSecret: hmacSecret})
+	if err != nil {
+		t.Fatalf("NewGatewayHeaderAuthenticator: %v", err)
+	}
+	dir := &failScopeDirectory{
+		missionDirectory: &missionDirectory{
+			principals: map[string]auth.Principal{
+				"eng@example.com": {
+					ID:          "eng@example.com",
+					Email:       "eng@example.com",
+					ScopedRoles: map[string]string{"team:platform": "engineer", "tenant:hosp-a": "engineer"},
+				},
+			},
+			repos: map[string]auth.RepoScope{
+				"github.com/org/api":   {Team: "platform", TenantID: "hosp-a", DataRegion: "us-central1"},
+				"github.com/org/other": {Team: "other", TenantID: "hosp-b", DataRegion: "us-central1"},
+			},
+		},
+		errRepo: "github.com/org/broken",
+	}
+
+	ctrl := &spyController{}
+	proposer := &stubRuleProposer{}
+	srv := NewServer(Config{
+		Authenticator:  gwAuth,
+		Directory:      dir,
+		Authorizer:     engine,
+		Residency:      &residency.Config{Mode: residency.ModeSovereignCell, CellRegion: "us-central1", AllowedOrigins: []string{"https://studio.example.com"}, Repos: residency.ReposResidencyConfig{AllowedDataRegions: []string{"us-central1"}}},
+		AllowedOrigins: []string{"https://studio.example.com"},
+		Controller:     ctrl,
+		RunIndex:       store,
+		MissionIndex:   store,
+		RuleProposer:   proposer,
+	})
+	mux := http.NewServeMux()
+	srv.Register(mux)
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	withSSO := func(email string) http.Header {
+		nowStr := time.Now().UTC().Format(time.RFC3339)
+		h := make(http.Header)
+		h.Set("Origin", "https://studio.example.com")
+		h.Set("X-Auth-Request-Email", email)
+		h.Set("X-Auth-Request-User", email)
+		h.Set("X-Auth-Request-Regions", "us-central1")
+		h.Set("X-Auth-Request-Auth-Time", nowStr)
+		h.Set("X-Converge-Proxy-Timestamp", nowStr)
+		h.Set("X-Converge-Proxy-Signature", auth.SignGatewayHeaders(hmacSecret, auth.GatewaySignedHeaders{
+			Timestamp: nowStr,
+			Email:     email,
+			Subject:   email,
+			Regions:   "us-central1",
+			AuthTime:  nowStr,
+		}))
+		return h
+	}
+	client := convergev1connect.NewConvergeServiceClient(ts.Client(), ts.URL)
+
+	// 1. ProposeFactoryRule: allowed mission_id MUST NOT mask disallowed target_repo.
+	if _, err := callWithHeaders(ctx, client.ProposeFactoryRule, withSSO("eng@example.com"), &convergev1.ProposeFactoryRuleRequest{
+		MissionId:    "m-a",
+		Title:        "Cross-team rule",
+		RuleMarkdown: "Keep interfaces small",
+		TargetRepo:   "github.com/org/other",
+	}); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("expected PermissionDenied for disallowed target_repo despite allowed mission_id, got %v", err)
+	}
+
+	// 2. ProposeFactoryRule: both mission_id and workflow_id checked (cross-tenant workflow_id -> 404).
+	if _, err := callWithHeaders(ctx, client.ProposeFactoryRule, withSSO("eng@example.com"), &convergev1.ProposeFactoryRuleRequest{
+		MissionId:    "m-a",
+		WorkflowId:   "wf-b",
+		Title:        "Rule",
+		RuleMarkdown: "Keep interfaces small",
+		TargetRepo:   "github.com/org/api",
+	}); connect.CodeOf(err) != connect.CodeNotFound {
+		t.Fatalf("expected NotFound when workflow_id belongs to another tenant, got %v", err)
+	}
+
+	// 3. ProposeFactoryRule: DLP scans category as well.
+	if _, err := callWithHeaders(ctx, client.ProposeFactoryRule, withSSO("eng@example.com"), &convergev1.ProposeFactoryRuleRequest{
+		MissionId:    "m-a",
+		Title:        "Clean title",
+		Category:     "MSH|^~\\&|APP|FAC|123-45-6789",
+		RuleMarkdown: "Keep interfaces small",
+		TargetRepo:   "github.com/org/api",
+	}); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("expected DLP InvalidArgument on category, got %v", err)
+	}
+
+	// 4. EscalateRun: negative, int32 overflow, and MaxBudgetCentsUSD ceiling checks.
+	if _, err := callWithHeaders(ctx, client.EscalateRun, withSSO("eng@example.com"), &convergev1.EscalateRunRequest{
+		WorkflowId:           "wf-a",
+		TargetRungId:         "pro",
+		BudgetTopUpCentsUsd:  -10,
+	}); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("expected InvalidArgument on negative top-up, got %v", err)
+	}
+	if _, err := callWithHeaders(ctx, client.EscalateRun, withSSO("eng@example.com"), &convergev1.EscalateRunRequest{
+		WorkflowId:           "wf-a",
+		TargetRungId:         "pro",
+		BudgetTopUpCentsUsd:  math.MaxInt32,
+	}); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("expected InvalidArgument on overflow top-up, got %v", err)
+	}
+	if _, err := callWithHeaders(ctx, client.EscalateRun, withSSO("eng@example.com"), &convergev1.EscalateRunRequest{
+		WorkflowId:           "wf-a",
+		TargetRungId:         "pro",
+		BudgetTopUpCentsUsd:  5000,
+	}); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("expected InvalidArgument exceeding rung MaxBudgetCentsUSD, got %v", err)
+	}
+
+	// 5. EscalateRun: ResolveRepoScope error fails closed.
+	if _, err := callWithHeaders(ctx, client.EscalateRun, withSSO("eng@example.com"), &convergev1.EscalateRunRequest{
+		WorkflowId:   "wf-err-repo",
+		TargetRungId: "flash",
+	}); connect.CodeOf(err) != connect.CodeInternal {
+		t.Fatalf("expected Internal fail-closed on ResolveRepoScope error, got %v", err)
+	}
+
+	// 6. EscalateRun with ChangeID populates ExistingBranch deterministically.
+	if _, err := callWithHeaders(ctx, client.EscalateRun, withSSO("eng@example.com"), &convergev1.EscalateRunRequest{
+		WorkflowId:   "wf-a",
+		TargetRungId: "pro",
+		Reason:       "Retry with larger context",
+	}); err != nil {
+		t.Fatalf("EscalateRun failed: %v", err)
+	}
+	if ctrl.lastTask == nil || ctrl.lastTask.ExistingChangeID != "88" || ctrl.lastTask.ExistingBranch != "converge/run-a" {
+		t.Fatalf("expected ExistingChangeID=88 and ExistingBranch=converge/run-a, got %+v", ctrl.lastTask)
 	}
 }
 

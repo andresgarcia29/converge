@@ -3,6 +3,7 @@ package vcs
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -291,5 +292,75 @@ func TestGitHubNotePosterAndJanitorAndCIAndRebase(t *testing.T) {
 	retried, err := gh.RetryTransientCI(ctx, "org/app", "42", "sha-42")
 	if err != nil || !retried || !rerunCalled {
 		t.Fatalf("RetryTransientCI failed: retried=%v rerun=%v err=%v", retried, rerunCalled, err)
+	}
+}
+
+func TestVCSSecurityHardening_RoutingHostStripTraversalRedirectsAndCommitStatus(t *testing.T) {
+	// 1. NewRateLimitedHTTPClient refuses HTTP redirects.
+	hc := NewRateLimitedHTTPClient(10*time.Second, HTTPTransportConfig{})
+	if err := hc.CheckRedirect(&http.Request{}, []*http.Request{{}}); !errors.Is(err, http.ErrUseLastResponse) {
+		t.Fatalf("expected NewRateLimitedHTTPClient CheckRedirect to return http.ErrUseLastResponse, got %v", err)
+	}
+
+	// 2. Case-insensitive RoutingVCSProvider prefix matching.
+	ghStub := &stubFullVCS{name: "gh", headSHA: "gh-sha"}
+	glStub := &stubFullVCS{name: "gl", headSHA: "gl-sha"}
+	router := NewRoutingVCSProvider([]Route[converge.VCSProvider]{
+		{Prefix: "github.com/Org/", Target: ghStub},
+	}, glStub)
+	if _, err := router.GetMainHeadSHA(context.Background(), "GitHub.com/org/svc"); err != nil {
+		t.Fatal(err)
+	}
+	if ghStub.lastRepo != "GitHub.com/org/svc" {
+		t.Fatalf("expected case-insensitive route to ghStub, got %q", ghStub.lastRepo)
+	}
+
+	// 3. GitHubProvider strips github.com/ host prefix, rejects traversal/queries in repoPath/changeID,
+	// and refuses RetryTransientCI when /commits/{sha}/status lists an external failing context.
+	var seenPath string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenPath = r.URL.Path
+		switch r.URL.Path {
+		case "/repos/org/app/commits/sha-ext/status":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"state":    "failure",
+				"statuses": []map[string]any{{"context": "ci/external", "state": "failure"}},
+			})
+		case "/repos/org/app/pulls/42":
+			_ = json.NewEncoder(w).Encode(map[string]any{"head": map[string]string{"sha": "sha-ext"}})
+		case "/repos/org/app/pulls/42/update-branch":
+			_, _ = w.Write([]byte(`{"message":"Updating"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	gh, err := NewGitHubProvider(GitHubConfig{BaseURL: srv.URL, Token: "tok"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Reject traversal and query injection in repoPath / changeID.
+	if _, err := gh.RebaseBranch(context.Background(), "../evil/repo", "42"); err == nil {
+		t.Fatal("expected traversal repoPath rejected")
+	}
+	if _, err := gh.RebaseBranch(context.Background(), "org/app?foo=bar", "42"); err == nil {
+		t.Fatal("expected query repoPath rejected")
+	}
+	if _, err := gh.RebaseBranch(context.Background(), "org/app", "42/../../evil"); err == nil {
+		t.Fatal("expected invalid changeID rejected")
+	}
+
+	// Host stripping (github.com/org/app -> /repos/org/app/pulls/42...) + external /commits/{sha}/status failure returns false.
+	if _, err := gh.RebaseBranch(context.Background(), "github.com/org/app", "42"); err != nil {
+		t.Fatalf("expected github.com host prefix stripped cleanly, got %v", err)
+	}
+	if !strings.HasPrefix(seenPath, "/repos/org/app/pulls/42") {
+		t.Fatalf("expected stripped repo path /repos/org/app/pulls/42..., got %q", seenPath)
+	}
+	retried, err := gh.RetryTransientCI(context.Background(), "github.com/org/app", "42", "sha-ext")
+	if err != nil || retried {
+		t.Fatalf("expected RetryTransientCI=false on failing external commit status, got retried=%v err=%v", retried, err)
 	}
 }

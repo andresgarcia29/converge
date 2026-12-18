@@ -19,11 +19,11 @@ type Route[T any] struct {
 }
 
 func matchRoute[T any](routes []Route[T], fallback T, hasFallback bool, repoPath string) (T, bool) {
-	normRepo := strings.Trim(strings.TrimSpace(repoPath), "/")
+	normRepo := strings.ToLower(strings.Trim(strings.TrimSpace(repoPath), "/"))
 	bestLen := -1
 	var best T
 	for _, r := range routes {
-		p := strings.Trim(strings.TrimSpace(r.Prefix), "/")
+		p := strings.ToLower(strings.Trim(strings.TrimSpace(r.Prefix), "/"))
 		if p == "" {
 			continue
 		}

@@ -60,13 +60,34 @@ type serverMCPBridge struct {
 
 func callMCP[Req any, Resp any](
 	ctx context.Context,
+	srv *Server,
 	authToken string,
 	msg *Req,
 	fn func(context.Context, *connect.Request[Req]) (*connect.Response[Resp], error),
 ) (*Resp, error) {
 	cReq := connect.NewRequest(msg)
-	if _, hasPrincipal := auth.PrincipalFromContext(ctx); !hasPrincipal {
-		if tok := strings.TrimSpace(authToken); tok != "" {
+	if p, hasPrincipal := auth.PrincipalFromContext(ctx); hasPrincipal {
+		p.Channel = auth.ChannelAgentOBO
+		if strings.TrimSpace(p.DelegatedByAgent) == "" {
+			p.DelegatedByAgent = "mcp"
+		}
+		ctx = auth.WithPrincipal(ctx, p)
+	} else if tok := strings.TrimSpace(authToken); tok != "" {
+		if srv != nil {
+			fakeReq, reqErr := http.NewRequestWithContext(ctx, http.MethodPost, "/mcp", nil)
+			if reqErr == nil {
+				fakeReq.Header.Set("Authorization", "Bearer "+tok)
+				if p, fail := srv.authenticateHTTPRequest(ctx, fakeReq); fail == nil {
+					p.Channel = auth.ChannelAgentOBO
+					if strings.TrimSpace(p.DelegatedByAgent) == "" {
+						p.DelegatedByAgent = "mcp"
+					}
+					ctx = auth.WithPrincipal(ctx, p)
+				} else {
+					cReq.Header().Set("Authorization", "Bearer "+tok)
+				}
+			}
+		} else {
 			cReq.Header().Set("Authorization", "Bearer "+tok)
 		}
 	}
@@ -81,163 +102,163 @@ func callMCP[Req any, Resp any](
 }
 
 func (b *serverMCPBridge) SubmitWorkOrder(ctx context.Context, req *convergev1.SubmitWorkOrderRequest) (*convergev1.SubmitWorkOrderResponse, error) {
-	return callMCP(ctx, b.authToken, req, b.srv.SubmitWorkOrder)
+	return callMCP(ctx, b.srv, b.authToken, req, b.srv.SubmitWorkOrder)
 }
 
 func (b *serverMCPBridge) GetTaskStatus(ctx context.Context, req *convergev1.GetTaskStatusRequest) (*convergev1.GetTaskStatusResponse, error) {
-	return callMCP(ctx, b.authToken, req, b.srv.GetTaskStatus)
+	return callMCP(ctx, b.srv, b.authToken, req, b.srv.GetTaskStatus)
 }
 
 func (b *serverMCPBridge) GetRolloutStatus(ctx context.Context, req *convergev1.GetRolloutStatusRequest) (*convergev1.GetRolloutStatusResponse, error) {
-	return callMCP(ctx, b.authToken, req, b.srv.GetRolloutStatus)
+	return callMCP(ctx, b.srv, b.authToken, req, b.srv.GetRolloutStatus)
 }
 
 func (b *serverMCPBridge) AbortTask(ctx context.Context, req *convergev1.AbortTaskRequest) (*convergev1.AbortTaskResponse, error) {
-	return callMCP(ctx, b.authToken, req, b.srv.AbortTask)
+	return callMCP(ctx, b.srv, b.authToken, req, b.srv.AbortTask)
 }
 
 func (b *serverMCPBridge) GetControlFlags(ctx context.Context, req *convergev1.GetControlFlagsRequest) (*convergev1.GetControlFlagsResponse, error) {
-	return callMCP(ctx, b.authToken, req, b.srv.GetControlFlags)
+	return callMCP(ctx, b.srv, b.authToken, req, b.srv.GetControlFlags)
 }
 
 func (b *serverMCPBridge) AbortChange(ctx context.Context, req *convergev1.AbortChangeRequest) (*convergev1.AbortChangeResponse, error) {
-	return callMCP(ctx, b.authToken, req, b.srv.AbortChange)
+	return callMCP(ctx, b.srv, b.authToken, req, b.srv.AbortChange)
 }
 
 func (b *serverMCPBridge) GetCallerIdentity(ctx context.Context, req *convergev1.GetCallerIdentityRequest) (*convergev1.GetCallerIdentityResponse, error) {
-	return callMCP(ctx, b.authToken, req, b.srv.GetCallerIdentity)
+	return callMCP(ctx, b.srv, b.authToken, req, b.srv.GetCallerIdentity)
 }
 
 func (b *serverMCPBridge) ExplainAuthz(ctx context.Context, req *convergev1.ExplainAuthzRequest) (*convergev1.ExplainAuthzResponse, error) {
-	return callMCP(ctx, b.authToken, req, b.srv.ExplainAuthz)
+	return callMCP(ctx, b.srv, b.authToken, req, b.srv.ExplainAuthz)
 }
 
 func (b *serverMCPBridge) ListRuns(ctx context.Context, req *convergev1.ListRunsRequest) (*convergev1.ListRunsResponse, error) {
-	return callMCP(ctx, b.authToken, req, b.srv.ListRuns)
+	return callMCP(ctx, b.srv, b.authToken, req, b.srv.ListRuns)
 }
 
 func (b *serverMCPBridge) GetRunDetail(ctx context.Context, req *convergev1.GetRunDetailRequest) (*convergev1.GetRunDetailResponse, error) {
-	return callMCP(ctx, b.authToken, req, b.srv.GetRunDetail)
+	return callMCP(ctx, b.srv, b.authToken, req, b.srv.GetRunDetail)
 }
 
 func (b *serverMCPBridge) ListActionInbox(ctx context.Context, req *convergev1.ListActionInboxRequest) (*convergev1.ListActionInboxResponse, error) {
-	return callMCP(ctx, b.authToken, req, b.srv.ListActionInbox)
+	return callMCP(ctx, b.srv, b.authToken, req, b.srv.ListActionInbox)
 }
 
 func (b *serverMCPBridge) ListLeases(ctx context.Context, req *convergev1.ListLeasesRequest) (*convergev1.ListLeasesResponse, error) {
-	return callMCP(ctx, b.authToken, req, b.srv.ListLeases)
+	return callMCP(ctx, b.srv, b.authToken, req, b.srv.ListLeases)
 }
 
 func (b *serverMCPBridge) ListCatalogRepos(ctx context.Context, req *convergev1.ListCatalogReposRequest) (*convergev1.ListCatalogReposResponse, error) {
-	return callMCP(ctx, b.authToken, req, b.srv.ListCatalogRepos)
+	return callMCP(ctx, b.srv, b.authToken, req, b.srv.ListCatalogRepos)
 }
 
 func (b *serverMCPBridge) GetFactorySummary(ctx context.Context, req *convergev1.GetFactorySummaryRequest) (*convergev1.GetFactorySummaryResponse, error) {
-	return callMCP(ctx, b.authToken, req, b.srv.GetFactorySummary)
+	return callMCP(ctx, b.srv, b.authToken, req, b.srv.GetFactorySummary)
 }
 
 func (b *serverMCPBridge) GetRunDiff(ctx context.Context, req *convergev1.GetRunDiffRequest) (*convergev1.GetRunDiffResponse, error) {
-	return callMCP(ctx, b.authToken, req, b.srv.GetRunDiff)
+	return callMCP(ctx, b.srv, b.authToken, req, b.srv.GetRunDiff)
 }
 
 func (b *serverMCPBridge) GetRunArtifact(ctx context.Context, req *convergev1.GetRunArtifactRequest) (*convergev1.GetRunArtifactResponse, error) {
-	return callMCP(ctx, b.authToken, req, b.srv.GetRunArtifact)
+	return callMCP(ctx, b.srv, b.authToken, req, b.srv.GetRunArtifact)
 }
 
 func (b *serverMCPBridge) SetControlFlags(ctx context.Context, req *convergev1.SetControlFlagsRequest) (*convergev1.SetControlFlagsResponse, error) {
-	return callMCP(ctx, b.authToken, req, b.srv.SetControlFlags)
+	return callMCP(ctx, b.srv, b.authToken, req, b.srv.SetControlFlags)
 }
 
 func (b *serverMCPBridge) ResetCanaryCircuit(ctx context.Context, req *convergev1.ResetCanaryCircuitRequest) (*convergev1.ResetCanaryCircuitResponse, error) {
-	return callMCP(ctx, b.authToken, req, b.srv.ResetCanaryCircuit)
+	return callMCP(ctx, b.srv, b.authToken, req, b.srv.ResetCanaryCircuit)
 }
 
 func (b *serverMCPBridge) VerifyAuditChain(ctx context.Context, req *convergev1.VerifyAuditChainRequest) (*convergev1.VerifyAuditChainResponse, error) {
-	return callMCP(ctx, b.authToken, req, b.srv.VerifyAuditChain)
+	return callMCP(ctx, b.srv, b.authToken, req, b.srv.VerifyAuditChain)
 }
 
 func (b *serverMCPBridge) RedactMissionContent(ctx context.Context, req *convergev1.RedactMissionContentRequest) (*convergev1.RedactMissionContentResponse, error) {
-	return callMCP(ctx, b.authToken, req, b.srv.RedactMissionContent)
+	return callMCP(ctx, b.srv, b.authToken, req, b.srv.RedactMissionContent)
 }
 
 func (b *serverMCPBridge) CreateMission(ctx context.Context, req *convergev1.CreateMissionRequest) (*convergev1.CreateMissionResponse, error) {
-	return callMCP(ctx, b.authToken, req, b.srv.CreateMission)
+	return callMCP(ctx, b.srv, b.authToken, req, b.srv.CreateMission)
 }
 
 func (b *serverMCPBridge) ListMissions(ctx context.Context, req *convergev1.ListMissionsRequest) (*convergev1.ListMissionsResponse, error) {
-	return callMCP(ctx, b.authToken, req, b.srv.ListMissions)
+	return callMCP(ctx, b.srv, b.authToken, req, b.srv.ListMissions)
 }
 
 func (b *serverMCPBridge) GetMissionDetail(ctx context.Context, req *convergev1.GetMissionDetailRequest) (*convergev1.GetMissionDetailResponse, error) {
-	return callMCP(ctx, b.authToken, req, b.srv.GetMissionDetail)
+	return callMCP(ctx, b.srv, b.authToken, req, b.srv.GetMissionDetail)
 }
 
 func (b *serverMCPBridge) AttachMissionSource(ctx context.Context, req *convergev1.AttachMissionSourceRequest) (*convergev1.AttachMissionSourceResponse, error) {
-	return callMCP(ctx, b.authToken, req, b.srv.AttachMissionSource)
+	return callMCP(ctx, b.srv, b.authToken, req, b.srv.AttachMissionSource)
 }
 
 func (b *serverMCPBridge) SendMissionChat(ctx context.Context, req *convergev1.SendMissionChatRequest) (*convergev1.SendMissionChatResponse, error) {
-	return callMCP(ctx, b.authToken, req, b.srv.SendMissionChat)
+	return callMCP(ctx, b.srv, b.authToken, req, b.srv.SendMissionChat)
 }
 
 func (b *serverMCPBridge) AnswerClarification(ctx context.Context, req *convergev1.AnswerClarificationRequest) (*convergev1.AnswerClarificationResponse, error) {
-	return callMCP(ctx, b.authToken, req, b.srv.AnswerClarification)
+	return callMCP(ctx, b.srv, b.authToken, req, b.srv.AnswerClarification)
 }
 
 func (b *serverMCPBridge) MarkMissionReady(ctx context.Context, req *convergev1.MarkMissionReadyRequest) (*convergev1.MarkMissionReadyResponse, error) {
-	return callMCP(ctx, b.authToken, req, b.srv.MarkMissionReady)
+	return callMCP(ctx, b.srv, b.authToken, req, b.srv.MarkMissionReady)
 }
 
 func (b *serverMCPBridge) ApprovePlan(ctx context.Context, req *convergev1.ApprovePlanRequest) (*convergev1.ApprovePlanResponse, error) {
-	return callMCP(ctx, b.authToken, req, b.srv.ApprovePlan)
+	return callMCP(ctx, b.srv, b.authToken, req, b.srv.ApprovePlan)
 }
 
 func (b *serverMCPBridge) RevisePlan(ctx context.Context, req *convergev1.RevisePlanRequest) (*convergev1.RevisePlanResponse, error) {
-	return callMCP(ctx, b.authToken, req, b.srv.RevisePlan)
+	return callMCP(ctx, b.srv, b.authToken, req, b.srv.RevisePlan)
 }
 
 func (b *serverMCPBridge) PreviewWorkOrder(ctx context.Context, req *convergev1.PreviewWorkOrderRequest) (*convergev1.PreviewWorkOrderResponse, error) {
-	return callMCP(ctx, b.authToken, req, b.srv.PreviewWorkOrder)
+	return callMCP(ctx, b.srv, b.authToken, req, b.srv.PreviewWorkOrder)
 }
 
 func (b *serverMCPBridge) CreateReviewThread(ctx context.Context, req *convergev1.CreateReviewThreadRequest) (*convergev1.CreateReviewThreadResponse, error) {
-	return callMCP(ctx, b.authToken, req, b.srv.CreateReviewThread)
+	return callMCP(ctx, b.srv, b.authToken, req, b.srv.CreateReviewThread)
 }
 
 func (b *serverMCPBridge) SteerTask(ctx context.Context, req *convergev1.SteerTaskRequest) (*convergev1.SteerTaskResponse, error) {
-	return callMCP(ctx, b.authToken, req, b.srv.SteerTask)
+	return callMCP(ctx, b.srv, b.authToken, req, b.srv.SteerTask)
 }
 
 func (b *serverMCPBridge) ControlRollout(ctx context.Context, req *convergev1.ControlRolloutRequest) (*convergev1.ControlRolloutResponse, error) {
-	return callMCP(ctx, b.authToken, req, b.srv.ControlRollout)
+	return callMCP(ctx, b.srv, b.authToken, req, b.srv.ControlRollout)
 }
 
 func (b *serverMCPBridge) ApproveAndMerge(ctx context.Context, req *convergev1.ApproveAndMergeRequest) (*convergev1.ApproveAndMergeResponse, error) {
-	return callMCP(ctx, b.authToken, req, b.srv.ApproveAndMerge)
+	return callMCP(ctx, b.srv, b.authToken, req, b.srv.ApproveAndMerge)
 }
 
 func (b *serverMCPBridge) ListTemplates(ctx context.Context, req *convergev1.ListTemplatesRequest) (*convergev1.ListTemplatesResponse, error) {
-	return callMCP(ctx, b.authToken, req, b.srv.ListTemplates)
+	return callMCP(ctx, b.srv, b.authToken, req, b.srv.ListTemplates)
 }
 
 func (b *serverMCPBridge) SaveTemplate(ctx context.Context, req *convergev1.SaveTemplateRequest) (*convergev1.SaveTemplateResponse, error) {
-	return callMCP(ctx, b.authToken, req, b.srv.SaveTemplate)
+	return callMCP(ctx, b.srv, b.authToken, req, b.srv.SaveTemplate)
 }
 
 func (b *serverMCPBridge) ProposeFactoryRule(ctx context.Context, req *convergev1.ProposeFactoryRuleRequest) (*convergev1.ProposeFactoryRuleResponse, error) {
-	return callMCP(ctx, b.authToken, req, b.srv.ProposeFactoryRule)
+	return callMCP(ctx, b.srv, b.authToken, req, b.srv.ProposeFactoryRule)
 }
 
 func (b *serverMCPBridge) EscalateRun(ctx context.Context, req *convergev1.EscalateRunRequest) (*convergev1.EscalateRunResponse, error) {
-	return callMCP(ctx, b.authToken, req, b.srv.EscalateRun)
+	return callMCP(ctx, b.srv, b.authToken, req, b.srv.EscalateRun)
 }
 
 func (b *serverMCPBridge) ListConnectedOAuth(ctx context.Context, req *convergev1.ListConnectedOAuthRequest) (*convergev1.ListConnectedOAuthResponse, error) {
-	return callMCP(ctx, b.authToken, req, b.srv.ListConnectedOAuth)
+	return callMCP(ctx, b.srv, b.authToken, req, b.srv.ListConnectedOAuth)
 }
 
 func (b *serverMCPBridge) RevokeConnectedOAuth(ctx context.Context, req *convergev1.RevokeConnectedOAuthRequest) (*convergev1.RevokeConnectedOAuthResponse, error) {
-	return callMCP(ctx, b.authToken, req, b.srv.RevokeConnectedOAuth)
+	return callMCP(ctx, b.srv, b.authToken, req, b.srv.RevokeConnectedOAuth)
 }
 
 // MCPHandler adapts Server onto the generated convergev1.ConvergeServiceMCPHandler interface.

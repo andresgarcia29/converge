@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"path"
 	"strings"
 	"time"
 
@@ -244,18 +245,42 @@ func isGlobalLocation(region string) bool {
 }
 
 func isGlobalEndpoint(endpoint string) bool {
-	lower := strings.ToLower(strings.TrimSpace(endpoint))
-	return strings.Contains(lower, "locations/global") || strings.HasSuffix(lower, "/global")
+	trimmed := strings.TrimSpace(endpoint)
+	decoded := trimmed
+	if unescaped, err := url.PathUnescape(trimmed); err == nil {
+		decoded = unescaped
+	}
+	for _, candidate := range []string{trimmed, decoded} {
+		lower := strings.ToLower(candidate)
+		if strings.Contains(lower, "locations/global") || strings.HasSuffix(lower, "/global") {
+			return true
+		}
+		if u, err := url.Parse(candidate); err == nil {
+			clean := strings.ToLower(path.Clean("/" + u.Path))
+			if strings.Contains(clean, "locations/global") || strings.HasSuffix(clean, "/global") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func matchesAllowedEndpoint(allowed []string, target string) bool {
-	t := strings.TrimRight(strings.ToLower(strings.TrimSpace(target)), "/")
+	parsedTarget, err := url.Parse(strings.TrimSpace(target))
+	if err != nil || parsedTarget.Scheme == "" || parsedTarget.Host == "" {
+		return false
+	}
+	if strings.Contains(parsedTarget.Path, "..") || strings.Contains(strings.ToLower(target), "%2e") {
+		return false
+	}
+	tPath := strings.TrimRight(path.Clean("/"+parsedTarget.Path), "/")
 	for _, a := range allowed {
-		norm := strings.TrimRight(strings.ToLower(strings.TrimSpace(a)), "/")
-		if norm == "" {
+		parsedAllowed, aErr := url.Parse(strings.TrimSpace(a))
+		if aErr != nil || !strings.EqualFold(parsedAllowed.Scheme, parsedTarget.Scheme) || !strings.EqualFold(parsedAllowed.Host, parsedTarget.Host) {
 			continue
 		}
-		if t == norm || strings.HasPrefix(t, norm+"/") {
+		normPath := strings.TrimRight(path.Clean("/"+parsedAllowed.Path), "/")
+		if normPath == "" || normPath == "/" || tPath == normPath || strings.HasPrefix(tPath, normPath+"/") {
 			return true
 		}
 	}

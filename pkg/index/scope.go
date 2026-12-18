@@ -150,10 +150,10 @@ func BuildRunScopeWhere(dialect SQLDialect, scope auth.ReadScope, startArg int) 
 				phs := make([]string, 0, len(scope.ReadableTenants))
 				for _, t := range scope.ReadableTenants {
 					phs = append(phs, dialect.placeholder(argIdx))
-					args = append(args, strings.TrimSpace(t))
+					args = append(args, strings.ToLower(strings.TrimSpace(t)))
 					argIdx++
 				}
-				clauses = append(clauses, "(tenant_id = '' OR tenant_id IN ("+strings.Join(phs, ", ")+"))")
+				clauses = append(clauses, "(tenant_id = '' OR LOWER(tenant_id) IN ("+strings.Join(phs, ", ")+"))")
 			}
 		}
 
@@ -172,10 +172,10 @@ func BuildRunScopeWhere(dialect SQLDialect, scope auth.ReadScope, startArg int) 
 				phs := make([]string, 0, len(scope.ReadableTeams))
 				for _, tm := range scope.ReadableTeams {
 					phs = append(phs, dialect.placeholder(argIdx))
-					args = append(args, strings.TrimSpace(tm))
+					args = append(args, strings.ToLower(strings.TrimSpace(tm)))
 					argIdx++
 				}
-				orBranches = append(orBranches, "team IN ("+strings.Join(phs, ", ")+")")
+				orBranches = append(orBranches, "LOWER(team) IN ("+strings.Join(phs, ", ")+")")
 			}
 			if hasWildcard(scope.ReadableTenants) {
 				orBranches = append(orBranches, "tenant_id != ''")
@@ -183,10 +183,10 @@ func BuildRunScopeWhere(dialect SQLDialect, scope auth.ReadScope, startArg int) 
 				phs := make([]string, 0, len(scope.ReadableTenants))
 				for _, tn := range scope.ReadableTenants {
 					phs = append(phs, dialect.placeholder(argIdx))
-					args = append(args, strings.TrimSpace(tn))
+					args = append(args, strings.ToLower(strings.TrimSpace(tn)))
 					argIdx++
 				}
-				orBranches = append(orBranches, "(tenant_id != '' AND tenant_id IN ("+strings.Join(phs, ", ")+"))")
+				orBranches = append(orBranches, "(tenant_id != '' AND LOWER(tenant_id) IN ("+strings.Join(phs, ", ")+"))")
 			}
 			clauses = append(clauses, "("+strings.Join(orBranches, " OR ")+")")
 		}
@@ -221,15 +221,20 @@ func BuildListRunsWhere(dialect SQLDialect, scope auth.ReadScope, filter ListRun
 		args = append(args, val)
 		argIdx++
 	}
-	addEq("repo_path", filter.RepoPath)
-	addEq("team", filter.Team)
-	addEq("tenant_id", filter.TenantID)
-	addEq("environment", filter.Environment)
-	if strings.TrimSpace(filter.DataRegion) != "" {
-		clauses = append(clauses, "LOWER(data_region) = "+dialect.placeholder(argIdx))
-		args = append(args, strings.ToLower(strings.TrimSpace(filter.DataRegion)))
+	addLowerEq := func(col, val string) {
+		val = strings.ToLower(strings.TrimSpace(val))
+		if val == "" {
+			return
+		}
+		clauses = append(clauses, "LOWER("+col+") = "+dialect.placeholder(argIdx))
+		args = append(args, val)
 		argIdx++
 	}
+	addEq("repo_path", filter.RepoPath)
+	addLowerEq("team", filter.Team)
+	addLowerEq("tenant_id", filter.TenantID)
+	addEq("environment", filter.Environment)
+	addLowerEq("data_region", filter.DataRegion)
 	addEq("mission_id", filter.MissionID)
 	return strings.Join(clauses, " AND "), args, argIdx
 }
@@ -298,13 +303,18 @@ func BuildListMissionsWhere(dialect SQLDialect, scope auth.ReadScope, filter Lis
 		args = append(args, val)
 		argIdx++
 	}
-	addEq("team", filter.Team)
-	addEq("tenant_id", filter.TenantID)
-	if strings.TrimSpace(filter.DataRegion) != "" {
-		clauses = append(clauses, "LOWER(data_region) = "+dialect.placeholder(argIdx))
-		args = append(args, strings.ToLower(strings.TrimSpace(filter.DataRegion)))
+	addLowerEq := func(col, val string) {
+		val = strings.ToLower(strings.TrimSpace(val))
+		if val == "" {
+			return
+		}
+		clauses = append(clauses, "LOWER("+col+") = "+dialect.placeholder(argIdx))
+		args = append(args, val)
 		argIdx++
 	}
+	addLowerEq("team", filter.Team)
+	addLowerEq("tenant_id", filter.TenantID)
+	addLowerEq("data_region", filter.DataRegion)
 	addEq("lane", filter.Lane)
 	return strings.Join(clauses, " AND "), args, argIdx
 }

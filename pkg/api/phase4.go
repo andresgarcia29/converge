@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -71,7 +72,8 @@ func (s *Server) ProposeFactoryRule(ctx context.Context, req *connect.Request[co
 	title := strings.TrimSpace(msg.GetTitle())
 	ruleMD := strings.TrimSpace(msg.GetRuleMarkdown())
 	rationale := strings.TrimSpace(msg.GetRationale())
-	category := strings.TrimSpace(msg.GetCategory())
+	rawCategory := strings.TrimSpace(msg.GetCategory())
+	category := rawCategory
 	if category == "" {
 		category = "convention"
 	}
@@ -80,6 +82,7 @@ func (s *Server) ProposeFactoryRule(ctx context.Context, req *connect.Request[co
 	}
 	for field, val := range map[string]string{
 		"title":         title,
+		"category":      rawCategory,
 		"rule_markdown": ruleMD,
 		"rationale":     rationale,
 	} {
@@ -98,8 +101,10 @@ func (s *Server) ProposeFactoryRule(ctx context.Context, req *connect.Request[co
 
 	var team, tenantID, env, dataRegion, vis string
 	targetRepo := strings.TrimSpace(msg.GetTargetRepo())
+	var authChecks []auth.AuthzRequest
 
-	if mID := strings.TrimSpace(msg.GetMissionId()); mID != "" {
+	mID := strings.TrimSpace(msg.GetMissionId())
+	if mID != "" {
 		if s.cfg.MissionIndex == nil {
 			return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("mission index is not configured"))
 		}
@@ -118,9 +123,19 @@ func (s *Server) ProposeFactoryRule(ctx context.Context, req *connect.Request[co
 		if targetRepo == "" && len(m.TargetRepos) > 0 {
 			targetRepo = m.TargetRepos[0]
 		}
+		authChecks = append(authChecks, auth.AuthzRequest{
+			Action:      auth.ActionRulePropose,
+			ResourceID:  m.MissionID,
+			Team:        m.Team,
+			TenantID:    m.TenantID,
+			Environment: m.Environment,
+			DataRegion:  m.DataRegion,
+			Visibility:  m.Visibility,
+		})
 	}
 
-	if wfID := strings.TrimSpace(msg.GetWorkflowId()); wfID != "" {
+	wfID := strings.TrimSpace(msg.GetWorkflowId())
+	if wfID != "" {
 		if s.cfg.RunIndex == nil {
 			return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("run index is not configured"))
 		}
@@ -130,6 +145,9 @@ func (s *Server) ProposeFactoryRule(ctx context.Context, req *connect.Request[co
 				return nil, connect.NewError(connect.CodeNotFound, errors.New("task not found"))
 			}
 			return nil, connect.NewError(connect.CodeInternal, rErr)
+		}
+		if mID != "" && r.MissionID != "" && r.MissionID != mID {
+			return nil, connect.NewError(connect.CodeNotFound, errors.New("task not found"))
 		}
 		if team == "" {
 			team = r.Team
@@ -149,40 +167,82 @@ func (s *Server) ProposeFactoryRule(ctx context.Context, req *connect.Request[co
 		if targetRepo == "" {
 			targetRepo = r.RepoPath
 		}
+		authChecks = append(authChecks, auth.AuthzRequest{
+			Action:      auth.ActionRulePropose,
+			ResourceID:  wfID,
+			Team:        r.Team,
+			TenantID:    r.TenantID,
+			Environment: r.Environment,
+			DataRegion:  r.DataRegion,
+			Visibility:  r.Visibility,
+			RepoPath:    r.RepoPath,
+		})
 	}
 
-	if targetRepo != "" && s.cfg.Directory != nil {
-		if rs, rsErr := s.cfg.Directory.ResolveRepoScope(ctx, targetRepo); rsErr == nil {
-			if team == "" {
-				team = rs.Team
+	if targetRepo != "" {
+		repoTeam, repoTenant, repoEnv, repoRegion := "", "", "", ""
+		var repoTier converge.AutonomyTier
+		if s.cfg.Directory != nil {
+			rs, rsErr := s.cfg.Directory.ResolveRepoScope(ctx, targetRepo)
+			if rsErr != nil {
+				return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("resolve repo scope: %w", rsErr))
 			}
-			if tenantID == "" {
-				tenantID = rs.TenantID
-			}
-			if env == "" {
-				env = rs.Environment
-			}
-			if dataRegion == "" {
-				dataRegion = rs.DataRegion
-			}
+			repoTeam = rs.Team
+			repoTenant = rs.TenantID
+			repoEnv = rs.Environment
+			repoRegion = rs.DataRegion
+			repoTier = rs.TierFloor
 		}
+		if team == "" {
+			team = repoTeam
+		}
+		if tenantID == "" {
+			tenantID = repoTenant
+		}
+		if env == "" {
+			env = repoEnv
+		}
+		if dataRegion == "" {
+			dataRegion = repoRegion
+		}
+		if repoRegion == "" {
+			repoRegion = dataRegion
+		}
+		if repoRegion == "" {
+			repoRegion = s.resolveMissionRegion("")
+		}
+		authChecks = append(authChecks, auth.AuthzRequest{
+			Action:      auth.ActionRulePropose,
+			ResourceID:  targetRepo,
+			Team:        repoTeam,
+			TenantID:    repoTenant,
+			Environment: repoEnv,
+			DataRegion:  repoRegion,
+			RepoPath:    targetRepo,
+			Tier:        repoTier,
+		})
 	}
 	if dataRegion == "" {
 		dataRegion = s.resolveMissionRegion("")
 	}
+	if len(authChecks) == 0 {
+		authChecks = append(authChecks, auth.AuthzRequest{
+			Action:      auth.ActionRulePropose,
+			ResourceID:  mID,
+			Team:        team,
+			TenantID:    tenantID,
+			Environment: env,
+			DataRegion:  dataRegion,
+			Visibility:  vis,
+			RepoPath:    targetRepo,
+		})
+	}
 
-	if fail := s.authorizeStrict(ctx, p, auth.AuthzRequest{
-		Action:      auth.ActionRulePropose,
-		ResourceID:  strings.TrimSpace(msg.GetMissionId()),
-		Team:        team,
-		TenantID:    tenantID,
-		Environment: env,
-		DataRegion:  dataRegion,
-		Visibility:  vis,
-		RepoPath:    targetRepo,
-	}); fail != nil {
-		s.recordAuthzAudit(ctx, p, auth.ActionRulePropose, "rule:"+title, fail)
-		return nil, connect.NewError(fail.connectCode, fail.err)
+	for _, checkReq := range authChecks {
+		if fail := s.authorizeStrict(ctx, p, checkReq); fail != nil {
+			s.recordAuthzAudit(ctx, p, auth.ActionRulePropose, "rule:"+title, fail)
+			return nil, connect.NewError(fail.connectCode, fail.err)
+		}
 	}
 	s.recordAuthzAudit(ctx, p, auth.ActionRulePropose, "rule:"+title, nil)
 
@@ -240,7 +300,7 @@ func (s *Server) EscalateRun(ctx context.Context, req *connect.Request[convergev
 	}
 
 	ladder := s.effectiveLadder()
-	curRungID, curDriver, curModel := extractRunDriverMeta(rec)
+	curRungID, curDriver, curModel, curBranch := extractRunDriverMeta(rec)
 	var rung driver.EscalationRung
 	if targetID := strings.TrimSpace(req.Msg.GetTargetRungId()); targetID != "" {
 		rung, err = ladder.ValidateTarget(curRungID, curDriver, curModel, targetID)
@@ -255,13 +315,22 @@ func (s *Server) EscalateRun(ctx context.Context, req *connect.Request[convergev
 		}
 	}
 
+	topUp := req.Msg.GetBudgetTopUpCentsUsd()
+	if topUp < 0 {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("budget_top_up_cents_usd cannot be negative"))
+	}
 	effectiveBudget := int32(rec.BudgetLimitCentsUSD)
 	if rung.DefaultBudgetCentsUSD > effectiveBudget {
 		effectiveBudget = rung.DefaultBudgetCentsUSD
 	}
-	if topUp := req.Msg.GetBudgetTopUpCentsUsd(); topUp > 0 {
-		effectiveBudget += topUp
+	sumBudget := int64(effectiveBudget) + int64(topUp)
+	if sumBudget > math.MaxInt32 {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("budget_top_up_cents_usd overflows int32"))
 	}
+	if rung.MaxBudgetCentsUSD > 0 && sumBudget > int64(rung.MaxBudgetCentsUSD) {
+		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("effective budget %d exceeds rung max %d cents", sumBudget, rung.MaxBudgetCentsUSD))
+	}
+	effectiveBudget = int32(sumBudget)
 
 	tier := parseMissionTierString(rec.Tier)
 	if tier == converge.AutonomyTierUnspecified {
@@ -269,22 +338,24 @@ func (s *Server) EscalateRun(ctx context.Context, req *connect.Request[convergev
 	}
 	team, tenantID, env, region := rec.Team, rec.TenantID, rec.Environment, rec.DataRegion
 	if s.cfg.Directory != nil && rec.RepoPath != "" {
-		if rs, rsErr := s.cfg.Directory.ResolveRepoScope(ctx, rec.RepoPath); rsErr == nil {
-			if rs.Team != "" {
-				team = rs.Team
-			}
-			if rs.TenantID != "" {
-				tenantID = rs.TenantID
-			}
-			if rs.Environment != "" {
-				env = rs.Environment
-			}
-			if rs.DataRegion != "" {
-				region = rs.DataRegion
-			}
-			if rs.TierFloor > tier {
-				tier = rs.TierFloor
-			}
+		rs, rsErr := s.cfg.Directory.ResolveRepoScope(ctx, rec.RepoPath)
+		if rsErr != nil {
+			return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("resolve repo scope: %w", rsErr))
+		}
+		if rs.Team != "" {
+			team = rs.Team
+		}
+		if rs.TenantID != "" {
+			tenantID = rs.TenantID
+		}
+		if rs.Environment != "" {
+			env = rs.Environment
+		}
+		if rs.DataRegion != "" {
+			region = rs.DataRegion
+		}
+		if rs.TierFloor > tier {
+			tier = rs.TierFloor
 		}
 	}
 
@@ -323,6 +394,13 @@ func (s *Server) EscalateRun(ctx context.Context, req *connect.Request[convergev
 			return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("workflow controller is not configured"))
 		}
 		escalatedRunID := fmt.Sprintf("%s-esc-%s-%d", rec.RunID, rung.ID, time.Now().UTC().Unix())
+		existingBranch := ""
+		if strings.TrimSpace(rec.ChangeID) != "" {
+			existingBranch = curBranch
+			if existingBranch == "" {
+				existingBranch = "converge/" + rec.RunID
+			}
+		}
 		run, startErr := s.cfg.Controller.StartRepoTask(ctx, workflows.RepoTaskInput{
 			Order: converge.WorkOrder{
 				RunID:          escalatedRunID,
@@ -342,6 +420,7 @@ func (s *Server) EscalateRun(ctx context.Context, req *connect.Request[convergev
 			CodemodOnly:      rung.CodemodOnly,
 			Model:            rung.Model,
 			ExistingChangeID: rec.ChangeID,
+			ExistingBranch:   existingBranch,
 			ExpectedHeadSHA:  rec.HeadSHA,
 			FixInstructions:  reason,
 			FixActor:         p.ID,
@@ -374,21 +453,23 @@ func (s *Server) EscalateRun(ctx context.Context, req *connect.Request[convergev
 	}), nil
 }
 
-func extractRunDriverMeta(rec index.RunRecord) (rungID, drv, model string) {
+func extractRunDriverMeta(rec index.RunRecord) (rungID, drv, model, branch string) {
 	if len(rec.SnapshotJSON) > 0 {
 		var meta struct {
 			RungID string `json:"rungId"`
 			Driver string `json:"driver"`
 			Model  string `json:"model"`
+			Branch string `json:"branch"`
 		}
 		if json.Unmarshal(rec.SnapshotJSON, &meta) == nil {
 			rungID = strings.TrimSpace(meta.RungID)
 			drv = strings.TrimSpace(meta.Driver)
 			model = strings.TrimSpace(meta.Model)
+			branch = strings.TrimSpace(meta.Branch)
 		}
 	}
 	if rungID == "" && drv == "" && model == "" && rec.CodemodOnly {
 		rungID = "codemod"
 	}
-	return rungID, drv, model
+	return rungID, drv, model, branch
 }

@@ -108,6 +108,13 @@ func (p *GitLabNotePoster) PostAuditReceipt(ctx context.Context, rec activities.
 	if !ok {
 		return nil
 	}
+	if err := validateVCSRepoPath(repoPath); err != nil {
+		return err
+	}
+	if err := validateVCSChangeID(changeID); err != nil {
+		return err
+	}
+	normRepo := stripHostPrefix(repoPath, p.baseURL, "gitlab.com")
 	bodyText := formatAuditReceiptMarkdown(p.headerTitle, outcome, rec)
 
 	payload, err := json.Marshal(map[string]string{
@@ -119,7 +126,7 @@ func (p *GitLabNotePoster) PostAuditReceipt(ctx context.Context, rec activities.
 
 	endpoint := fmt.Sprintf("%s/api/v4/projects/%s/merge_requests/%s/notes",
 		p.baseURL,
-		url.PathEscape(repoPath),
+		url.PathEscape(normRepo),
 		url.PathEscape(changeID),
 	)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
@@ -189,11 +196,18 @@ func (p *GitHubNotePoster) PostAuditReceipt(ctx context.Context, rec activities.
 	if !ok {
 		return nil
 	}
+	if err := validateVCSRepoPath(repoPath); err != nil {
+		return err
+	}
+	if err := validateVCSChangeID(changeID); err != nil {
+		return err
+	}
+	normRepo := stripHostPrefix(repoPath, p.baseURL, "github.com")
 	payload := map[string]string{
 		"body": formatAuditReceiptMarkdown(p.headerTitle, outcome, rec),
 	}
 	endpoint := fmt.Sprintf("%s/repos/%s/issues/%s/comments",
-		p.baseURL, repoPath, url.PathEscape(changeID))
+		p.baseURL, escapeRepoPathSegments(normRepo), url.PathEscape(changeID))
 	headers := map[string]string{
 		"Authorization": "Bearer " + p.token,
 		"Accept":        "application/vnd.github+json",

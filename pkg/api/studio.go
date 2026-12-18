@@ -101,6 +101,7 @@ type LeaseInfo struct {
 	HolderRunID      string
 	Kind             string
 	Team             string
+	TenantID         string
 	DataRegion       string
 	AcquiredAt       time.Time
 	ExpiresAt        time.Time
@@ -530,7 +531,7 @@ func (s *Server) ListLeases(ctx context.Context, req *connect.Request[convergev1
 	}
 	out := make([]*convergev1.LeaseInfo, 0, len(leases))
 	for _, l := range leases {
-		if !index.ScopeAllows(scope, index.RunRecord{Team: l.Team, DataRegion: l.DataRegion, Visibility: auth.VisibilityTeamScoped}) {
+		if !index.ScopeAllows(scope, index.RunRecord{Team: l.Team, TenantID: l.TenantID, DataRegion: l.DataRegion, Visibility: auth.VisibilityTeamScoped}) {
 			continue
 		}
 		pbLease := &convergev1.LeaseInfo{
@@ -631,6 +632,28 @@ func (s *Server) GetFactorySummary(ctx context.Context, req *connect.Request[con
 	scope, err := s.scopedReadScope(ctx, p)
 	if err != nil {
 		return nil, connect.NewError(connect.CodeInternal, err)
+	}
+	if !scope.GlobalRead && len(scope.ReadableTeams) == 0 && len(scope.ReadableTenants) == 0 {
+		return nil, connect.NewError(connect.CodePermissionDenied, errors.New("FORBIDDEN: principal lacks run:read scope"))
+	}
+	var sumTeam, sumTenant, sumRegion string
+	if len(scope.ReadableTeams) > 0 {
+		sumTeam = scope.ReadableTeams[0]
+	}
+	if len(scope.ReadableTenants) > 0 {
+		sumTenant = scope.ReadableTenants[0]
+	}
+	if len(scope.AllowedRegions) > 0 {
+		sumRegion = scope.AllowedRegions[0]
+	}
+	if fail := s.authorize(ctx, auth.AuthzRequest{
+		Principal:  p,
+		Action:     auth.ActionRunRead,
+		Team:       sumTeam,
+		TenantID:   sumTenant,
+		DataRegion: sumRegion,
+	}); fail != nil {
+		return nil, connect.NewError(fail.connectCode, fail.err)
 	}
 	var window time.Duration
 	if req.Msg != nil && req.Msg.GetWindow() != nil {
@@ -952,13 +975,30 @@ func (s *Server) RedactMissionContent(ctx context.Context, req *connect.Request[
 	}
 
 	authReq := auth.AuthzRequest{Action: auth.ActionMissionRedact, ResourceID: targetID}
+	foundRunOrMission := false
 	if rec, lookupErr := s.cfg.RunIndex.GetRun(ctx, scope, targetID); lookupErr == nil {
+		foundRunOrMission = true
 		authReq.Team = rec.Team
 		authReq.TenantID = rec.TenantID
 		authReq.Environment = rec.Environment
 		authReq.DataRegion = rec.DataRegion
 		authReq.RepoPath = rec.RepoPath
 		authReq.Visibility = rec.Visibility
+	} else if s.cfg.MissionIndex != nil {
+		if mRec, mErr := s.cfg.MissionIndex.GetMission(ctx, scope, targetID); mErr == nil {
+			foundRunOrMission = true
+			authReq.Team = mRec.Team
+			authReq.TenantID = mRec.TenantID
+			authReq.Environment = mRec.Environment
+			authReq.DataRegion = mRec.DataRegion
+			authReq.Visibility = mRec.Visibility
+			if len(mRec.TargetRepos) > 0 {
+				authReq.RepoPath = mRec.TargetRepos[0]
+			}
+		}
+	}
+	if !foundRunOrMission {
+		return nil, connect.NewError(connect.CodeNotFound, errors.New("target not found"))
 	}
 	fail := s.authorizeStrict(ctx, p, authReq)
 	s.recordAuthzAudit(ctx, p, auth.ActionMissionRedact, targetID, fail)

@@ -11,9 +11,12 @@ import (
 	"net/netip"
 	"net/url"
 	"strings"
+	"time"
 )
 
 const defaultMaxFetchBytes = 256 * 1024
+
+var cgnatPrefix = netip.MustParsePrefix("100.64.0.0/10")
 
 // UploadConnector ingests operator-uploaded text, specs, or raster PNG/WebP mockups.
 type UploadConnector struct {
@@ -39,7 +42,10 @@ func (c *UploadConnector) FetchSnapshot(_ context.Context, req FetchRequest) (So
 		title = "Uploaded Context"
 	}
 	ct := strings.ToLower(strings.TrimSpace(req.ContentType))
-	if len(req.Data) > 0 && ct != "" {
+	if len(req.Data) > 0 {
+		if ct == "" {
+			ct = "text/plain"
+		}
 		media, _, err := mime.ParseMediaType(ct)
 		if err != nil {
 			return SourceSnapshot{}, fmt.Errorf("ingest/upload: invalid content type %q", ct)
@@ -176,26 +182,76 @@ func fetchSSRFGuardedText(ctx context.Context, hc *http.Client, rawURL string, a
 			break
 		}
 	}
-	if !allowPrivate && !explicitAllowed {
-		if err := validatePublicHost(ctx, host); err != nil {
+	skipPrivateCheck := allowPrivate || explicitAllowed
+	var pinnedAddrs []netip.Addr
+	if !skipPrivateCheck {
+		pinnedAddrs, err = resolvePublicAddrs(ctx, host)
+		if err != nil {
 			return "", "", err
 		}
 	}
 	if maxBytes <= 0 {
 		maxBytes = defaultMaxFetchBytes
 	}
-	if hc == nil {
-		hc = &http.Client{}
+
+	var clientCopy http.Client
+	if hc != nil {
+		clientCopy = *hc
 	}
+	if clientCopy.Timeout <= 0 {
+		clientCopy.Timeout = 15 * time.Second
+	}
+	// Never follow redirects across origins or into private networks.
+	clientCopy.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	if clientCopy.Transport == nil && !skipPrivateCheck {
+		dialer := &net.Dialer{Timeout: 10 * time.Second}
+		tr := http.DefaultTransport.(*http.Transport).Clone()
+		tr.DialContext = func(dialCtx context.Context, network, address string) (net.Conn, error) {
+			dialHost, dialPort, splitErr := net.SplitHostPort(address)
+			if splitErr != nil {
+				return nil, fmt.Errorf("ingest: invalid dial address %q: %w", address, splitErr)
+			}
+			addrs := pinnedAddrs
+			if !strings.EqualFold(dialHost, host) || len(addrs) == 0 {
+				var lookupErr error
+				addrs, lookupErr = resolvePublicAddrs(dialCtx, dialHost)
+				if lookupErr != nil {
+					return nil, lookupErr
+				}
+			}
+			var lastErr error
+			for _, ip := range addrs {
+				if isDisallowedAddr(ip) {
+					return nil, fmt.Errorf("ingest: resolved disallowed IP %s for %q", ip, dialHost)
+				}
+				conn, dialErr := dialer.DialContext(dialCtx, network, net.JoinHostPort(ip.Unmap().String(), dialPort))
+				if dialErr == nil {
+					return conn, nil
+				}
+				lastErr = dialErr
+			}
+			if lastErr == nil {
+				lastErr = fmt.Errorf("ingest: no public IP resolved for %q", dialHost)
+			}
+			return nil, lastErr
+		}
+		clientCopy.Transport = tr
+	}
+
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
 		return "", "", err
 	}
-	resp, err := hc.Do(req)
+	resp, err := clientCopy.Do(req)
 	if err != nil {
 		return "", "", err
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return "", "", fmt.Errorf("ingest: redirects are blocked (HTTP %d)", resp.StatusCode)
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return "", "", fmt.Errorf("ingest: remote fetch HTTP %d", resp.StatusCode)
 	}
@@ -213,30 +269,36 @@ func fetchSSRFGuardedText(ctx context.Context, hc *http.Client, rawURL string, a
 	return string(data), rev, nil
 }
 
-func validatePublicHost(ctx context.Context, host string) error {
+func resolvePublicAddrs(ctx context.Context, host string) ([]netip.Addr, error) {
 	if host == "localhost" || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") {
-		return fmt.Errorf("ingest: blocked private host %q", host)
+		return nil, fmt.Errorf("ingest: blocked private host %q", host)
 	}
 	if addr, err := netip.ParseAddr(host); err == nil {
 		if isDisallowedAddr(addr) {
-			return fmt.Errorf("ingest: blocked private/loopback IP %s", addr)
+			return nil, fmt.Errorf("ingest: blocked private/loopback IP %s", addr)
 		}
-		return nil
+		return []netip.Addr{addr.Unmap()}, nil
 	}
 	ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
 	if err != nil {
-		return fmt.Errorf("ingest: resolve host %q: %w", host, err)
+		return nil, fmt.Errorf("ingest: resolve host %q: %w", host, err)
 	}
+	if len(ips) == 0 {
+		return nil, fmt.Errorf("ingest: no IP addresses resolved for %q", host)
+	}
+	out := make([]netip.Addr, 0, len(ips))
 	for _, ip := range ips {
 		if isDisallowedAddr(ip) {
-			return fmt.Errorf("ingest: resolved disallowed IP %s for %q", ip, host)
+			return nil, fmt.Errorf("ingest: resolved disallowed IP %s for %q", ip, host)
 		}
+		out = append(out, ip.Unmap())
 	}
-	return nil
+	return out, nil
 }
 
 func isDisallowedAddr(addr netip.Addr) bool {
 	addr = addr.Unmap()
 	return addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast() ||
-		addr.IsLinkLocalMulticast() || addr.IsMulticast() || addr.IsUnspecified()
+		addr.IsLinkLocalMulticast() || addr.IsMulticast() || addr.IsUnspecified() ||
+		cgnatPrefix.Contains(addr)
 }
