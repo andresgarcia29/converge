@@ -386,12 +386,19 @@ func AbortSignalFromProto(p *convergev1.AbortSignal) AbortSignal {
 // TaskStateSnapshotToProto converts a workflows.TaskStateSnapshot into its protobuf message.
 func TaskStateSnapshotToProto(s TaskStateSnapshot) *convergev1.TaskStateSnapshot {
 	return &convergev1.TaskStateSnapshot{
-		RunId:    s.RunID,
-		RepoPath: s.RepoPath,
-		State:    s.State,
-		Attempts: int32(s.Attempts),
-		ChangeId: s.ChangeID,
-		HeadSha:  s.HeadSHA,
+		RunId:       s.RunID,
+		RepoPath:    s.RepoPath,
+		State:       s.State,
+		Attempts:    int32(s.Attempts),
+		ChangeId:    s.ChangeID,
+		HeadSha:     s.HeadSHA,
+		ChangeUrl:   s.ChangeURL,
+		PreviewUrl:  s.PreviewURL,
+		WaitingOn:   s.WaitingOn,
+		DataRegion:  s.DataRegion,
+		Environment: s.Environment,
+		TenantId:    s.TenantID,
+		Visibility:  s.Visibility,
 	}
 }
 
@@ -401,12 +408,19 @@ func TaskStateSnapshotFromProto(p *convergev1.TaskStateSnapshot) TaskStateSnapsh
 		return TaskStateSnapshot{}
 	}
 	return TaskStateSnapshot{
-		RunID:    p.GetRunId(),
-		RepoPath: p.GetRepoPath(),
-		State:    p.GetState(),
-		Attempts: int(p.GetAttempts()),
-		ChangeID: p.GetChangeId(),
-		HeadSHA:  p.GetHeadSha(),
+		RunID:       p.GetRunId(),
+		RepoPath:    p.GetRepoPath(),
+		State:       p.GetState(),
+		Attempts:    int(p.GetAttempts()),
+		ChangeID:    p.GetChangeId(),
+		HeadSHA:     p.GetHeadSha(),
+		ChangeURL:   p.GetChangeUrl(),
+		PreviewURL:  p.GetPreviewUrl(),
+		WaitingOn:   p.GetWaitingOn(),
+		DataRegion:  p.GetDataRegion(),
+		Environment: p.GetEnvironment(),
+		TenantID:    p.GetTenantId(),
+		Visibility:  p.GetVisibility(),
 	}
 }
 

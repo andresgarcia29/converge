@@ -412,3 +412,51 @@ connectors:
 		t.Fatal("expected ValidateStartup error for locations/global egress upstream")
 	}
 }
+
+func TestWorkerConfig_IndexDriverAndWorkerRoleFlags(t *testing.T) {
+	cfg, err := ParseFlags([]string{
+		"--index-driver", "postgres",
+		"--index-dsn", "postgres://user:pass@localhost:5432/converge",
+		"--worker-role", "control",
+		"--vcs-task-queue", "converge-edge-vcs",
+		"--sandbox-task-queue", "converge-edge-sandbox",
+		"--validate-only",
+	})
+	if err != nil {
+		t.Fatalf("ParseFlags failed: %v", err)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("Validate failed: %v", err)
+	}
+	if cfg.IndexDriver != "postgres" || cfg.WorkerRole != "control" || cfg.VCSTaskQueue != "converge-edge-vcs" || cfg.SandboxTaskQueue != "converge-edge-sandbox" {
+		t.Fatalf("unexpected index/role flags: %+v", cfg)
+	}
+
+	// Postgres without DSN must fail closed.
+	if err := (WorkerConfig{
+		TemporalAddress:   "localhost:7233",
+		TemporalNamespace: "default",
+		TaskQueue:         "q",
+		IndexDriver:       "postgres",
+	}).Validate(); err == nil {
+		t.Fatal("expected error for postgres index-driver without index-dsn")
+	}
+	// Unsupported role must fail closed.
+	if err := (WorkerConfig{
+		TemporalAddress:   "localhost:7233",
+		TemporalNamespace: "default",
+		TaskQueue:         "q",
+		WorkerRole:        "unknown-role",
+	}).Validate(); err == nil {
+		t.Fatal("expected error for unsupported worker-role")
+	}
+	// SQLite RunIndex initializes cleanly offline.
+	idx, broker, err := initRunIndex(context.Background(), WorkerConfig{
+		IndexDriver: "sqlite",
+		IndexDSN:    filepath.Join(t.TempDir(), "worker-index.db"),
+	})
+	if err != nil || idx == nil || broker == nil {
+		t.Fatalf("initRunIndex(sqlite) failed: idx=%v broker=%v err=%v", idx, broker, err)
+	}
+	_ = idx.Close()
+}

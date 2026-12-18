@@ -944,6 +944,13 @@ type TaskStateSnapshot struct {
 	Attempts      int32                  `protobuf:"varint,4,opt,name=attempts,proto3" json:"attempts,omitempty"`
 	ChangeId      string                 `protobuf:"bytes,5,opt,name=change_id,json=changeId,proto3" json:"change_id,omitempty"`
 	HeadSha       string                 `protobuf:"bytes,6,opt,name=head_sha,json=headSha,proto3" json:"head_sha,omitempty"`
+	ChangeUrl     string                 `protobuf:"bytes,7,opt,name=change_url,json=changeUrl,proto3" json:"change_url,omitempty"`
+	PreviewUrl    string                 `protobuf:"bytes,8,opt,name=preview_url,json=previewUrl,proto3" json:"preview_url,omitempty"`
+	WaitingOn     string                 `protobuf:"bytes,9,opt,name=waiting_on,json=waitingOn,proto3" json:"waiting_on,omitempty"`
+	DataRegion    string                 `protobuf:"bytes,10,opt,name=data_region,json=dataRegion,proto3" json:"data_region,omitempty"`
+	Environment   string                 `protobuf:"bytes,11,opt,name=environment,proto3" json:"environment,omitempty"`
+	TenantId      string                 `protobuf:"bytes,12,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
+	Visibility    string                 `protobuf:"bytes,13,opt,name=visibility,proto3" json:"visibility,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1016,6 +1023,55 @@ func (x *TaskStateSnapshot) GetChangeId() string {
 func (x *TaskStateSnapshot) GetHeadSha() string {
 	if x != nil {
 		return x.HeadSha
+	}
+	return ""
+}
+
+func (x *TaskStateSnapshot) GetChangeUrl() string {
+	if x != nil {
+		return x.ChangeUrl
+	}
+	return ""
+}
+
+func (x *TaskStateSnapshot) GetPreviewUrl() string {
+	if x != nil {
+		return x.PreviewUrl
+	}
+	return ""
+}
+
+func (x *TaskStateSnapshot) GetWaitingOn() string {
+	if x != nil {
+		return x.WaitingOn
+	}
+	return ""
+}
+
+func (x *TaskStateSnapshot) GetDataRegion() string {
+	if x != nil {
+		return x.DataRegion
+	}
+	return ""
+}
+
+func (x *TaskStateSnapshot) GetEnvironment() string {
+	if x != nil {
+		return x.Environment
+	}
+	return ""
+}
+
+func (x *TaskStateSnapshot) GetTenantId() string {
+	if x != nil {
+		return x.TenantId
+	}
+	return ""
+}
+
+func (x *TaskStateSnapshot) GetVisibility() string {
+	if x != nil {
+		return x.Visibility
 	}
 	return ""
 }
@@ -2907,14 +2963,28 @@ const file_converge_v1_converge_proto_rawDesc = "" +
 	"\x0etruncated_diff\x18\x06 \x01(\bR\rtruncatedDiff\"R\n" +
 	"\fControlFlags\x12\x16\n" +
 	"\x06paused\x18\x01 \x01(\bR\x06paused\x12*\n" +
-	"\x11auto_merge_paused\x18\x02 \x01(\bR\x0fautoMergePaused\"\xb1\x01\n" +
+	"\x11auto_merge_paused\x18\x02 \x01(\bR\x0fautoMergePaused\"\x90\x03\n" +
 	"\x11TaskStateSnapshot\x12\x15\n" +
 	"\x06run_id\x18\x01 \x01(\tR\x05runId\x12\x1b\n" +
 	"\trepo_path\x18\x02 \x01(\tR\brepoPath\x12\x14\n" +
 	"\x05state\x18\x03 \x01(\tR\x05state\x12\x1a\n" +
 	"\battempts\x18\x04 \x01(\x05R\battempts\x12\x1b\n" +
 	"\tchange_id\x18\x05 \x01(\tR\bchangeId\x12\x19\n" +
-	"\bhead_sha\x18\x06 \x01(\tR\aheadSha\"\xfd\x01\n" +
+	"\bhead_sha\x18\x06 \x01(\tR\aheadSha\x12\x1d\n" +
+	"\n" +
+	"change_url\x18\a \x01(\tR\tchangeUrl\x12\x1f\n" +
+	"\vpreview_url\x18\b \x01(\tR\n" +
+	"previewUrl\x12\x1d\n" +
+	"\n" +
+	"waiting_on\x18\t \x01(\tR\twaitingOn\x12\x1f\n" +
+	"\vdata_region\x18\n" +
+	" \x01(\tR\n" +
+	"dataRegion\x12 \n" +
+	"\venvironment\x18\v \x01(\tR\venvironment\x12\x1b\n" +
+	"\ttenant_id\x18\f \x01(\tR\btenantId\x12\x1e\n" +
+	"\n" +
+	"visibility\x18\r \x01(\tR\n" +
+	"visibility\"\xfd\x01\n" +
 	"\x14RolloutStateSnapshot\x12\x15\n" +
 	"\x06run_id\x18\x01 \x01(\tR\x05runId\x12\x1f\n" +
 	"\vtotal_repos\x18\x02 \x01(\x05R\n" +

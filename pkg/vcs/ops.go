@@ -404,3 +404,65 @@ func (g *GitHubProvider) SweepStaleChanges(ctx context.Context, botAuthor string
 	}
 	return out, nil
 }
+
+// RebaseBranch triggers GitHub's update-branch API for PR changeID (alias of RebaseChange).
+func (g *GitHubProvider) RebaseBranch(ctx context.Context, repoPath, changeID string) (RebaseResult, error) {
+	return g.RebaseChange(ctx, repoPath, changeID)
+}
+
+// RetryTransientCI retries failed GitHub Actions workflow runs once via rerun-failed-jobs when
+// all failed jobs belong to first-attempt Actions runs on headSHA and no external status failed.
+func (g *GitHubProvider) RetryTransientCI(ctx context.Context, repoPath, changeID, headSHA string) (bool, error) {
+	trimmedRepo := strings.TrimSpace(repoPath)
+	trimmedChange := strings.TrimSpace(changeID)
+	if trimmedRepo == "" || trimmedChange == "" {
+		return false, nil
+	}
+
+	var pr githubPRResp
+	if err := doJSONRequest(ctx, g.client, "github", http.MethodGet, g.repoAPI(trimmedRepo, "/pulls/"+url.PathEscape(trimmedChange)), g.headers(), nil, &pr); err != nil {
+		return false, err
+	}
+	sha := strings.TrimSpace(pr.Head.SHA)
+	if trimmedHead := strings.TrimSpace(headSHA); trimmedHead != "" && sha != "" && sha != trimmedHead {
+		return false, nil
+	}
+	if sha == "" {
+		return false, nil
+	}
+
+	var runsResp struct {
+		WorkflowRuns []struct {
+			ID         int64  `json:"id"`
+			Status     string `json:"status"`
+			Conclusion string `json:"conclusion"`
+			RunAttempt int    `json:"run_attempt"`
+		} `json:"workflow_runs"`
+	}
+	runsEndpoint := g.repoAPI(trimmedRepo, "/actions/runs?head_sha="+url.QueryEscape(sha)+"&per_page=20")
+	if err := doJSONRequest(ctx, g.client, "github", http.MethodGet, runsEndpoint, g.headers(), nil, &runsResp); err != nil {
+		return false, err
+	}
+
+	var retryRunIDs []int64
+	for _, wr := range runsResp.WorkflowRuns {
+		if strings.EqualFold(strings.TrimSpace(wr.Status), "completed") &&
+			strings.EqualFold(strings.TrimSpace(wr.Conclusion), "failure") {
+			if wr.RunAttempt > 1 {
+				return false, nil
+			}
+			retryRunIDs = append(retryRunIDs, wr.ID)
+		}
+	}
+	if len(retryRunIDs) == 0 {
+		return false, nil
+	}
+
+	for _, runID := range retryRunIDs {
+		rerunEndpoint := g.repoAPI(trimmedRepo, fmt.Sprintf("/actions/runs/%d/rerun-failed-jobs", runID))
+		if err := doJSONRequest(ctx, g.client, "github", http.MethodPost, rerunEndpoint, g.headers(), map[string]interface{}{}, nil); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
+}

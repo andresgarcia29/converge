@@ -2,31 +2,53 @@ package api
 
 import (
 	"embed"
+	"io/fs"
+	"mime"
 	"net/http"
+	"path"
+	"path/filepath"
+	"strings"
 )
 
-//go:embed ui/index.html ui/styles.css ui/app.js
+//go:embed all:ui/dist
 var uiAssets embed.FS
 
 const uiCSP = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; require-trusted-types-for 'script'"
 
-type uiAssetSpec struct {
-	file         string
-	contentType  string
-	cacheControl string
+func contentTypeForUIPath(cleanPath string) string {
+	switch strings.ToLower(filepath.Ext(cleanPath)) {
+	case ".html":
+		return "text/html; charset=utf-8"
+	case ".js", ".mjs":
+		return "text/javascript; charset=utf-8"
+	case ".css":
+		return "text/css; charset=utf-8"
+	case ".svg":
+		return "image/svg+xml"
+	case ".png":
+		return "image/png"
+	case ".webp":
+		return "image/webp"
+	case ".json":
+		return "application/json; charset=utf-8"
+	default:
+		if ct := mime.TypeByExtension(filepath.Ext(cleanPath)); ct != "" {
+			return ct
+		}
+		return "application/octet-stream"
+	}
 }
 
-var uiRouteAssets = map[string]uiAssetSpec{
-	"":            {file: "ui/index.html", contentType: "text/html; charset=utf-8", cacheControl: "no-store"},
-	"/":           {file: "ui/index.html", contentType: "text/html; charset=utf-8", cacheControl: "no-store"},
-	"/index.html": {file: "ui/index.html", contentType: "text/html; charset=utf-8", cacheControl: "no-store"},
-	"/styles.css": {file: "ui/styles.css", contentType: "text/css; charset=utf-8", cacheControl: "no-cache"},
-	"/app.js":     {file: "ui/app.js", contentType: "text/javascript; charset=utf-8", cacheControl: "no-cache"},
-}
-
-// UIHandler serves the embedded zero-dependency Converge Web UI with strict CSP,
+// UIHandler serves the embedded Converge Studio production bundle with strict CSP,
 // anti-framing, Trusted Types, and same-origin isolation headers.
 func (s *Server) UIHandler() http.Handler {
+	distFS, err := fs.Sub(uiAssets, "ui/dist")
+	if err != nil {
+		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			http.NotFound(w, nil)
+		})
+	}
+
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			w.Header().Set("Allow", "GET, HEAD")
@@ -34,14 +56,34 @@ func (s *Server) UIHandler() http.Handler {
 			return
 		}
 
-		spec, ok := uiRouteAssets[r.URL.Path]
-		if !ok {
+		rawPath := strings.TrimSpace(r.URL.Path)
+		var relPath string
+		var cacheControl string
+		switch rawPath {
+		case "", "/", "/index.html":
+			relPath = "index.html"
+			cacheControl = "no-store"
+		default:
+			if strings.Contains(rawPath, "..") || !strings.HasPrefix(rawPath, "/assets/") {
+				http.NotFound(w, r)
+				return
+			}
+			cleaned := strings.TrimPrefix(path.Clean(rawPath), "/")
+			if !strings.HasPrefix(cleaned, "assets/") || strings.Contains(cleaned, "..") {
+				http.NotFound(w, r)
+				return
+			}
+			relPath = cleaned
+			cacheControl = "public, max-age=31536000, immutable"
+		}
+
+		info, statErr := fs.Stat(distFS, relPath)
+		if statErr != nil || info.IsDir() {
 			http.NotFound(w, r)
 			return
 		}
-
-		data, err := uiAssets.ReadFile(spec.file)
-		if err != nil {
+		data, readErr := fs.ReadFile(distFS, relPath)
+		if readErr != nil {
 			http.NotFound(w, r)
 			return
 		}
@@ -54,8 +96,8 @@ func (s *Server) UIHandler() http.Handler {
 		h.Set("Cross-Origin-Opener-Policy", "same-origin")
 		h.Set("Cross-Origin-Resource-Policy", "same-origin")
 		h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
-		h.Set("Cache-Control", spec.cacheControl)
-		h.Set("Content-Type", spec.contentType)
+		h.Set("Cache-Control", cacheControl)
+		h.Set("Content-Type", contentTypeForUIPath(relPath))
 
 		w.WriteHeader(http.StatusOK)
 		if r.Method == http.MethodHead {

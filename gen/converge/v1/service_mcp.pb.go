@@ -17,6 +17,18 @@ type ConvergeServiceMCPHandler interface {
 	AbortChange(ctx context.Context, req *AbortChangeRequest) (*AbortChangeResponse, error)
 	GetCallerIdentity(ctx context.Context, req *GetCallerIdentityRequest) (*GetCallerIdentityResponse, error)
 	ExplainAuthz(ctx context.Context, req *ExplainAuthzRequest) (*ExplainAuthzResponse, error)
+	ListRuns(ctx context.Context, req *ListRunsRequest) (*ListRunsResponse, error)
+	GetRunDetail(ctx context.Context, req *GetRunDetailRequest) (*GetRunDetailResponse, error)
+	ListActionInbox(ctx context.Context, req *ListActionInboxRequest) (*ListActionInboxResponse, error)
+	ListLeases(ctx context.Context, req *ListLeasesRequest) (*ListLeasesResponse, error)
+	ListCatalogRepos(ctx context.Context, req *ListCatalogReposRequest) (*ListCatalogReposResponse, error)
+	GetFactorySummary(ctx context.Context, req *GetFactorySummaryRequest) (*GetFactorySummaryResponse, error)
+	GetRunDiff(ctx context.Context, req *GetRunDiffRequest) (*GetRunDiffResponse, error)
+	GetRunArtifact(ctx context.Context, req *GetRunArtifactRequest) (*GetRunArtifactResponse, error)
+	SetControlFlags(ctx context.Context, req *SetControlFlagsRequest) (*SetControlFlagsResponse, error)
+	ResetCanaryCircuit(ctx context.Context, req *ResetCanaryCircuitRequest) (*ResetCanaryCircuitResponse, error)
+	VerifyAuditChain(ctx context.Context, req *VerifyAuditChainRequest) (*VerifyAuditChainResponse, error)
+	RedactMissionContent(ctx context.Context, req *RedactMissionContentRequest) (*RedactMissionContentResponse, error)
 }
 
 const ConvergeService_SubmitWorkOrderName = "ConvergeService_SubmitWorkOrder"
@@ -58,6 +70,66 @@ const ConvergeService_ExplainAuthzName = "ConvergeService_ExplainAuthz"
 const ConvergeService_ExplainAuthzDescription = ""
 
 var ConvergeService_ExplainAuthzSchema = []byte("{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\"},\"budgetCentsUsd\":{\"type\":\"integer\"},\"dataRegion\":{\"type\":\"string\"},\"environment\":{\"type\":\"string\"},\"priority\":{\"enum\":[\"PRIORITY_UNSPECIFIED\",\"PRIORITY_P0_SECURITY\",\"PRIORITY_P1_FLEET\",\"PRIORITY_P2_PRODUCT\"],\"type\":\"string\"},\"repoPath\":{\"type\":\"string\"},\"resourceId\":{\"type\":\"string\"},\"team\":{\"type\":\"string\"},\"tenantId\":{\"type\":\"string\"},\"tier\":{\"enum\":[\"AUTONOMY_TIER_UNSPECIFIED\",\"AUTONOMY_TIER_0_AUTOMATED\",\"AUTONOMY_TIER_1_SCOPED\",\"AUTONOMY_TIER_2_MULTI_REPO\",\"AUTONOMY_TIER_3_HIGH_ASSURANCE\"],\"type\":\"string\"}},\"additionalProperties\":false}")
+
+const ConvergeService_ListRunsName = "ConvergeService_ListRuns"
+const ConvergeService_ListRunsDescription = ""
+
+var ConvergeService_ListRunsSchema = []byte("{\"type\":\"object\",\"properties\":{\"dataRegion\":{\"type\":\"string\"},\"environment\":{\"type\":\"string\"},\"missionId\":{\"type\":\"string\"},\"pageSize\":{\"type\":\"integer\"},\"pageToken\":{\"type\":\"string\"},\"repoPath\":{\"type\":\"string\"},\"states\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"team\":{\"type\":\"string\"},\"tenantId\":{\"type\":\"string\"}},\"additionalProperties\":false}")
+
+const ConvergeService_GetRunDetailName = "ConvergeService_GetRunDetail"
+const ConvergeService_GetRunDetailDescription = ""
+
+var ConvergeService_GetRunDetailSchema = []byte("{\"type\":\"object\",\"properties\":{\"workflowId\":{\"type\":\"string\"}},\"additionalProperties\":false}")
+
+const ConvergeService_ListActionInboxName = "ConvergeService_ListActionInbox"
+const ConvergeService_ListActionInboxDescription = ""
+
+var ConvergeService_ListActionInboxSchema = []byte("{\"type\":\"object\",\"properties\":{\"limit\":{\"type\":\"integer\"}},\"additionalProperties\":false}")
+
+const ConvergeService_ListLeasesName = "ConvergeService_ListLeases"
+const ConvergeService_ListLeasesDescription = ""
+
+var ConvergeService_ListLeasesSchema = []byte("{\"type\":\"object\",\"properties\":{\"repoPath\":{\"type\":\"string\"}},\"additionalProperties\":false}")
+
+const ConvergeService_ListCatalogReposName = "ConvergeService_ListCatalogRepos"
+const ConvergeService_ListCatalogReposDescription = ""
+
+var ConvergeService_ListCatalogReposSchema = []byte("{\"type\":\"object\",\"properties\":{\"dataRegion\":{\"type\":\"string\"},\"query\":{\"type\":\"string\"},\"team\":{\"type\":\"string\"},\"tenantId\":{\"type\":\"string\"}},\"additionalProperties\":false}")
+
+const ConvergeService_GetFactorySummaryName = "ConvergeService_GetFactorySummary"
+const ConvergeService_GetFactorySummaryDescription = ""
+
+var ConvergeService_GetFactorySummarySchema = []byte("{\"type\":\"object\",\"properties\":{\"window\":{\"description\":\"Duration (e.g., \\\"1.5s\\\")\",\"format\":\"duration\",\"title\":\"Duration\",\"type\":\"string\"}},\"additionalProperties\":false}")
+
+const ConvergeService_GetRunDiffName = "ConvergeService_GetRunDiff"
+const ConvergeService_GetRunDiffDescription = ""
+
+var ConvergeService_GetRunDiffSchema = []byte("{\"type\":\"object\",\"properties\":{\"maxBytes\":{\"type\":\"integer\"},\"path\":{\"type\":\"string\"},\"workflowId\":{\"type\":\"string\"}},\"additionalProperties\":false}")
+
+const ConvergeService_GetRunArtifactName = "ConvergeService_GetRunArtifact"
+const ConvergeService_GetRunArtifactDescription = ""
+
+var ConvergeService_GetRunArtifactSchema = []byte("{\"type\":\"object\",\"properties\":{\"artifactId\":{\"type\":\"string\"},\"workflowId\":{\"type\":\"string\"}},\"additionalProperties\":false}")
+
+const ConvergeService_SetControlFlagsName = "ConvergeService_SetControlFlags"
+const ConvergeService_SetControlFlagsDescription = ""
+
+var ConvergeService_SetControlFlagsSchema = []byte("{\"type\":\"object\",\"properties\":{\"autoMergePaused\":{\"type\":\"boolean\"},\"paused\":{\"type\":\"boolean\"},\"reason\":{\"type\":\"string\"}},\"additionalProperties\":false}")
+
+const ConvergeService_ResetCanaryCircuitName = "ConvergeService_ResetCanaryCircuit"
+const ConvergeService_ResetCanaryCircuitDescription = ""
+
+var ConvergeService_ResetCanaryCircuitSchema = []byte("{\"type\":\"object\",\"properties\":{\"reason\":{\"type\":\"string\"}},\"additionalProperties\":false}")
+
+const ConvergeService_VerifyAuditChainName = "ConvergeService_VerifyAuditChain"
+const ConvergeService_VerifyAuditChainDescription = ""
+
+var ConvergeService_VerifyAuditChainSchema = []byte("{\"type\":\"object\",\"properties\":{\"date\":{\"type\":\"string\"},\"maxRecords\":{\"type\":\"integer\"}},\"additionalProperties\":false}")
+
+const ConvergeService_RedactMissionContentName = "ConvergeService_RedactMissionContent"
+const ConvergeService_RedactMissionContentDescription = ""
+
+var ConvergeService_RedactMissionContentSchema = []byte("{\"type\":\"object\",\"properties\":{\"reason\":{\"type\":\"string\"},\"targetId\":{\"type\":\"string\"}},\"additionalProperties\":false}")
 
 func RegisterConvergeServiceMCP(registry mcpruntime.Registry, handler ConvergeServiceMCPHandler, opts ...mcpruntime.Option) {
 	if tr, ok := registry.(*mcpruntime.ToolRegistry); ok {
@@ -180,6 +252,186 @@ func RegisterConvergeServiceMCP(registry mcpruntime.Registry, handler ConvergeSe
 			return mcpruntime.InvalidParamsError(err), nil
 		}
 		resp, err := handler.ExplainAuthz(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_ListRunsDescription,
+		InputSchema: json.RawMessage(ConvergeService_ListRunsSchema),
+		Name:        ConvergeService_ListRunsName,
+	}, cfg.WrapHandler(ConvergeService_ListRunsName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input ListRunsRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.ListRuns(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_GetRunDetailDescription,
+		InputSchema: json.RawMessage(ConvergeService_GetRunDetailSchema),
+		Name:        ConvergeService_GetRunDetailName,
+	}, cfg.WrapHandler(ConvergeService_GetRunDetailName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input GetRunDetailRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.GetRunDetail(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_ListActionInboxDescription,
+		InputSchema: json.RawMessage(ConvergeService_ListActionInboxSchema),
+		Name:        ConvergeService_ListActionInboxName,
+	}, cfg.WrapHandler(ConvergeService_ListActionInboxName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input ListActionInboxRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.ListActionInbox(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_ListLeasesDescription,
+		InputSchema: json.RawMessage(ConvergeService_ListLeasesSchema),
+		Name:        ConvergeService_ListLeasesName,
+	}, cfg.WrapHandler(ConvergeService_ListLeasesName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input ListLeasesRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.ListLeases(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_ListCatalogReposDescription,
+		InputSchema: json.RawMessage(ConvergeService_ListCatalogReposSchema),
+		Name:        ConvergeService_ListCatalogReposName,
+	}, cfg.WrapHandler(ConvergeService_ListCatalogReposName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input ListCatalogReposRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.ListCatalogRepos(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_GetFactorySummaryDescription,
+		InputSchema: json.RawMessage(ConvergeService_GetFactorySummarySchema),
+		Name:        ConvergeService_GetFactorySummaryName,
+	}, cfg.WrapHandler(ConvergeService_GetFactorySummaryName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input GetFactorySummaryRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.GetFactorySummary(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_GetRunDiffDescription,
+		InputSchema: json.RawMessage(ConvergeService_GetRunDiffSchema),
+		Name:        ConvergeService_GetRunDiffName,
+	}, cfg.WrapHandler(ConvergeService_GetRunDiffName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input GetRunDiffRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.GetRunDiff(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_GetRunArtifactDescription,
+		InputSchema: json.RawMessage(ConvergeService_GetRunArtifactSchema),
+		Name:        ConvergeService_GetRunArtifactName,
+	}, cfg.WrapHandler(ConvergeService_GetRunArtifactName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input GetRunArtifactRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.GetRunArtifact(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_SetControlFlagsDescription,
+		InputSchema: json.RawMessage(ConvergeService_SetControlFlagsSchema),
+		Name:        ConvergeService_SetControlFlagsName,
+	}, cfg.WrapHandler(ConvergeService_SetControlFlagsName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input SetControlFlagsRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.SetControlFlags(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_ResetCanaryCircuitDescription,
+		InputSchema: json.RawMessage(ConvergeService_ResetCanaryCircuitSchema),
+		Name:        ConvergeService_ResetCanaryCircuitName,
+	}, cfg.WrapHandler(ConvergeService_ResetCanaryCircuitName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input ResetCanaryCircuitRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.ResetCanaryCircuit(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_VerifyAuditChainDescription,
+		InputSchema: json.RawMessage(ConvergeService_VerifyAuditChainSchema),
+		Name:        ConvergeService_VerifyAuditChainName,
+	}, cfg.WrapHandler(ConvergeService_VerifyAuditChainName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input VerifyAuditChainRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.VerifyAuditChain(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_RedactMissionContentDescription,
+		InputSchema: json.RawMessage(ConvergeService_RedactMissionContentSchema),
+		Name:        ConvergeService_RedactMissionContentName,
+	}, cfg.WrapHandler(ConvergeService_RedactMissionContentName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input RedactMissionContentRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.RedactMissionContent(ctx, &input)
 		if err != nil {
 			return connectbridge.MapConnectError(err), nil
 		}

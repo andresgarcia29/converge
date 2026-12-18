@@ -1,19 +1,25 @@
 package workflows
 
 import (
+	"context"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/mock"
 	commonpb "go.temporal.io/api/common/v1"
 	enumspb "go.temporal.io/api/enums/v1"
 	historypb "go.temporal.io/api/history/v1"
 	taskqueuepb "go.temporal.io/api/taskqueue/v1"
+	"go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/converter"
+	"go.temporal.io/sdk/testsuite"
 	"go.temporal.io/sdk/worker"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/divergedev/converge/pkg/activities"
+	"github.com/divergedev/converge/pkg/auth"
 	"github.com/divergedev/converge/pkg/converge"
+	"github.com/divergedev/converge/pkg/index"
 )
 
 func mustPayloads(t *testing.T, vals ...any) *commonpb.Payloads {
@@ -441,4 +447,111 @@ func TestWorkflowReplayer_V015HistoriesBackwardCompat(t *testing.T) {
 			t.Fatalf("ReplayWorkflowHistory(FleetRolloutWorkflow) failed: %v", err)
 		}
 	})
+}
+
+func TestRepoTaskWorkflow_ProjectsRunIndexAndRoutesTaskQueues(t *testing.T) {
+	var ts testsuite.WorkflowTestSuite
+	env := ts.NewTestWorkflowEnvironment()
+
+	store := index.NewMemoryStore()
+	broker := index.NewMemoryBroker(store)
+	acts := &activities.Activities{
+		RunIndex: store,
+		Stream:   broker,
+	}
+	env.RegisterActivity(acts)
+	env.OnActivity(acts.CheckControlFlags, mock.Anything).Return(activities.ControlFlags{}, nil)
+	env.OnActivity(acts.ResolveRepoPolicy, mock.Anything, mock.Anything).Return(converge.RepoPolicy{
+		RepoPath:       "github.com/org/svc",
+		AllowAutoMerge: false,
+	}, nil)
+	env.OnActivity(acts.CreateTaskBudget, mock.Anything, mock.Anything).Return(nil).Maybe()
+	env.OnActivity(acts.DeleteTaskBudget, mock.Anything, mock.Anything).Return(nil).Maybe()
+	env.OnActivity(acts.PrepareWorkspace, mock.Anything, mock.Anything).Return(activities.PrepareWorkspaceResult{
+		BaseSHA:     "base-1",
+		MainBaseSHA: "base-1",
+	}, nil)
+	env.OnActivity(acts.ExecuteSandbox, mock.Anything, mock.Anything).Return(converge.SandboxResult{
+		ExitCode: 0,
+		PatchURI: "mem://patch",
+	}, nil)
+	env.OnActivity(acts.InspectDiffAndPush, mock.Anything, mock.Anything).Return(activities.DiffInspectAndPushResult{
+		HeadSHA: "head-1",
+	}, nil)
+	env.OnActivity(acts.OpenDraftChange, mock.Anything, mock.Anything).Return(activities.OpenDraftChangeResult{
+		ChangeID: "42",
+	}, nil)
+	env.OnActivity(acts.PollChangeStatus, mock.Anything, mock.Anything).Return(activities.ChangeStatusResult{
+		CIFinished:        true,
+		CIGreen:           true,
+		HasReviewDecision: true,
+		Review: converge.ReviewDecision{
+			Verdict: converge.VerdictApproved,
+		},
+	}, nil).Maybe()
+	env.OnActivity(acts.MarkChangeReady, mock.Anything, mock.Anything).Return(nil).Maybe()
+	env.OnActivity(acts.CollectCIProofs, mock.Anything, mock.Anything).Return([]converge.CriterionProof{}, nil).Maybe()
+	env.OnActivity(acts.UpdateChangeBody, mock.Anything, mock.Anything).Return(nil).Maybe()
+	env.OnActivity(acts.RecordAudit, mock.Anything, mock.Anything).Return(nil)
+	wireLeaseGrantCallbacks(env)
+
+	taskQueues := make(map[string]string)
+	env.SetOnActivityStartedListener(func(info *activity.Info, _ context.Context, _ converter.EncodedValues) {
+		if info != nil {
+			taskQueues[info.ActivityType.Name] = info.TaskQueue
+		}
+	})
+
+	in := RepoTaskInput{
+		Order: converge.WorkOrder{
+			RunID:         "run-idx-1",
+			Team:          "platform",
+			TenantID:      "hosp-a",
+			Environment:   "prod",
+			DataRegion:    "us-central1",
+			MissionID:     "mission-9",
+			IntentSummary: "Upgrade TLS config",
+		},
+		RepoPath:      "github.com/org/svc",
+		EffectiveTier: converge.AutonomyTier1Scoped,
+		TaskQueues: TaskQueues{
+			VCS:     "converge-edge-vcs",
+			Sandbox: "converge-edge-sandbox",
+		},
+	}
+
+	env.ExecuteWorkflow(RepoTaskWorkflow, in)
+	if !env.IsWorkflowCompleted() {
+		t.Fatal("expected workflow to complete")
+	}
+	if err := env.GetWorkflowError(); err != nil {
+		t.Fatalf("workflow failed: %v", err)
+	}
+
+	if taskQueues["PrepareWorkspace"] != "converge-edge-vcs" {
+		t.Fatalf("expected PrepareWorkspace on converge-edge-vcs, got %q", taskQueues["PrepareWorkspace"])
+	}
+	if taskQueues["OpenDraftChange"] != "converge-edge-vcs" {
+		t.Fatalf("expected OpenDraftChange on converge-edge-vcs, got %q", taskQueues["OpenDraftChange"])
+	}
+	if taskQueues["ExecuteSandbox"] != "converge-edge-sandbox" {
+		t.Fatalf("expected ExecuteSandbox on converge-edge-sandbox, got %q", taskQueues["ExecuteSandbox"])
+	}
+	if taskQueues["UpsertRunSnapshot"] != "default-test-taskqueue" {
+		t.Fatalf("expected UpsertRunSnapshot on control queue, got %q", taskQueues["UpsertRunSnapshot"])
+	}
+
+	scope := auth.ReadScope{GlobalRead: true}
+	page, err := store.ListRuns(context.Background(), scope, index.ListRunsFilter{MissionID: "mission-9"})
+	if err != nil || page.TotalCount != 1 {
+		t.Fatalf("expected 1 projected run for mission-9, got total=%d err=%v", page.TotalCount, err)
+	}
+	rec := page.Runs[0]
+	if rec.State != "ESCALATED" || rec.DataRegion != "us-central1" || rec.TenantID != "hosp-a" || rec.IntentSummarySHA256 == "" {
+		t.Fatalf("unexpected projected run record: %+v", rec)
+	}
+	evs, err := store.ListRunEvents(context.Background(), scope, rec.WorkflowID, 0, 50)
+	if err != nil || len(evs) < 3 {
+		t.Fatalf("expected >= 3 projected run events, got %d err=%v", len(evs), err)
+	}
 }

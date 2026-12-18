@@ -1,0 +1,522 @@
+package api
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"connectrpc.com/connect"
+	convergev1 "github.com/divergedev/converge/gen/converge/v1"
+	"github.com/divergedev/converge/gen/converge/v1/convergev1connect"
+	"github.com/divergedev/converge/pkg/activities"
+	"github.com/divergedev/converge/pkg/auth"
+	"github.com/divergedev/converge/pkg/index"
+	"github.com/divergedev/converge/pkg/residency"
+	"google.golang.org/protobuf/types/known/durationpb"
+)
+
+type stubStudioDeps struct {
+	paused          bool
+	autoMergePaused bool
+	canaryOpen      bool
+	canaryReset     bool
+	diff            RunDiff
+	artifacts       map[string]RunArtifact
+	auditRes        AuditVerifyResult
+	leases          []LeaseInfo
+	repos           []CatalogRepo
+}
+
+func (s *stubStudioDeps) GetControlFlags(_ context.Context) (activities.ControlFlags, error) {
+	return activities.ControlFlags{Paused: s.paused, AutoMergePaused: s.autoMergePaused}, nil
+}
+
+func (s *stubStudioDeps) SetControlFlags(_ context.Context, paused, autoMergePaused bool, _, _ string) (activities.ControlFlags, error) {
+	s.paused = paused
+	s.autoMergePaused = autoMergePaused
+	return activities.ControlFlags{Paused: paused, AutoMergePaused: autoMergePaused}, nil
+}
+
+func (s *stubStudioDeps) ResetCanaryCircuit(_ context.Context, _, _ string) error {
+	s.canaryOpen = false
+	s.canaryReset = true
+	return nil
+}
+
+func (s *stubStudioDeps) IsCanaryCircuitOpen(_ context.Context) (bool, error) {
+	return s.canaryOpen, nil
+}
+
+func (s *stubStudioDeps) VerifyAuditChain(_ context.Context, _ AuditVerifyRequest) (AuditVerifyResult, error) {
+	return s.auditRes, nil
+}
+
+func (s *stubStudioDeps) ReadRunDiff(_ context.Context, _ index.RunRecord, _ string, _ int) (RunDiff, error) {
+	return s.diff, nil
+}
+
+func (s *stubStudioDeps) ReadRunArtifact(_ context.Context, _ index.RunRecord, artifactID string) (RunArtifact, error) {
+	art, ok := s.artifacts[artifactID]
+	if !ok {
+		return RunArtifact{}, index.ErrNotFound
+	}
+	return art, nil
+}
+
+func (s *stubStudioDeps) ListLeases(_ context.Context, _ auth.ReadScope, _ string) ([]LeaseInfo, error) {
+	return s.leases, nil
+}
+
+func (s *stubStudioDeps) ListCatalogRepos(_ context.Context, _ auth.ReadScope, _, _, _, _ string) ([]CatalogRepo, error) {
+	return s.repos, nil
+}
+
+type staticStudioDirectory struct {
+	principals map[string]auth.Principal
+}
+
+func (d *staticStudioDirectory) Enrich(_ context.Context, p auth.Principal) (auth.Principal, error) {
+	if mapped, ok := d.principals[p.Email]; ok {
+		mapped.Channel = p.Channel
+		mapped.AuthMode = p.AuthMode
+		mapped.AuthTime = p.AuthTime
+		return mapped, nil
+	}
+	return p, nil
+}
+
+func (d *staticStudioDirectory) ResolveRepoScope(_ context.Context, _ string) (auth.RepoScope, error) {
+	return auth.RepoScope{}, nil
+}
+
+func newStudioTestServer(t *testing.T, now time.Time) (*Server, *index.MemoryStore, *index.MemoryBroker, *stubStudioDeps, *httptest.Server) {
+	t.Helper()
+	store := index.NewMemoryStore()
+	broker := index.NewMemoryBroker(store)
+	deps := &stubStudioDeps{
+		canaryOpen: true,
+		diff: RunDiff{
+			WorkflowID: "wf-hosp-a",
+			RepoPath:   "github.com/org/a",
+			BaseSHA:    "base-1",
+			HeadSHA:    "head-1",
+			Files:      []DiffFile{{Path: "main.go", Status: "modified", Additions: 3}},
+			TotalFiles: 1,
+		},
+		artifacts: map[string]RunArtifact{
+			"shot-png": {
+				WorkflowID:  "wf-hosp-a",
+				ArtifactID:  "shot-png",
+				Name:        "preview.png",
+				ContentType: "image/png",
+				Data:        []byte{0x89, 0x50, 0x4e, 0x47},
+				SHA256:      "abc",
+				SizeBytes:   4,
+				CreatedAt:   now,
+			},
+			"bad-svg": {
+				WorkflowID:  "wf-hosp-a",
+				ArtifactID:  "bad-svg",
+				Name:        "xss.svg",
+				ContentType: "image/svg+xml",
+				Data:        []byte("<svg onload=alert(1)/>"),
+			},
+			"bad-html": {
+				WorkflowID:  "wf-hosp-a",
+				ArtifactID:  "bad-html",
+				Name:        "xss.html",
+				ContentType: "text/html; charset=utf-8",
+				Data:        []byte("<script>alert(1)</script>"),
+			},
+		},
+		auditRes: AuditVerifyResult{
+			Valid:            true,
+			RecordsChecked:   12,
+			LatestRecordHash: "deadbeef",
+			SchemaVersion:    "converge.v1.AuditChainRecord.v2",
+		},
+		leases: []LeaseInfo{
+			{RepoPath: "github.com/org/a", HolderWorkflowID: "wf-hosp-a", Team: "platform", DataRegion: "us-central1"},
+			{RepoPath: "github.com/org/eu", HolderWorkflowID: "wf-eu", Team: "payments", DataRegion: "eu-west1"},
+		},
+		repos: []CatalogRepo{
+			{RepoPath: "github.com/org/a", Team: "platform", TenantID: "hosp-a", DataRegion: "us-central1", Visibility: auth.VisibilityTeamScoped},
+			{RepoPath: "github.com/org/b", Team: "platform", TenantID: "hosp-b", DataRegion: "us-central1", Visibility: auth.VisibilityTeamScoped},
+		},
+	}
+
+	ctx := context.Background()
+	_ = store.UpsertRun(ctx, index.RunRecord{
+		WorkflowID: "wf-hosp-a", RunID: "r1", MissionID: "m-hosp-a",
+		Kind: "repo_task", DataRegion: "us-central1", Team: "platform", TenantID: "hosp-a",
+		RepoPath: "github.com/org/a", Visibility: auth.VisibilityTeamScoped,
+		State: "WAITING_APPROVAL", WaitingOn: "lead", SpendCentsUSD: 250, Attempts: 1,
+		HeadSHA: "head-1", SnapshotJSON: []byte(`{"state":"WAITING_APPROVAL","changeUrl":"https://github.com/org/a/pull/1"}`),
+		StateVersion: 1, UpdatedAt: now,
+	})
+	_ = store.UpsertRun(ctx, index.RunRecord{
+		WorkflowID: "wf-hosp-b", RunID: "r2", MissionID: "m-hosp-b",
+		Kind: "repo_task", DataRegion: "us-central1", Team: "platform", TenantID: "hosp-b",
+		RepoPath: "github.com/org/b", Visibility: auth.VisibilityOrgWide,
+		State: "ESCALATED", WaitingOn: "lead", SpendCentsUSD: 999, Attempts: 2,
+		HeadSHA: "head-2", StateVersion: 1, UpdatedAt: now,
+	})
+	_, _ = store.AppendRunEvent(ctx, "wf-hosp-a", "StartRun", []byte(`{"state":"INIT"}`))
+
+	eng, err := auth.NewPolicyEngine(auth.DefaultPolicy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	gwAuth, err := auth.NewGatewayHeaderAuthenticator(auth.GatewayHeaderConfig{
+		TrustedCIDRs:          []string{"127.0.0.1/32"},
+		FallbackAuthTimeToNow: true,
+		Now:                   func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	staticAuth := auth.NewStaticTokenAuthenticator("svc-token")
+	dir := &staticStudioDirectory{
+		principals: map[string]auth.Principal{
+			"eng@example.com": {
+				ID:             "eng@example.com",
+				Email:          "eng@example.com",
+				Kind:           auth.PrincipalHuman,
+				ScopedRoles:    map[string]string{"team:platform": "engineer", "tenant:hosp-a": "engineer"},
+				AllowedRegions: []string{"us-central1"},
+			},
+			"admin@example.com": {
+				ID:             "admin@example.com",
+				Email:          "admin@example.com",
+				Kind:           auth.PrincipalHuman,
+				GlobalRoles:    []string{"platform-admin"},
+				ScopedRoles:    map[string]string{"team:platform": "platform-admin", "tenant:hosp-a": "platform-admin"},
+				AllowedRegions: []string{"us-central1"},
+			},
+			"auditor@example.com": {
+				ID:             "auditor@example.com",
+				Email:          "auditor@example.com",
+				Kind:           auth.PrincipalHuman,
+				GlobalRoles:    []string{"security-auditor"},
+				AllowedRegions: []string{"us-central1"},
+			},
+		},
+	}
+
+	srv := NewServer(Config{
+		Authenticator:      &auth.ChainAuthenticator{Authenticators: []auth.Authenticator{staticAuth, gwAuth}},
+		Directory:          dir,
+		Authorizer:         eng,
+		Residency:          &residency.Config{Mode: residency.ModeSovereignCell, CellRegion: "us-central1", AllowedOrigins: []string{"https://studio.example.com"}},
+		AllowedOrigins:     []string{"https://studio.example.com"},
+		RunIndex:           store,
+		Stream:             broker,
+		ControlFlags:       deps,
+		ControlFlagsWriter: deps,
+		CanaryResetter:     deps,
+		AuditVerifier:      deps,
+		DiffReader:         deps,
+		ArtifactReader:     deps,
+		LeaseLister:        deps,
+		CatalogLister:      deps,
+	})
+	mux := http.NewServeMux()
+	srv.Register(mux)
+	httpSrv := httptest.NewServer(mux)
+	t.Cleanup(httpSrv.Close)
+	return srv, store, broker, deps, httpSrv
+}
+
+func TestStudioRPCsReadScoping404MaskingAndRasterAllowlist(t *testing.T) {
+	now := time.Now().UTC()
+	_, _, _, _, httpSrv := newStudioTestServer(t, now)
+	client := convergev1connect.NewConvergeServiceClient(httpSrv.Client(), httpSrv.URL)
+
+	withHeaders := func(email string, req http.Header) {
+		req.Set("X-Auth-Request-Email", email)
+		req.Set("Origin", "https://studio.example.com")
+	}
+
+	// 1. ListRuns scoped to tenant:hosp-a
+	listReq := connect.NewRequest(&convergev1.ListRunsRequest{})
+	withHeaders("eng@example.com", listReq.Header())
+	listResp, err := client.ListRuns(context.Background(), listReq)
+	if err != nil {
+		t.Fatalf("ListRuns: %v", err)
+	}
+	if listResp.Msg.TotalCount != 1 || len(listResp.Msg.Runs) != 1 || listResp.Msg.Runs[0].WorkflowId != "wf-hosp-a" {
+		t.Fatalf("unexpected ListRuns response: %+v", listResp.Msg)
+	}
+
+	// 2. GetRunDetail, GetRunDiff, GetRunArtifact across tenant -> 404 NotFound (anti-IDOR masking)
+	for _, tc := range []struct {
+		name string
+		call func() error
+	}{
+		{"GetRunDetail", func() error {
+			r := connect.NewRequest(&convergev1.GetRunDetailRequest{WorkflowId: "wf-hosp-b"})
+			withHeaders("eng@example.com", r.Header())
+			_, e := client.GetRunDetail(context.Background(), r)
+			return e
+		}},
+		{"GetRunDiff", func() error {
+			r := connect.NewRequest(&convergev1.GetRunDiffRequest{WorkflowId: "wf-hosp-b"})
+			withHeaders("eng@example.com", r.Header())
+			_, e := client.GetRunDiff(context.Background(), r)
+			return e
+		}},
+		{"GetRunArtifact", func() error {
+			r := connect.NewRequest(&convergev1.GetRunArtifactRequest{WorkflowId: "wf-hosp-b", ArtifactId: "shot-png"})
+			withHeaders("eng@example.com", r.Header())
+			_, e := client.GetRunArtifact(context.Background(), r)
+			return e
+		}},
+	} {
+		err := tc.call()
+		if connect.CodeOf(err) != connect.CodeNotFound {
+			t.Fatalf("%s cross-tenant expected CodeNotFound, got %v (%v)", tc.name, connect.CodeOf(err), err)
+		}
+	}
+
+	// 3. Authorized GetRunDetail + GetRunDiff + ActionInbox + Leases + Catalog + FactorySummary
+	detReq := connect.NewRequest(&convergev1.GetRunDetailRequest{WorkflowId: "wf-hosp-a"})
+	withHeaders("eng@example.com", detReq.Header())
+	detResp, err := client.GetRunDetail(context.Background(), detReq)
+	if err != nil || detResp.Msg.Detail.Summary.WorkflowId != "wf-hosp-a" || len(detResp.Msg.Detail.RecentEvents) != 1 {
+		t.Fatalf("GetRunDetail failed: %+v err=%v", detResp, err)
+	}
+
+	diffReq := connect.NewRequest(&convergev1.GetRunDiffRequest{WorkflowId: "wf-hosp-a"})
+	withHeaders("eng@example.com", diffReq.Header())
+	diffResp, err := client.GetRunDiff(context.Background(), diffReq)
+	if err != nil || len(diffResp.Msg.Diff.Files) != 1 {
+		t.Fatalf("GetRunDiff failed: %+v err=%v", diffResp, err)
+	}
+
+	inboxReq := connect.NewRequest(&convergev1.ListActionInboxRequest{Limit: 10})
+	withHeaders("eng@example.com", inboxReq.Header())
+	inboxResp, err := client.ListActionInbox(context.Background(), inboxReq)
+	if err != nil || len(inboxResp.Msg.Items) != 1 || inboxResp.Msg.Items[0].Run.WorkflowId != "wf-hosp-a" {
+		t.Fatalf("ListActionInbox failed: %+v err=%v", inboxResp, err)
+	}
+
+	leaseReq := connect.NewRequest(&convergev1.ListLeasesRequest{})
+	withHeaders("eng@example.com", leaseReq.Header())
+	leaseResp, err := client.ListLeases(context.Background(), leaseReq)
+	if err != nil || len(leaseResp.Msg.Leases) != 1 || leaseResp.Msg.Leases[0].RepoPath != "github.com/org/a" {
+		t.Fatalf("ListLeases leaked EU lease or failed: %+v err=%v", leaseResp, err)
+	}
+
+	catReq := connect.NewRequest(&convergev1.ListCatalogReposRequest{})
+	withHeaders("eng@example.com", catReq.Header())
+	catResp, err := client.ListCatalogRepos(context.Background(), catReq)
+	if err != nil || len(catResp.Msg.Repos) != 1 || catResp.Msg.Repos[0].RepoPath != "github.com/org/a" {
+		t.Fatalf("ListCatalogRepos leaked hosp-b or failed: %+v err=%v", catResp, err)
+	}
+
+	sumReq := connect.NewRequest(&convergev1.GetFactorySummaryRequest{Window: durationpb.New(time.Hour)})
+	withHeaders("eng@example.com", sumReq.Header())
+	sumResp, err := client.GetFactorySummary(context.Background(), sumReq)
+	if err != nil || sumResp.Msg.Summary.TotalRuns != 1 || sumResp.Msg.Summary.SpendCentsUsd != 250 || !sumResp.Msg.Summary.CanaryCircuitOpen {
+		t.Fatalf("GetFactorySummary unexpected: %+v err=%v", sumResp, err)
+	}
+
+	// 4. GetRunArtifact raster allowlist: png allowed, svg+html rejected with CodeFailedPrecondition.
+	okArt := connect.NewRequest(&convergev1.GetRunArtifactRequest{WorkflowId: "wf-hosp-a", ArtifactId: "shot-png"})
+	withHeaders("eng@example.com", okArt.Header())
+	if _, err := client.GetRunArtifact(context.Background(), okArt); err != nil {
+		t.Fatalf("expected png artifact allowed, got %v", err)
+	}
+	for _, disallowed := range []string{"bad-svg", "bad-html"} {
+		badArt := connect.NewRequest(&convergev1.GetRunArtifactRequest{WorkflowId: "wf-hosp-a", ArtifactId: disallowed})
+		withHeaders("eng@example.com", badArt.Header())
+		if _, err := client.GetRunArtifact(context.Background(), badArt); connect.CodeOf(err) != connect.CodeFailedPrecondition {
+			t.Fatalf("%s expected CodeFailedPrecondition, got %v (%v)", disallowed, connect.CodeOf(err), err)
+		}
+	}
+}
+
+func TestStudioWatchRunEventsStreamingAndIsolation(t *testing.T) {
+	now := time.Now().UTC()
+	_, store, broker, _, httpSrv := newStudioTestServer(t, now)
+	client := convergev1connect.NewConvergeServiceClient(httpSrv.Client(), httpSrv.URL)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	// Cross-tenant WatchRunEvents returns CodeNotFound.
+	deniedReq := connect.NewRequest(&convergev1.WatchRunEventsRequest{WorkflowId: "wf-hosp-b"})
+	deniedReq.Header().Set("X-Auth-Request-Email", "eng@example.com")
+	deniedReq.Header().Set("Origin", "https://studio.example.com")
+	deniedStream, err := client.WatchRunEvents(ctx, deniedReq)
+	if err == nil {
+		if deniedStream.Receive() {
+			t.Fatal("expected stream error for cross-tenant WatchRunEvents")
+		}
+		err = deniedStream.Err()
+	}
+	if connect.CodeOf(err) != connect.CodeNotFound {
+		t.Fatalf("expected CodeNotFound on cross-tenant WatchRunEvents, got %v (%v)", connect.CodeOf(err), err)
+	}
+
+	// Authorized WatchRunEvents receives replayed seq 1 + live seq 2.
+	okReq := connect.NewRequest(&convergev1.WatchRunEventsRequest{WorkflowId: "wf-hosp-a", AfterSeq: 0})
+	okReq.Header().Set("X-Auth-Request-Email", "eng@example.com")
+	okReq.Header().Set("Origin", "https://studio.example.com")
+	stream, err := client.WatchRunEvents(ctx, okReq)
+	if err != nil {
+		t.Fatalf("WatchRunEvents: %v", err)
+	}
+	defer func() { _ = stream.Close() }()
+
+	if !stream.Receive() {
+		t.Fatalf("expected initial replayed event, err=%v", stream.Err())
+	}
+	if stream.Msg().GetEvent().GetSeq() != 1 {
+		t.Fatalf("expected seq 1, got %+v", stream.Msg())
+	}
+
+	ev2, err := store.AppendRunEvent(ctx, "wf-hosp-a", "BeginPublishMR", []byte(`{"state":"PUBLISHING"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := broker.Publish(ctx, "wf-hosp-a", ev2); err != nil {
+		t.Fatal(err)
+	}
+	if !stream.Receive() {
+		t.Fatalf("expected live streamed event seq 2, err=%v", stream.Err())
+	}
+	if stream.Msg().GetEvent().GetSeq() != 2 || stream.Msg().GetEvent().GetEventType() != "BeginPublishMR" {
+		t.Fatalf("unexpected live event: %+v", stream.Msg())
+	}
+}
+
+func TestStudioStrictInteractiveOpsFlagsCanaryAuditAndRedaction(t *testing.T) {
+	now := time.Now().UTC()
+	srv, store, _, deps, httpSrv := newStudioTestServer(t, now)
+	client := convergev1connect.NewConvergeServiceClient(httpSrv.Client(), httpSrv.URL)
+
+	// Service bearer token (SERVICE, not HUMAN/WEB_INTERACTIVE) MUST be rejected on SetControlFlags, ResetCanaryCircuit, RedactMissionContent.
+	for _, tc := range []struct {
+		name string
+		call func() error
+	}{
+		{"SetControlFlags", func() error {
+			r := connect.NewRequest(&convergev1.SetControlFlagsRequest{Paused: true, Reason: "maintenance"})
+			r.Header().Set("Authorization", "Bearer svc-token")
+			_, e := client.SetControlFlags(context.Background(), r)
+			return e
+		}},
+		{"ResetCanaryCircuit", func() error {
+			r := connect.NewRequest(&convergev1.ResetCanaryCircuitRequest{Reason: "recovered"})
+			r.Header().Set("Authorization", "Bearer svc-token")
+			_, e := client.ResetCanaryCircuit(context.Background(), r)
+			return e
+		}},
+		{"RedactMissionContent", func() error {
+			r := connect.NewRequest(&convergev1.RedactMissionContentRequest{TargetId: "wf-hosp-a", Reason: "pii"})
+			r.Header().Set("Authorization", "Bearer svc-token")
+			_, e := client.RedactMissionContent(context.Background(), r)
+			return e
+		}},
+	} {
+		err := tc.call()
+		if connect.CodeOf(err) != connect.CodePermissionDenied || !strings.Contains(err.Error(), "HUMAN_PRINCIPAL_REQUIRED") {
+			t.Fatalf("%s expected HUMAN_PRINCIPAL_REQUIRED, got %v (%v)", tc.name, connect.CodeOf(err), err)
+		}
+	}
+
+	// Non-interactive HUMAN caller (CLI_JWT / AGENT_OBO) MUST be rejected with HUMAN_CONFIRMATION_REQUIRED.
+	cliAdminCtx := auth.WithPrincipal(context.Background(), auth.Principal{
+		ID:             "admin@example.com",
+		Kind:           auth.PrincipalHuman,
+		Channel:        auth.ChannelCLIJWT,
+		AuthTime:       now,
+		GlobalRoles:    []string{"platform-admin"},
+		AllowedRegions: []string{"us-central1"},
+	})
+	for _, tc := range []struct {
+		name string
+		call func() error
+	}{
+		{"SetControlFlags", func() error {
+			_, e := srv.SetControlFlags(cliAdminCtx, connect.NewRequest(&convergev1.SetControlFlagsRequest{Paused: true, Reason: "cli"}))
+			return e
+		}},
+		{"ResetCanaryCircuit", func() error {
+			_, e := srv.ResetCanaryCircuit(cliAdminCtx, connect.NewRequest(&convergev1.ResetCanaryCircuitRequest{Reason: "cli"}))
+			return e
+		}},
+		{"RedactMissionContent", func() error {
+			_, e := srv.RedactMissionContent(cliAdminCtx, connect.NewRequest(&convergev1.RedactMissionContentRequest{TargetId: "wf-hosp-a", Reason: "cli"}))
+			return e
+		}},
+	} {
+		err := tc.call()
+		if connect.CodeOf(err) != connect.CodePermissionDenied || !strings.Contains(err.Error(), "HUMAN_CONFIRMATION_REQUIRED") {
+			t.Fatalf("%s (CLI_JWT) expected HUMAN_CONFIRMATION_REQUIRED, got %v (%v)", tc.name, connect.CodeOf(err), err)
+		}
+	}
+
+	// Stale AuthTime on WEB_INTERACTIVE must fail with FRESH_AUTH_REQUIRED.
+	staleWebCtx := auth.WithPrincipal(context.Background(), auth.Principal{
+		ID:             "admin@example.com",
+		Kind:           auth.PrincipalHuman,
+		Channel:        auth.ChannelWebInteractive,
+		AuthTime:       now.Add(-2 * time.Hour),
+		GlobalRoles:    []string{"platform-admin"},
+		AllowedRegions: []string{"us-central1"},
+	})
+	if _, err := srv.SetControlFlags(staleWebCtx, connect.NewRequest(&convergev1.SetControlFlagsRequest{Paused: true, Reason: "stale"})); connect.CodeOf(err) != connect.CodePermissionDenied || !strings.Contains(err.Error(), "FRESH_AUTH_REQUIRED") {
+		t.Fatalf("expected FRESH_AUTH_REQUIRED on stale AuthTime, got %v (%v)", connect.CodeOf(err), err)
+	}
+
+	// Interactive SSO WITHOUT Origin/CSRF must fail.
+	noCSRF := connect.NewRequest(&convergev1.SetControlFlagsRequest{Paused: true, Reason: "csrf test"})
+	noCSRF.Header().Set("X-Auth-Request-Email", "admin@example.com")
+	if _, err := client.SetControlFlags(context.Background(), noCSRF); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("expected CSRF failure without Origin, got %v", err)
+	}
+
+	// Interactive admin WITH Origin succeeds on SetControlFlags, ResetCanaryCircuit, RedactMissionContent.
+	flagsReq := connect.NewRequest(&convergev1.SetControlFlagsRequest{Paused: true, AutoMergePaused: true, Reason: "incident"})
+	flagsReq.Header().Set("X-Auth-Request-Email", "admin@example.com")
+	flagsReq.Header().Set("Origin", "https://studio.example.com")
+	flagsResp, err := client.SetControlFlags(context.Background(), flagsReq)
+	if err != nil || !flagsResp.Msg.Flags.Paused || !deps.paused {
+		t.Fatalf("SetControlFlags failed: %+v err=%v", flagsResp, err)
+	}
+
+	resetReq := connect.NewRequest(&convergev1.ResetCanaryCircuitRequest{Reason: "fixed"})
+	resetReq.Header().Set("X-Auth-Request-Email", "admin@example.com")
+	resetReq.Header().Set("Origin", "https://studio.example.com")
+	resetResp, err := client.ResetCanaryCircuit(context.Background(), resetReq)
+	if err != nil || !resetResp.Msg.CircuitReset || !deps.canaryReset {
+		t.Fatalf("ResetCanaryCircuit failed: %+v err=%v", resetResp, err)
+	}
+
+	// Auditor verifies audit chain.
+	verReq := connect.NewRequest(&convergev1.VerifyAuditChainRequest{Date: "2026-12-17", MaxRecords: 100})
+	verReq.Header().Set("X-Auth-Request-Email", "auditor@example.com")
+	verReq.Header().Set("Origin", "https://studio.example.com")
+	verResp, err := client.VerifyAuditChain(context.Background(), verReq)
+	if err != nil || !verResp.Msg.Valid || verResp.Msg.RecordsChecked != 12 {
+		t.Fatalf("VerifyAuditChain failed: %+v err=%v", verResp, err)
+	}
+
+	// Admin redacts wf-hosp-a.
+	redReq := connect.NewRequest(&convergev1.RedactMissionContentRequest{TargetId: "wf-hosp-a", Reason: "pii_cleanup"})
+	redReq.Header().Set("X-Auth-Request-Email", "admin@example.com")
+	redReq.Header().Set("Origin", "https://studio.example.com")
+	redResp, err := client.RedactMissionContent(context.Background(), redReq)
+	if err != nil || !redResp.Msg.Redacted || redResp.Msg.RowsAffected == 0 {
+		t.Fatalf("RedactMissionContent failed: %+v err=%v", redResp, err)
+	}
+	got, _ := store.GetRun(context.Background(), auth.ReadScope{GlobalRead: true}, "wf-hosp-a")
+	if !got.ContentRedacted || string(got.SnapshotJSON) != "{}" {
+		t.Fatalf("expected redacted run in store, got %+v", got)
+	}
+}

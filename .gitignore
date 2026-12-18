@@ -1,9 +1,16 @@
 # Binaries & build outputs
 bin/
-dist/
+/dist/
 coverage.out
 *.exe
 *.test
+
+# Web build / test outputs (keep pkg/api/ui/dist for Go embed)
+web/node_modules/
+web/playwright-report/
+web/test-results/
+web/blob-report/
+web/.auth/
 
 # Nix & direnv
 .direnv/

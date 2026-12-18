@@ -119,6 +119,13 @@ message TaskStateSnapshot {
   int32 attempts = 4;
   string change_id = 5;
   string head_sha = 6;
+  string change_url = 7;
+  string preview_url = 8;
+  string waiting_on = 9;
+  string data_region = 10;
+  string environment = 11;
+  string tenant_id = 12;
+  string visibility = 13;
 }
 
 message RolloutStateSnapshot {

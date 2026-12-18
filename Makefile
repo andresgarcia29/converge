@@ -1,4 +1,4 @@
-.PHONY: vet lint build test proto-lint proto-breaking proto-gen tla check
+.PHONY: vet lint build test proto-lint proto-breaking proto-gen tla check web-gen web-build web-test web-e2e
 
 TLA_DIR := specs/tla
 TLA_SPEC := $(TLA_DIR)/FactoryControlPlane.tla
@@ -36,3 +36,16 @@ tla:
 	done
 
 check: vet lint build test proto-lint tla
+
+web-gen:
+	buf generate --template buf.gen.web.yaml
+
+web-build:
+	npm --prefix web run build
+
+web-test:
+	npm --prefix web run typecheck
+	npm --prefix web run test
+
+web-e2e:
+	npm --prefix web run test:e2e

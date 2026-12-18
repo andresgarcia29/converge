@@ -76,12 +76,19 @@ type AbortSignal struct {
 
 // TaskStateSnapshot reflects live RepoTaskWorkflow progress (read-only query).
 type TaskStateSnapshot struct {
-	RunID    string `json:"runId"`
-	RepoPath string `json:"repoPath"`
-	State    string `json:"state"`
-	Attempts int    `json:"attempts"`
-	ChangeID string `json:"changeId,omitempty"`
-	HeadSHA  string `json:"headSha,omitempty"`
+	RunID       string `json:"runId"`
+	RepoPath    string `json:"repoPath"`
+	State       string `json:"state"`
+	Attempts    int    `json:"attempts"`
+	ChangeID    string `json:"changeId,omitempty"`
+	HeadSHA     string `json:"headSha,omitempty"`
+	ChangeURL   string `json:"changeUrl,omitempty"`
+	PreviewURL  string `json:"previewUrl,omitempty"`
+	WaitingOn   string `json:"waitingOn,omitempty"`
+	DataRegion  string `json:"dataRegion,omitempty"`
+	Environment string `json:"environment,omitempty"`
+	TenantID    string `json:"tenantId,omitempty"`
+	Visibility  string `json:"visibility,omitempty"`
 }
 
 // RolloutStateSnapshot tracks wave/level progress for FleetRolloutWorkflow and FactoryRunWorkflow.

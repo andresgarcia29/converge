@@ -24,3 +24,67 @@ func Register(r sdkworker.Registry, acts *activities.Activities) {
 		r.RegisterActivity(acts)
 	}
 }
+
+// RegisterControl registers workflows and control-plane (non-edge) activities onto a control worker.
+func RegisterControl(r sdkworker.Registry, acts *activities.Activities) {
+	if r == nil {
+		return
+	}
+	Register(r, nil)
+	if acts == nil {
+		return
+	}
+	for _, fn := range []any{
+		acts.EnsureRepoLease,
+		acts.CheckControlFlags,
+		acts.ResolveRepoPolicy,
+		acts.ResolveTeamRepos,
+		acts.CreateTaskBudget,
+		acts.DeleteTaskBudget,
+		acts.PublishWaveDigest,
+		acts.RecordAudit,
+		acts.RecordTraceEvent,
+		acts.UpsertRunSnapshot,
+		acts.AppendRunEvent,
+		acts.SweepOrphanDrafts,
+		acts.SweepOrphanSandboxes,
+		acts.SweepAbandonedChanges,
+		acts.SweepResolvedDigests,
+		acts.SweepHealthAudit,
+		acts.SweepStalePreviews,
+		acts.ValidateRepoRegion,
+	} {
+		r.RegisterActivity(fn)
+	}
+}
+
+// RegisterVCSEdge registers VCS, staging, inspection, polling, and merge activities onto an edge VCS worker.
+func RegisterVCSEdge(r sdkworker.Registry, acts *activities.Activities) {
+	if r == nil || acts == nil {
+		return
+	}
+	for _, fn := range []any{
+		acts.PrepareWorkspace,
+		acts.InspectDiffAndPush,
+		acts.OpenDraftChange,
+		acts.MarkChangeReady,
+		acts.GetLiveMergeState,
+		acts.PollChangeStatus,
+		acts.TryRetryTransientCI,
+		acts.CloseChangeAndCleanup,
+		acts.CollectCIProofs,
+		acts.UpdateChangeBody,
+		acts.AtomicMerge,
+		acts.ValidateRepoRegion,
+	} {
+		r.RegisterActivity(fn)
+	}
+}
+
+// RegisterSandboxEdge registers sandbox execution onto a dedicated sandbox edge worker.
+func RegisterSandboxEdge(r sdkworker.Registry, acts *activities.Activities) {
+	if r == nil || acts == nil {
+		return
+	}
+	r.RegisterActivity(acts.ExecuteSandbox)
+}

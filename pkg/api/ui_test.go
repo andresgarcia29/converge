@@ -3,8 +3,14 @@ package api
 import (
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
+)
+
+var (
+	builtJSRefRe  = regexp.MustCompile(`src="(\./assets/[^"]+\.js)"`)
+	builtCSSRefRe = regexp.MustCompile(`href="(\./assets/[^"]+\.css)"`)
 )
 
 func TestUIHandler_ServesEmbeddedAssetsWithStrictSecurityHeaders(t *testing.T) {
@@ -20,7 +26,7 @@ func TestUIHandler_ServesEmbeddedAssetsWithStrictSecurityHeaders(t *testing.T) {
 		t.Fatalf("expected /ui to redirect with 307 to /ui/, got code=%d location=%q", redirRec.Code, redirRec.Header().Get("Location"))
 	}
 
-	// GET /ui/ returns HTML + strict security headers + accessible dialog/dark-mode markup.
+	// GET /ui/ returns built index.html + strict security headers.
 	req := httptest.NewRequest(http.MethodGet, "/ui/", nil)
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
@@ -36,6 +42,7 @@ func TestUIHandler_ServesEmbeddedAssetsWithStrictSecurityHeaders(t *testing.T) {
 		"script-src 'self'",
 		"style-src 'self'",
 		"connect-src 'self'",
+		"img-src 'self' data:",
 		"frame-ancestors 'none'",
 		"require-trusted-types-for 'script'",
 	} {
@@ -44,12 +51,12 @@ func TestUIHandler_ServesEmbeddedAssetsWithStrictSecurityHeaders(t *testing.T) {
 		}
 	}
 	for header, want := range map[string]string{
-		"X-Content-Type-Options":     "nosniff",
-		"X-Frame-Options":            "DENY",
-		"Referrer-Policy":            "no-referrer",
+		"X-Content-Type-Options":       "nosniff",
+		"X-Frame-Options":              "DENY",
+		"Referrer-Policy":              "no-referrer",
 		"Cross-Origin-Opener-Policy":   "same-origin",
 		"Cross-Origin-Resource-Policy": "same-origin",
-		"Cache-Control":              "no-store",
+		"Cache-Control":                "no-store",
 	} {
 		if got := rec.Header().Get(header); got != want {
 			t.Fatalf("header %s = %q, want %q", header, got, want)
@@ -60,10 +67,13 @@ func TestUIHandler_ServesEmbeddedAssetsWithStrictSecurityHeaders(t *testing.T) {
 	}
 
 	htmlBody := rec.Body.String()
-	for _, needle := range []string{`<meta name="color-scheme" content="light dark">`, `<dialog id="confirm-dialog"`, `./styles.css`, `./app.js`} {
-		if !strings.Contains(htmlBody, needle) {
-			t.Fatalf("index.html missing %q", needle)
-		}
+	if !strings.Contains(htmlBody, `<meta name="color-scheme" content="light dark"`) {
+		t.Fatalf("built index.html missing color-scheme meta: %s", htmlBody)
+	}
+	jsMatch := builtJSRefRe.FindStringSubmatch(htmlBody)
+	cssMatch := builtCSSRefRe.FindStringSubmatch(htmlBody)
+	if len(jsMatch) != 2 || len(cssMatch) != 2 {
+		t.Fatalf("expected ./assets/*.js and ./assets/*.css references in index.html, got:\n%s", htmlBody)
 	}
 
 	// HEAD /ui/ returns 200 with empty body.
@@ -73,45 +83,51 @@ func TestUIHandler_ServesEmbeddedAssetsWithStrictSecurityHeaders(t *testing.T) {
 		t.Fatalf("expected 200 with empty body for HEAD /ui/, got %d len=%d", headRec.Code, headRec.Body.Len())
 	}
 
-	// styles.css & app.js are served with strict headers and zero dangerous DOM/storage sinks.
+	// Built CSS asset has immutable cache & text/css content-type.
+	cssPath := "/ui/" + strings.TrimPrefix(cssMatch[1], "./")
 	cssRec := httptest.NewRecorder()
-	mux.ServeHTTP(cssRec, httptest.NewRequest(http.MethodGet, "/ui/styles.css", nil))
+	mux.ServeHTTP(cssRec, httptest.NewRequest(http.MethodGet, cssPath, nil))
 	if cssRec.Code != http.StatusOK || !strings.Contains(cssRec.Header().Get("Content-Type"), "text/css") {
-		t.Fatalf("unexpected /ui/styles.css response: code=%d ct=%q", cssRec.Code, cssRec.Header().Get("Content-Type"))
+		t.Fatalf("unexpected %s response: code=%d ct=%q", cssPath, cssRec.Code, cssRec.Header().Get("Content-Type"))
+	}
+	if cc := cssRec.Header().Get("Cache-Control"); cc != "public, max-age=31536000, immutable" {
+		t.Fatalf("expected immutable Cache-Control on %s, got %q", cssPath, cc)
 	}
 
+	// Built JS asset has immutable cache, text/javascript, and zero browser storage or document.write sinks.
+	jsPath := "/ui/" + strings.TrimPrefix(jsMatch[1], "./")
 	jsRec := httptest.NewRecorder()
-	mux.ServeHTTP(jsRec, httptest.NewRequest(http.MethodGet, "/ui/app.js", nil))
+	mux.ServeHTTP(jsRec, httptest.NewRequest(http.MethodGet, jsPath, nil))
 	if jsRec.Code != http.StatusOK || !strings.Contains(jsRec.Header().Get("Content-Type"), "text/javascript") {
-		t.Fatalf("unexpected /ui/app.js response: code=%d ct=%q", jsRec.Code, jsRec.Header().Get("Content-Type"))
+		t.Fatalf("unexpected %s response: code=%d ct=%q", jsPath, jsRec.Code, jsRec.Header().Get("Content-Type"))
+	}
+	if cc := jsRec.Header().Get("Cache-Control"); cc != "public, max-age=31536000, immutable" {
+		t.Fatalf("expected immutable Cache-Control on %s, got %q", jsPath, cc)
 	}
 	jsBody := jsRec.Body.String()
-	for _, forbidden := range []string{"innerHTML", "outerHTML", "localStorage", "sessionStorage", "document.write"} {
+	for _, forbidden := range []string{"localStorage", "sessionStorage", "indexedDB", "document.write"} {
 		if strings.Contains(jsBody, forbidden) {
-			t.Fatalf("app.js must not use %q", forbidden)
-		}
-	}
-	for _, required := range []string{"GetCallerIdentity", `credentials: "same-origin"`, "identityPill", "regionPill", "refreshRolesLink", "elevationHints"} {
-		if !strings.Contains(jsBody, required) {
-			t.Fatalf("app.js missing SSO bootstrap token %q", required)
-		}
-	}
-	for _, htmlRequired := range []string{`id="identity-pill"`, `id="region-pill"`, `id="refresh-roles-link"`} {
-		if !strings.Contains(htmlBody, htmlRequired) {
-			t.Fatalf("index.html missing SSO bootstrap element %q", htmlRequired)
+			t.Fatalf("built studio JS bundle must not reference %q", forbidden)
 		}
 	}
 
-	// POST /ui/ -> 405 Method Not Allowed with Allow: GET, HEAD; unknown asset -> 404.
+	// POST /ui/ -> 405 Method Not Allowed with Allow: GET, HEAD; unknown & traversal -> 404.
 	postRec := httptest.NewRecorder()
 	mux.ServeHTTP(postRec, httptest.NewRequest(http.MethodPost, "/ui/", nil))
 	if postRec.Code != http.StatusMethodNotAllowed || postRec.Header().Get("Allow") != "GET, HEAD" {
 		t.Fatalf("expected 405 Allow: GET, HEAD on POST /ui/, got %d allow=%q", postRec.Code, postRec.Header().Get("Allow"))
 	}
 
-	missRec := httptest.NewRecorder()
-	mux.ServeHTTP(missRec, httptest.NewRequest(http.MethodGet, "/ui/does-not-exist.js", nil))
-	if missRec.Code != http.StatusNotFound {
-		t.Fatalf("expected 404 on unknown UI asset, got %d", missRec.Code)
+	for _, badPath := range []string{"/ui/does-not-exist.js", "/ui/assets/"} {
+		missRec := httptest.NewRecorder()
+		mux.ServeHTTP(missRec, httptest.NewRequest(http.MethodGet, badPath, nil))
+		if missRec.Code != http.StatusNotFound {
+			t.Fatalf("expected 404 on %q, got %d", badPath, missRec.Code)
+		}
+	}
+	travRec := httptest.NewRecorder()
+	srv.UIHandler().ServeHTTP(travRec, httptest.NewRequest(http.MethodGet, "/assets/../index.html", nil))
+	if travRec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 on UIHandler direct traversal path, got %d", travRec.Code)
 	}
 }

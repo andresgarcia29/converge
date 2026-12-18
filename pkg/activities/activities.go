@@ -2,6 +2,9 @@ package activities
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"sync/atomic"
@@ -11,6 +14,7 @@ import (
 	"go.temporal.io/sdk/temporal"
 
 	"github.com/divergedev/converge/pkg/converge"
+	"github.com/divergedev/converge/pkg/index"
 	"github.com/divergedev/converge/pkg/residency"
 )
 
@@ -152,6 +156,8 @@ type Activities struct {
 	TraceSink                converge.TraceSink
 	Janitor                  JanitorSweeper
 	Residency                *residency.Config
+	RunIndex                 index.RunIndex
+	Stream                   index.StreamBroker
 	OnAudit                  func(rec AuditRecord)
 	OnAutoMergeDenial        func(reason string)
 	OnSandboxComplete        func(res converge.SandboxResult, err error)
@@ -573,6 +579,40 @@ func (a *Activities) ValidateRepoRegion(_ context.Context, req ValidateRepoRegio
 	}
 	if err := residency.CheckRepoRegion(a.Residency, req.DataRegion); err != nil {
 		return temporal.NewNonRetryableApplicationError(err.Error(), "ERR_RESIDENCY", err)
+	}
+	return nil
+}
+
+// UpsertRunSnapshot idempotently projects workflow state into RunIndex (no-op when RunIndex is nil).
+func (a *Activities) UpsertRunSnapshot(ctx context.Context, rec index.RunRecord) error {
+	if a.RunIndex == nil {
+		return nil
+	}
+	if rec.IntentSummarySHA256 == "" && len(rec.SnapshotJSON) > 0 {
+		sum := sha256.Sum256(rec.SnapshotJSON)
+		rec.IntentSummarySHA256 = hex.EncodeToString(sum[:])
+	}
+	return a.RunIndex.UpsertRun(ctx, rec)
+}
+
+// AppendRunEventRequest appends a workflow timeline event into RunIndex and notifies StreamBroker.
+type AppendRunEventRequest struct {
+	WorkflowID  string          `json:"workflowId"`
+	EventType   string          `json:"eventType"`
+	PayloadJSON json.RawMessage `json:"payloadJson,omitempty"`
+}
+
+// AppendRunEvent persists an execution event to RunIndex and publishes to StreamBroker (no-op when RunIndex is nil).
+func (a *Activities) AppendRunEvent(ctx context.Context, req AppendRunEventRequest) error {
+	if a.RunIndex == nil {
+		return nil
+	}
+	ev, err := a.RunIndex.AppendRunEvent(ctx, req.WorkflowID, req.EventType, req.PayloadJSON)
+	if err != nil {
+		return err
+	}
+	if a.Stream != nil {
+		_ = a.Stream.Publish(ctx, req.WorkflowID, ev)
 	}
 	return nil
 }

@@ -18,6 +18,7 @@ import (
 	convergeclient "github.com/divergedev/converge/pkg/client"
 	"github.com/divergedev/converge/pkg/converge"
 	"github.com/divergedev/converge/pkg/dlp"
+	"github.com/divergedev/converge/pkg/index"
 	"github.com/divergedev/converge/pkg/residency"
 	"github.com/divergedev/converge/pkg/workflows"
 	sdkclient "go.temporal.io/sdk/client"
@@ -79,6 +80,15 @@ type Config struct {
 	AllowedOrigins      []string
 	Controller          WorkflowController
 	ControlFlags        activities.ControlFlagsProvider
+	RunIndex            index.RunIndex
+	Stream              index.StreamBroker
+	ControlFlagsWriter  ControlFlagsWriter
+	CanaryResetter      CanaryResetter
+	AuditVerifier       AuditVerifier
+	DiffReader          DiffReader
+	ArtifactReader      ArtifactReader
+	LeaseLister         LeaseLister
+	CatalogLister       CatalogLister
 	PreflightChecks     []TaskPreflightCheck
 	MaxBodyBytes        int64
 }

@@ -112,6 +112,54 @@ func (b *serverMCPBridge) ExplainAuthz(ctx context.Context, req *convergev1.Expl
 	return callMCP(ctx, b.authToken, req, b.srv.ExplainAuthz)
 }
 
+func (b *serverMCPBridge) ListRuns(ctx context.Context, req *convergev1.ListRunsRequest) (*convergev1.ListRunsResponse, error) {
+	return callMCP(ctx, b.authToken, req, b.srv.ListRuns)
+}
+
+func (b *serverMCPBridge) GetRunDetail(ctx context.Context, req *convergev1.GetRunDetailRequest) (*convergev1.GetRunDetailResponse, error) {
+	return callMCP(ctx, b.authToken, req, b.srv.GetRunDetail)
+}
+
+func (b *serverMCPBridge) ListActionInbox(ctx context.Context, req *convergev1.ListActionInboxRequest) (*convergev1.ListActionInboxResponse, error) {
+	return callMCP(ctx, b.authToken, req, b.srv.ListActionInbox)
+}
+
+func (b *serverMCPBridge) ListLeases(ctx context.Context, req *convergev1.ListLeasesRequest) (*convergev1.ListLeasesResponse, error) {
+	return callMCP(ctx, b.authToken, req, b.srv.ListLeases)
+}
+
+func (b *serverMCPBridge) ListCatalogRepos(ctx context.Context, req *convergev1.ListCatalogReposRequest) (*convergev1.ListCatalogReposResponse, error) {
+	return callMCP(ctx, b.authToken, req, b.srv.ListCatalogRepos)
+}
+
+func (b *serverMCPBridge) GetFactorySummary(ctx context.Context, req *convergev1.GetFactorySummaryRequest) (*convergev1.GetFactorySummaryResponse, error) {
+	return callMCP(ctx, b.authToken, req, b.srv.GetFactorySummary)
+}
+
+func (b *serverMCPBridge) GetRunDiff(ctx context.Context, req *convergev1.GetRunDiffRequest) (*convergev1.GetRunDiffResponse, error) {
+	return callMCP(ctx, b.authToken, req, b.srv.GetRunDiff)
+}
+
+func (b *serverMCPBridge) GetRunArtifact(ctx context.Context, req *convergev1.GetRunArtifactRequest) (*convergev1.GetRunArtifactResponse, error) {
+	return callMCP(ctx, b.authToken, req, b.srv.GetRunArtifact)
+}
+
+func (b *serverMCPBridge) SetControlFlags(ctx context.Context, req *convergev1.SetControlFlagsRequest) (*convergev1.SetControlFlagsResponse, error) {
+	return callMCP(ctx, b.authToken, req, b.srv.SetControlFlags)
+}
+
+func (b *serverMCPBridge) ResetCanaryCircuit(ctx context.Context, req *convergev1.ResetCanaryCircuitRequest) (*convergev1.ResetCanaryCircuitResponse, error) {
+	return callMCP(ctx, b.authToken, req, b.srv.ResetCanaryCircuit)
+}
+
+func (b *serverMCPBridge) VerifyAuditChain(ctx context.Context, req *convergev1.VerifyAuditChainRequest) (*convergev1.VerifyAuditChainResponse, error) {
+	return callMCP(ctx, b.authToken, req, b.srv.VerifyAuditChain)
+}
+
+func (b *serverMCPBridge) RedactMissionContent(ctx context.Context, req *convergev1.RedactMissionContentRequest) (*convergev1.RedactMissionContentResponse, error) {
+	return callMCP(ctx, b.authToken, req, b.srv.RedactMissionContent)
+}
+
 // MCPHandler adapts Server onto the generated convergev1.ConvergeServiceMCPHandler interface.
 func (s *Server) MCPHandler(authToken string) convergev1.ConvergeServiceMCPHandler {
 	return &serverMCPBridge{srv: s, authToken: authToken}

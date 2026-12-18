@@ -3,6 +3,7 @@ package converge.v1;
 
 import "converge/v1/auth.proto";
 import "converge/v1/converge.proto";
+import "converge/v1/studio.proto";
 
 option go_package = "github.com/divergedev/converge/gen/converge/v1;convergev1";
 
@@ -73,4 +74,17 @@ service ConvergeService {
   rpc AbortChange(AbortChangeRequest) returns (AbortChangeResponse);
   rpc GetCallerIdentity(GetCallerIdentityRequest) returns (GetCallerIdentityResponse);
   rpc ExplainAuthz(ExplainAuthzRequest) returns (ExplainAuthzResponse);
+  rpc ListRuns(ListRunsRequest) returns (ListRunsResponse);
+  rpc GetRunDetail(GetRunDetailRequest) returns (GetRunDetailResponse);
+  rpc ListActionInbox(ListActionInboxRequest) returns (ListActionInboxResponse);
+  rpc ListLeases(ListLeasesRequest) returns (ListLeasesResponse);
+  rpc ListCatalogRepos(ListCatalogReposRequest) returns (ListCatalogReposResponse);
+  rpc GetFactorySummary(GetFactorySummaryRequest) returns (GetFactorySummaryResponse);
+  rpc GetRunDiff(GetRunDiffRequest) returns (GetRunDiffResponse);
+  rpc GetRunArtifact(GetRunArtifactRequest) returns (GetRunArtifactResponse);
+  rpc WatchRunEvents(WatchRunEventsRequest) returns (stream WatchRunEventsResponse);
+  rpc SetControlFlags(SetControlFlagsRequest) returns (SetControlFlagsResponse);
+  rpc ResetCanaryCircuit(ResetCanaryCircuitRequest) returns (ResetCanaryCircuitResponse);
+  rpc VerifyAuditChain(VerifyAuditChainRequest) returns (VerifyAuditChainResponse);
+  rpc RedactMissionContent(RedactMissionContentRequest) returns (RedactMissionContentResponse);
 }

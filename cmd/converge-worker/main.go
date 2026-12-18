@@ -24,6 +24,7 @@ import (
 	"github.com/divergedev/converge/pkg/cloudauth"
 	"github.com/divergedev/converge/pkg/converge"
 	"github.com/divergedev/converge/pkg/egress"
+	"github.com/divergedev/converge/pkg/index"
 	"github.com/divergedev/converge/pkg/inspector"
 	"github.com/divergedev/converge/pkg/janitor"
 	"github.com/divergedev/converge/pkg/metrics"
@@ -44,6 +45,11 @@ type WorkerConfig struct {
 	TemporalAddress             string
 	TemporalNamespace           string
 	TaskQueue                   string
+	WorkerRole                  string
+	VCSTaskQueue                string
+	SandboxTaskQueue            string
+	IndexDriver                 string
+	IndexDSN                    string
 	PolicyFile                  string
 	AuthzPolicyFile             string
 	ResidencyFile               string
@@ -104,11 +110,18 @@ func ParseFlags(args []string) (WorkerConfig, error) {
 		TemporalAddress:   client.DefaultHostPort,
 		TemporalNamespace: client.DefaultNamespace,
 		TaskQueue:         "converge-control-plane",
+		WorkerRole:        "all",
+		IndexDriver:       "memory",
 	}
 	fs := flag.NewFlagSet("converge-worker", flag.ContinueOnError)
 	fs.StringVar(&cfg.TemporalAddress, "temporal-address", cfg.TemporalAddress, "Temporal frontend host:port")
 	fs.StringVar(&cfg.TemporalNamespace, "temporal-namespace", cfg.TemporalNamespace, "Temporal namespace")
 	fs.StringVar(&cfg.TaskQueue, "task-queue", cfg.TaskQueue, "Temporal task queue name")
+	fs.StringVar(&cfg.WorkerRole, "worker-role", cfg.WorkerRole, "Worker registration role (all|control|vcs|sandbox)")
+	fs.StringVar(&cfg.VCSTaskQueue, "vcs-task-queue", "", "Optional Temporal task queue for isolated edge VCS activities")
+	fs.StringVar(&cfg.SandboxTaskQueue, "sandbox-task-queue", "", "Optional Temporal task queue for isolated sandbox activities")
+	fs.StringVar(&cfg.IndexDriver, "index-driver", cfg.IndexDriver, "RunIndex storage driver (memory|sqlite|postgres)")
+	fs.StringVar(&cfg.IndexDSN, "index-dsn", "", "RunIndex database DSN (required for postgres; optional path for sqlite)")
 	fs.StringVar(&cfg.PolicyFile, "policy-file", "", "Path to JSON repository policy file")
 	fs.StringVar(&cfg.AuthzPolicyFile, "authz-policy-file", "", "Path to YAML/JSON AuthzPolicy file")
 	fs.StringVar(&cfg.ResidencyFile, "residency-file", "", "Path to YAML/JSON ResidencyConfig file")
@@ -236,6 +249,20 @@ func (c WorkerConfig) Validate() error {
 	if c.TrustGatewayHeaders && strings.TrimSpace(c.GatewayHMACSecret) == "" && strings.TrimSpace(os.Getenv("CONVERGE_GATEWAY_HMAC_SECRET")) == "" {
 		return errors.New("gateway-hmac-secret (or CONVERGE_GATEWAY_HMAC_SECRET) is required when trust-gateway-headers is enabled")
 	}
+	switch strings.ToLower(strings.TrimSpace(c.WorkerRole)) {
+	case "", "all", "control", "vcs", "sandbox":
+	default:
+		return fmt.Errorf("unsupported worker-role %q (expected all, control, vcs, or sandbox)", c.WorkerRole)
+	}
+	switch strings.ToLower(strings.TrimSpace(c.IndexDriver)) {
+	case "", "memory", "sqlite":
+	case "postgres":
+		if strings.TrimSpace(c.IndexDSN) == "" && strings.TrimSpace(os.Getenv("CONVERGE_INDEX_DSN")) == "" {
+			return errors.New("index-dsn (or CONVERGE_INDEX_DSN) is required when index-driver is postgres")
+		}
+	default:
+		return fmt.Errorf("unsupported index-driver %q (expected memory, sqlite, or postgres)", c.IndexDriver)
+	}
 	return nil
 }
 
@@ -349,10 +376,20 @@ func run(ctx context.Context, args []string) error {
 		},
 	}
 
+	runIdx, streamBroker, err := initRunIndex(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	if runIdx != nil {
+		defer func() { _ = runIdx.Close() }()
+	}
+
 	var notePoster *vcs.GitLabNotePoster
 	acts := &activities.Activities{
 		Budget:       budgetStore,
 		Control:      circuitBreaker,
+		RunIndex:     runIdx,
+		Stream:       streamBroker,
 		Janitor:      janitorSweeper,
 		LeaseEnsurer: cvClient,
 		Residency:    residencyCfg,
@@ -450,6 +487,8 @@ func run(ctx context.Context, args []string) error {
 			Residency:     residencyCfg,
 			Controller:    cvClient,
 			ControlFlags:  circuitBreaker,
+			RunIndex:      runIdx,
+			Stream:        streamBroker,
 		})
 	}
 
@@ -511,13 +550,14 @@ func run(ctx context.Context, args []string) error {
 		}
 	}
 
-	w := sdkworker.New(c, cfg.TaskQueue, sdkworker.Options{})
-	worker.Register(w, acts)
-	if err := w.Start(); err != nil {
-		return fmt.Errorf("start worker: %w", err)
+	workers, err := startRoleWorkers(c, cfg, acts)
+	if err != nil {
+		return err
 	}
 	<-ctx.Done()
-	w.Stop()
+	for _, w := range workers {
+		w.Stop()
+	}
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -525,6 +565,98 @@ func run(ctx context.Context, args []string) error {
 		_ = srv.Shutdown(shutdownCtx)
 	}
 	return nil
+}
+
+func initRunIndex(ctx context.Context, cfg WorkerConfig) (index.RunIndex, index.StreamBroker, error) {
+	driver := strings.ToLower(strings.TrimSpace(cfg.IndexDriver))
+	if driver == "" {
+		driver = "memory"
+	}
+	dsn := strings.TrimSpace(cfg.IndexDSN)
+	if dsn == "" {
+		dsn = strings.TrimSpace(os.Getenv("CONVERGE_INDEX_DSN"))
+	}
+	switch driver {
+	case "memory":
+		s := index.NewMemoryStore()
+		return s, index.NewMemoryBroker(s), nil
+	case "sqlite":
+		s, err := index.NewSQLiteStore(ctx, dsn)
+		if err != nil {
+			return nil, nil, fmt.Errorf("init sqlite run index: %w", err)
+		}
+		return s, index.NewMemoryBroker(s), nil
+	case "postgres":
+		s, err := index.NewPostgresStore(ctx, dsn)
+		if err != nil {
+			return nil, nil, fmt.Errorf("init postgres run index: %w", err)
+		}
+		return s, index.NewPostgresBroker(s, dsn), nil
+	default:
+		return nil, nil, fmt.Errorf("unsupported index-driver %q", cfg.IndexDriver)
+	}
+}
+
+func startRoleWorkers(c client.Client, cfg WorkerConfig, acts *activities.Activities) ([]sdkworker.Worker, error) {
+	role := strings.ToLower(strings.TrimSpace(cfg.WorkerRole))
+	if role == "" {
+		role = "all"
+	}
+	var started []sdkworker.Worker
+	stopAll := func() {
+		for _, w := range started {
+			w.Stop()
+		}
+	}
+
+	startQueue := func(queue string, registerFn func(sdkworker.Registry, *activities.Activities)) error {
+		w := sdkworker.New(c, queue, sdkworker.Options{})
+		registerFn(w, acts)
+		if err := w.Start(); err != nil {
+			stopAll()
+			return fmt.Errorf("start worker on %q: %w", queue, err)
+		}
+		started = append(started, w)
+		return nil
+	}
+
+	switch role {
+	case "all":
+		if err := startQueue(cfg.TaskQueue, worker.Register); err != nil {
+			return nil, err
+		}
+		if q := strings.TrimSpace(cfg.VCSTaskQueue); q != "" && q != cfg.TaskQueue {
+			if err := startQueue(q, worker.RegisterVCSEdge); err != nil {
+				return nil, err
+			}
+		}
+		if q := strings.TrimSpace(cfg.SandboxTaskQueue); q != "" && q != cfg.TaskQueue {
+			if err := startQueue(q, worker.RegisterSandboxEdge); err != nil {
+				return nil, err
+			}
+		}
+	case "control":
+		if err := startQueue(cfg.TaskQueue, worker.RegisterControl); err != nil {
+			return nil, err
+		}
+	case "vcs":
+		q := strings.TrimSpace(cfg.VCSTaskQueue)
+		if q == "" {
+			q = cfg.TaskQueue
+		}
+		if err := startQueue(q, worker.RegisterVCSEdge); err != nil {
+			return nil, err
+		}
+	case "sandbox":
+		q := strings.TrimSpace(cfg.SandboxTaskQueue)
+		if q == "" {
+			q = cfg.TaskQueue
+		}
+		if err := startQueue(q, worker.RegisterSandboxEdge); err != nil {
+			return nil, err
+		}
+	}
+	return started, nil
 }
 
 type vcsWiring struct {
