@@ -391,6 +391,21 @@ func MissionWorkflow(ctx workflow.Context, in MissionInput) (MissionResult, erro
 		snap.State = MissionStateReviewing
 		projectMission("human_merge_review")
 		emitSystemMsg("converge-mission", fmt.Sprintf("Execution finished with outcome %s; awaiting human review.", snap.ChildOutcome))
+		if snap.ChildOutcome == "ESCALATED" || snap.ChildOutcome == "MERGED" {
+			stage := activities.MilestoneStageEscalated
+			if snap.ChildOutcome == "MERGED" {
+				stage = activities.MilestoneStageMerged
+			}
+			_ = workflow.ExecuteActivity(shortCtx, actRef.NotifyMilestone, activities.MilestoneEvent{
+				EventID:    fmt.Sprintf("%s-%s-%d", snap.MissionID, stage, execAttempt),
+				MissionID:  snap.MissionID,
+				WorkflowID: wfID,
+				Stage:      stage,
+				Outcome:    snap.ChildOutcome,
+				DataRegion: in.DataRegion,
+				OccurredAt: workflow.Now(ctx),
+			}).Get(ctx, nil)
+		}
 	}
 
 	for snap.State != MissionStateConverged && snap.State != MissionStateAborted {
@@ -449,6 +464,14 @@ func MissionWorkflow(ctx workflow.Context, in MissionInput) (MissionResult, erro
 			snap.LastRejectCode = ""
 			projectMission("plan_approval")
 			emitSystemMsg(sig.ProposerActor, fmt.Sprintf("Spec v%d frozen (%s); awaiting plan approval.", sig.SpecVersion, shortSHA(sig.SpecSHA256)))
+			_ = workflow.ExecuteActivity(shortCtx, actRef.NotifyMilestone, activities.MilestoneEvent{
+				EventID:    fmt.Sprintf("%s-plan-ready-v%d", snap.MissionID, snap.SpecVersion),
+				MissionID:  snap.MissionID,
+				WorkflowID: wfID,
+				Stage:      activities.MilestoneStagePlanReady,
+				DataRegion: in.DataRegion,
+				OccurredAt: workflow.Now(ctx),
+			}).Get(ctx, nil)
 		})
 
 		sel.AddReceive(revisePlanCh, func(c workflow.ReceiveChannel, _ bool) {
@@ -597,6 +620,16 @@ func MissionWorkflow(ctx workflow.Context, in MissionInput) (MissionResult, erro
 			snap.LastRejectCode = ""
 			projectMission("")
 			emitSystemMsg(sig.ApproverActor, "Mission converged and approved.")
+			_ = workflow.ExecuteActivity(shortCtx, actRef.NotifyMilestone, activities.MilestoneEvent{
+				EventID:    fmt.Sprintf("%s-converged", snap.MissionID),
+				MissionID:  snap.MissionID,
+				WorkflowID: wfID,
+				RepoPath:   sig.RepoPath,
+				Stage:      activities.MilestoneStageConverged,
+				Outcome:    "CONVERGED",
+				DataRegion: in.DataRegion,
+				OccurredAt: workflow.Now(ctx),
+			}).Get(ctx, nil)
 		})
 
 		sel.AddReceive(abortCh, func(c workflow.ReceiveChannel, _ bool) {

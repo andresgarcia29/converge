@@ -3405,6 +3405,394 @@ func (x *SaveTemplateResponse) GetTemplate() *MissionTemplate {
 	return nil
 }
 
+type ProposeFactoryRuleRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	MissionId     string                 `protobuf:"bytes,1,opt,name=mission_id,json=missionId,proto3" json:"mission_id,omitempty"`
+	WorkflowId    string                 `protobuf:"bytes,2,opt,name=workflow_id,json=workflowId,proto3" json:"workflow_id,omitempty"`
+	Title         string                 `protobuf:"bytes,3,opt,name=title,proto3" json:"title,omitempty"`
+	Category      string                 `protobuf:"bytes,4,opt,name=category,proto3" json:"category,omitempty"`
+	RuleMarkdown  string                 `protobuf:"bytes,5,opt,name=rule_markdown,json=ruleMarkdown,proto3" json:"rule_markdown,omitempty"`
+	TargetRepo    string                 `protobuf:"bytes,6,opt,name=target_repo,json=targetRepo,proto3" json:"target_repo,omitempty"`
+	Rationale     string                 `protobuf:"bytes,7,opt,name=rationale,proto3" json:"rationale,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ProposeFactoryRuleRequest) Reset() {
+	*x = ProposeFactoryRuleRequest{}
+	mi := &file_converge_v1_mission_proto_msgTypes[46]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ProposeFactoryRuleRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ProposeFactoryRuleRequest) ProtoMessage() {}
+
+func (x *ProposeFactoryRuleRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_converge_v1_mission_proto_msgTypes[46]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ProposeFactoryRuleRequest.ProtoReflect.Descriptor instead.
+func (*ProposeFactoryRuleRequest) Descriptor() ([]byte, []int) {
+	return file_converge_v1_mission_proto_rawDescGZIP(), []int{46}
+}
+
+func (x *ProposeFactoryRuleRequest) GetMissionId() string {
+	if x != nil {
+		return x.MissionId
+	}
+	return ""
+}
+
+func (x *ProposeFactoryRuleRequest) GetWorkflowId() string {
+	if x != nil {
+		return x.WorkflowId
+	}
+	return ""
+}
+
+func (x *ProposeFactoryRuleRequest) GetTitle() string {
+	if x != nil {
+		return x.Title
+	}
+	return ""
+}
+
+func (x *ProposeFactoryRuleRequest) GetCategory() string {
+	if x != nil {
+		return x.Category
+	}
+	return ""
+}
+
+func (x *ProposeFactoryRuleRequest) GetRuleMarkdown() string {
+	if x != nil {
+		return x.RuleMarkdown
+	}
+	return ""
+}
+
+func (x *ProposeFactoryRuleRequest) GetTargetRepo() string {
+	if x != nil {
+		return x.TargetRepo
+	}
+	return ""
+}
+
+func (x *ProposeFactoryRuleRequest) GetRationale() string {
+	if x != nil {
+		return x.Rationale
+	}
+	return ""
+}
+
+type ProposeFactoryRuleResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ChangeId      string                 `protobuf:"bytes,1,opt,name=change_id,json=changeId,proto3" json:"change_id,omitempty"`
+	ChangeUrl     string                 `protobuf:"bytes,2,opt,name=change_url,json=changeUrl,proto3" json:"change_url,omitempty"`
+	Branch        string                 `protobuf:"bytes,3,opt,name=branch,proto3" json:"branch,omitempty"`
+	RulePath      string                 `protobuf:"bytes,4,opt,name=rule_path,json=rulePath,proto3" json:"rule_path,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ProposeFactoryRuleResponse) Reset() {
+	*x = ProposeFactoryRuleResponse{}
+	mi := &file_converge_v1_mission_proto_msgTypes[47]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ProposeFactoryRuleResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ProposeFactoryRuleResponse) ProtoMessage() {}
+
+func (x *ProposeFactoryRuleResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_converge_v1_mission_proto_msgTypes[47]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ProposeFactoryRuleResponse.ProtoReflect.Descriptor instead.
+func (*ProposeFactoryRuleResponse) Descriptor() ([]byte, []int) {
+	return file_converge_v1_mission_proto_rawDescGZIP(), []int{47}
+}
+
+func (x *ProposeFactoryRuleResponse) GetChangeId() string {
+	if x != nil {
+		return x.ChangeId
+	}
+	return ""
+}
+
+func (x *ProposeFactoryRuleResponse) GetChangeUrl() string {
+	if x != nil {
+		return x.ChangeUrl
+	}
+	return ""
+}
+
+func (x *ProposeFactoryRuleResponse) GetBranch() string {
+	if x != nil {
+		return x.Branch
+	}
+	return ""
+}
+
+func (x *ProposeFactoryRuleResponse) GetRulePath() string {
+	if x != nil {
+		return x.RulePath
+	}
+	return ""
+}
+
+type EscalationRungInfo struct {
+	state                 protoimpl.MessageState `protogen:"open.v1"`
+	Id                    string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	Label                 string                 `protobuf:"bytes,2,opt,name=label,proto3" json:"label,omitempty"`
+	Driver                string                 `protobuf:"bytes,3,opt,name=driver,proto3" json:"driver,omitempty"`
+	Model                 string                 `protobuf:"bytes,4,opt,name=model,proto3" json:"model,omitempty"`
+	CodemodOnly           bool                   `protobuf:"varint,5,opt,name=codemod_only,json=codemodOnly,proto3" json:"codemod_only,omitempty"`
+	DefaultBudgetCentsUsd int32                  `protobuf:"varint,6,opt,name=default_budget_cents_usd,json=defaultBudgetCentsUsd,proto3" json:"default_budget_cents_usd,omitempty"`
+	MaxBudgetCentsUsd     int32                  `protobuf:"varint,7,opt,name=max_budget_cents_usd,json=maxBudgetCentsUsd,proto3" json:"max_budget_cents_usd,omitempty"`
+	unknownFields         protoimpl.UnknownFields
+	sizeCache             protoimpl.SizeCache
+}
+
+func (x *EscalationRungInfo) Reset() {
+	*x = EscalationRungInfo{}
+	mi := &file_converge_v1_mission_proto_msgTypes[48]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *EscalationRungInfo) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*EscalationRungInfo) ProtoMessage() {}
+
+func (x *EscalationRungInfo) ProtoReflect() protoreflect.Message {
+	mi := &file_converge_v1_mission_proto_msgTypes[48]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use EscalationRungInfo.ProtoReflect.Descriptor instead.
+func (*EscalationRungInfo) Descriptor() ([]byte, []int) {
+	return file_converge_v1_mission_proto_rawDescGZIP(), []int{48}
+}
+
+func (x *EscalationRungInfo) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *EscalationRungInfo) GetLabel() string {
+	if x != nil {
+		return x.Label
+	}
+	return ""
+}
+
+func (x *EscalationRungInfo) GetDriver() string {
+	if x != nil {
+		return x.Driver
+	}
+	return ""
+}
+
+func (x *EscalationRungInfo) GetModel() string {
+	if x != nil {
+		return x.Model
+	}
+	return ""
+}
+
+func (x *EscalationRungInfo) GetCodemodOnly() bool {
+	if x != nil {
+		return x.CodemodOnly
+	}
+	return false
+}
+
+func (x *EscalationRungInfo) GetDefaultBudgetCentsUsd() int32 {
+	if x != nil {
+		return x.DefaultBudgetCentsUsd
+	}
+	return 0
+}
+
+func (x *EscalationRungInfo) GetMaxBudgetCentsUsd() int32 {
+	if x != nil {
+		return x.MaxBudgetCentsUsd
+	}
+	return 0
+}
+
+type EscalateRunRequest struct {
+	state               protoimpl.MessageState `protogen:"open.v1"`
+	WorkflowId          string                 `protobuf:"bytes,1,opt,name=workflow_id,json=workflowId,proto3" json:"workflow_id,omitempty"`
+	TargetRungId        string                 `protobuf:"bytes,2,opt,name=target_rung_id,json=targetRungId,proto3" json:"target_rung_id,omitempty"`
+	BudgetTopUpCentsUsd int32                  `protobuf:"varint,3,opt,name=budget_top_up_cents_usd,json=budgetTopUpCentsUsd,proto3" json:"budget_top_up_cents_usd,omitempty"`
+	Reason              string                 `protobuf:"bytes,4,opt,name=reason,proto3" json:"reason,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
+}
+
+func (x *EscalateRunRequest) Reset() {
+	*x = EscalateRunRequest{}
+	mi := &file_converge_v1_mission_proto_msgTypes[49]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *EscalateRunRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*EscalateRunRequest) ProtoMessage() {}
+
+func (x *EscalateRunRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_converge_v1_mission_proto_msgTypes[49]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use EscalateRunRequest.ProtoReflect.Descriptor instead.
+func (*EscalateRunRequest) Descriptor() ([]byte, []int) {
+	return file_converge_v1_mission_proto_rawDescGZIP(), []int{49}
+}
+
+func (x *EscalateRunRequest) GetWorkflowId() string {
+	if x != nil {
+		return x.WorkflowId
+	}
+	return ""
+}
+
+func (x *EscalateRunRequest) GetTargetRungId() string {
+	if x != nil {
+		return x.TargetRungId
+	}
+	return ""
+}
+
+func (x *EscalateRunRequest) GetBudgetTopUpCentsUsd() int32 {
+	if x != nil {
+		return x.BudgetTopUpCentsUsd
+	}
+	return 0
+}
+
+func (x *EscalateRunRequest) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
+}
+
+type EscalateRunResponse struct {
+	state                   protoimpl.MessageState `protogen:"open.v1"`
+	NewWorkflowId           string                 `protobuf:"bytes,1,opt,name=new_workflow_id,json=newWorkflowId,proto3" json:"new_workflow_id,omitempty"`
+	NewRunId                string                 `protobuf:"bytes,2,opt,name=new_run_id,json=newRunId,proto3" json:"new_run_id,omitempty"`
+	AppliedRung             *EscalationRungInfo    `protobuf:"bytes,3,opt,name=applied_rung,json=appliedRung,proto3" json:"applied_rung,omitempty"`
+	EffectiveBudgetCentsUsd int32                  `protobuf:"varint,4,opt,name=effective_budget_cents_usd,json=effectiveBudgetCentsUsd,proto3" json:"effective_budget_cents_usd,omitempty"`
+	unknownFields           protoimpl.UnknownFields
+	sizeCache               protoimpl.SizeCache
+}
+
+func (x *EscalateRunResponse) Reset() {
+	*x = EscalateRunResponse{}
+	mi := &file_converge_v1_mission_proto_msgTypes[50]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *EscalateRunResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*EscalateRunResponse) ProtoMessage() {}
+
+func (x *EscalateRunResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_converge_v1_mission_proto_msgTypes[50]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use EscalateRunResponse.ProtoReflect.Descriptor instead.
+func (*EscalateRunResponse) Descriptor() ([]byte, []int) {
+	return file_converge_v1_mission_proto_rawDescGZIP(), []int{50}
+}
+
+func (x *EscalateRunResponse) GetNewWorkflowId() string {
+	if x != nil {
+		return x.NewWorkflowId
+	}
+	return ""
+}
+
+func (x *EscalateRunResponse) GetNewRunId() string {
+	if x != nil {
+		return x.NewRunId
+	}
+	return ""
+}
+
+func (x *EscalateRunResponse) GetAppliedRung() *EscalationRungInfo {
+	if x != nil {
+		return x.AppliedRung
+	}
+	return nil
+}
+
+func (x *EscalateRunResponse) GetEffectiveBudgetCentsUsd() int32 {
+	if x != nil {
+		return x.EffectiveBudgetCentsUsd
+	}
+	return 0
+}
+
 var File_converge_v1_mission_proto protoreflect.FileDescriptor
 
 const file_converge_v1_mission_proto_rawDesc = "" +
@@ -3719,7 +4107,44 @@ const file_converge_v1_mission_proto_rawDesc = "" +
 	"\x13SaveTemplateRequest\x128\n" +
 	"\btemplate\x18\x01 \x01(\v2\x1c.converge.v1.MissionTemplateR\btemplate\"P\n" +
 	"\x14SaveTemplateResponse\x128\n" +
-	"\btemplate\x18\x01 \x01(\v2\x1c.converge.v1.MissionTemplateR\btemplate*z\n" +
+	"\btemplate\x18\x01 \x01(\v2\x1c.converge.v1.MissionTemplateR\btemplate\"\xf1\x01\n" +
+	"\x19ProposeFactoryRuleRequest\x12\x1d\n" +
+	"\n" +
+	"mission_id\x18\x01 \x01(\tR\tmissionId\x12\x1f\n" +
+	"\vworkflow_id\x18\x02 \x01(\tR\n" +
+	"workflowId\x12\x14\n" +
+	"\x05title\x18\x03 \x01(\tR\x05title\x12\x1a\n" +
+	"\bcategory\x18\x04 \x01(\tR\bcategory\x12#\n" +
+	"\rrule_markdown\x18\x05 \x01(\tR\fruleMarkdown\x12\x1f\n" +
+	"\vtarget_repo\x18\x06 \x01(\tR\n" +
+	"targetRepo\x12\x1c\n" +
+	"\trationale\x18\a \x01(\tR\trationale\"\x8d\x01\n" +
+	"\x1aProposeFactoryRuleResponse\x12\x1b\n" +
+	"\tchange_id\x18\x01 \x01(\tR\bchangeId\x12\x1d\n" +
+	"\n" +
+	"change_url\x18\x02 \x01(\tR\tchangeUrl\x12\x16\n" +
+	"\x06branch\x18\x03 \x01(\tR\x06branch\x12\x1b\n" +
+	"\trule_path\x18\x04 \x01(\tR\brulePath\"\xf5\x01\n" +
+	"\x12EscalationRungInfo\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12\x14\n" +
+	"\x05label\x18\x02 \x01(\tR\x05label\x12\x16\n" +
+	"\x06driver\x18\x03 \x01(\tR\x06driver\x12\x14\n" +
+	"\x05model\x18\x04 \x01(\tR\x05model\x12!\n" +
+	"\fcodemod_only\x18\x05 \x01(\bR\vcodemodOnly\x127\n" +
+	"\x18default_budget_cents_usd\x18\x06 \x01(\x05R\x15defaultBudgetCentsUsd\x12/\n" +
+	"\x14max_budget_cents_usd\x18\a \x01(\x05R\x11maxBudgetCentsUsd\"\xa9\x01\n" +
+	"\x12EscalateRunRequest\x12\x1f\n" +
+	"\vworkflow_id\x18\x01 \x01(\tR\n" +
+	"workflowId\x12$\n" +
+	"\x0etarget_rung_id\x18\x02 \x01(\tR\ftargetRungId\x124\n" +
+	"\x17budget_top_up_cents_usd\x18\x03 \x01(\x05R\x13budgetTopUpCentsUsd\x12\x16\n" +
+	"\x06reason\x18\x04 \x01(\tR\x06reason\"\xdc\x01\n" +
+	"\x13EscalateRunResponse\x12&\n" +
+	"\x0fnew_workflow_id\x18\x01 \x01(\tR\rnewWorkflowId\x12\x1c\n" +
+	"\n" +
+	"new_run_id\x18\x02 \x01(\tR\bnewRunId\x12B\n" +
+	"\fapplied_rung\x18\x03 \x01(\v2\x1f.converge.v1.EscalationRungInfoR\vappliedRung\x12;\n" +
+	"\x1aeffective_budget_cents_usd\x18\x04 \x01(\x05R\x17effectiveBudgetCentsUsd*z\n" +
 	"\vMissionLane\x12\x1c\n" +
 	"\x18MISSION_LANE_UNSPECIFIED\x10\x00\x12\x15\n" +
 	"\x11MISSION_LANE_FAST\x10\x01\x12\x15\n" +
@@ -3749,7 +4174,7 @@ func file_converge_v1_mission_proto_rawDescGZIP() []byte {
 }
 
 var file_converge_v1_mission_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_converge_v1_mission_proto_msgTypes = make([]protoimpl.MessageInfo, 46)
+var file_converge_v1_mission_proto_msgTypes = make([]protoimpl.MessageInfo, 51)
 var file_converge_v1_mission_proto_goTypes = []any{
 	(MissionLane)(0),                    // 0: converge.v1.MissionLane
 	(MissionState)(0),                   // 1: converge.v1.MissionState
@@ -3799,43 +4224,48 @@ var file_converge_v1_mission_proto_goTypes = []any{
 	(*ListTemplatesResponse)(nil),       // 45: converge.v1.ListTemplatesResponse
 	(*SaveTemplateRequest)(nil),         // 46: converge.v1.SaveTemplateRequest
 	(*SaveTemplateResponse)(nil),        // 47: converge.v1.SaveTemplateResponse
-	(*timestamppb.Timestamp)(nil),       // 48: google.protobuf.Timestamp
-	(AutonomyTier)(0),                   // 49: converge.v1.AutonomyTier
-	(*AcceptanceCriterion)(nil),         // 50: converge.v1.AcceptanceCriterion
-	(Priority)(0),                       // 51: converge.v1.Priority
-	(*RunSummary)(nil),                  // 52: converge.v1.RunSummary
-	(*FactoryRunSpec)(nil),              // 53: converge.v1.FactoryRunSpec
+	(*ProposeFactoryRuleRequest)(nil),   // 48: converge.v1.ProposeFactoryRuleRequest
+	(*ProposeFactoryRuleResponse)(nil),  // 49: converge.v1.ProposeFactoryRuleResponse
+	(*EscalationRungInfo)(nil),          // 50: converge.v1.EscalationRungInfo
+	(*EscalateRunRequest)(nil),          // 51: converge.v1.EscalateRunRequest
+	(*EscalateRunResponse)(nil),         // 52: converge.v1.EscalateRunResponse
+	(*timestamppb.Timestamp)(nil),       // 53: google.protobuf.Timestamp
+	(AutonomyTier)(0),                   // 54: converge.v1.AutonomyTier
+	(*AcceptanceCriterion)(nil),         // 55: converge.v1.AcceptanceCriterion
+	(Priority)(0),                       // 56: converge.v1.Priority
+	(*RunSummary)(nil),                  // 57: converge.v1.RunSummary
+	(*FactoryRunSpec)(nil),              // 58: converge.v1.FactoryRunSpec
 }
 var file_converge_v1_mission_proto_depIdxs = []int32{
-	48, // 0: converge.v1.SourceAttachment.fetched_at:type_name -> google.protobuf.Timestamp
+	53, // 0: converge.v1.SourceAttachment.fetched_at:type_name -> google.protobuf.Timestamp
 	3,  // 1: converge.v1.ClarificationQuestion.options:type_name -> converge.v1.ClarificationOption
-	49, // 2: converge.v1.MissionPlan.effective_tier:type_name -> converge.v1.AutonomyTier
+	54, // 2: converge.v1.MissionPlan.effective_tier:type_name -> converge.v1.AutonomyTier
 	5,  // 3: converge.v1.MissionPlan.steps:type_name -> converge.v1.ExecutionStep
-	50, // 4: converge.v1.MissionPlan.criteria:type_name -> converge.v1.AcceptanceCriterion
+	55, // 4: converge.v1.MissionPlan.criteria:type_name -> converge.v1.AcceptanceCriterion
 	7,  // 5: converge.v1.SpecVersion.draft:type_name -> converge.v1.SpecDraft
 	6,  // 6: converge.v1.SpecVersion.plan:type_name -> converge.v1.MissionPlan
-	48, // 7: converge.v1.SpecVersion.approved_at:type_name -> google.protobuf.Timestamp
+	53, // 7: converge.v1.SpecVersion.approved_at:type_name -> google.protobuf.Timestamp
 	4,  // 8: converge.v1.MissionMessage.clarifications:type_name -> converge.v1.ClarificationQuestion
-	48, // 9: converge.v1.MissionMessage.created_at:type_name -> google.protobuf.Timestamp
-	48, // 10: converge.v1.ReviewThread.created_at:type_name -> google.protobuf.Timestamp
+	53, // 9: converge.v1.MissionMessage.created_at:type_name -> google.protobuf.Timestamp
+	53, // 10: converge.v1.ReviewThread.created_at:type_name -> google.protobuf.Timestamp
 	0,  // 11: converge.v1.MissionTemplate.lane:type_name -> converge.v1.MissionLane
-	49, // 12: converge.v1.MissionTemplate.default_tier:type_name -> converge.v1.AutonomyTier
-	48, // 13: converge.v1.MissionTemplate.updated_at:type_name -> google.protobuf.Timestamp
+	54, // 12: converge.v1.MissionTemplate.default_tier:type_name -> converge.v1.AutonomyTier
+	53, // 13: converge.v1.MissionTemplate.updated_at:type_name -> google.protobuf.Timestamp
 	0,  // 14: converge.v1.MissionSummary.lane:type_name -> converge.v1.MissionLane
 	1,  // 15: converge.v1.MissionSummary.state:type_name -> converge.v1.MissionState
-	49, // 16: converge.v1.MissionSummary.tier:type_name -> converge.v1.AutonomyTier
-	51, // 17: converge.v1.MissionSummary.priority:type_name -> converge.v1.Priority
-	48, // 18: converge.v1.MissionSummary.created_at:type_name -> google.protobuf.Timestamp
-	48, // 19: converge.v1.MissionSummary.updated_at:type_name -> google.protobuf.Timestamp
+	54, // 16: converge.v1.MissionSummary.tier:type_name -> converge.v1.AutonomyTier
+	56, // 17: converge.v1.MissionSummary.priority:type_name -> converge.v1.Priority
+	53, // 18: converge.v1.MissionSummary.created_at:type_name -> google.protobuf.Timestamp
+	53, // 19: converge.v1.MissionSummary.updated_at:type_name -> google.protobuf.Timestamp
 	12, // 20: converge.v1.MissionDetail.summary:type_name -> converge.v1.MissionSummary
 	2,  // 21: converge.v1.MissionDetail.sources:type_name -> converge.v1.SourceAttachment
 	8,  // 22: converge.v1.MissionDetail.spec_versions:type_name -> converge.v1.SpecVersion
 	9,  // 23: converge.v1.MissionDetail.messages:type_name -> converge.v1.MissionMessage
 	10, // 24: converge.v1.MissionDetail.review_threads:type_name -> converge.v1.ReviewThread
-	52, // 25: converge.v1.MissionDetail.runs:type_name -> converge.v1.RunSummary
+	57, // 25: converge.v1.MissionDetail.runs:type_name -> converge.v1.RunSummary
 	0,  // 26: converge.v1.CreateMissionRequest.lane:type_name -> converge.v1.MissionLane
-	49, // 27: converge.v1.CreateMissionRequest.tier:type_name -> converge.v1.AutonomyTier
-	51, // 28: converge.v1.CreateMissionRequest.priority:type_name -> converge.v1.Priority
+	54, // 27: converge.v1.CreateMissionRequest.tier:type_name -> converge.v1.AutonomyTier
+	56, // 28: converge.v1.CreateMissionRequest.priority:type_name -> converge.v1.Priority
 	13, // 29: converge.v1.CreateMissionResponse.detail:type_name -> converge.v1.MissionDetail
 	1,  // 30: converge.v1.ListMissionsRequest.states:type_name -> converge.v1.MissionState
 	12, // 31: converge.v1.ListMissionsResponse.missions:type_name -> converge.v1.MissionSummary
@@ -3854,7 +4284,7 @@ var file_converge_v1_mission_proto_depIdxs = []int32{
 	12, // 44: converge.v1.ApprovePlanResponse.summary:type_name -> converge.v1.MissionSummary
 	12, // 45: converge.v1.RevisePlanResponse.summary:type_name -> converge.v1.MissionSummary
 	8,  // 46: converge.v1.RevisePlanResponse.spec_version:type_name -> converge.v1.SpecVersion
-	53, // 47: converge.v1.PreviewWorkOrderResponse.factory_spec:type_name -> converge.v1.FactoryRunSpec
+	58, // 47: converge.v1.PreviewWorkOrderResponse.factory_spec:type_name -> converge.v1.FactoryRunSpec
 	10, // 48: converge.v1.CreateReviewThreadResponse.thread:type_name -> converge.v1.ReviewThread
 	12, // 49: converge.v1.ControlRolloutResponse.summary:type_name -> converge.v1.MissionSummary
 	12, // 50: converge.v1.ApproveAndMergeResponse.summary:type_name -> converge.v1.MissionSummary
@@ -3862,11 +4292,12 @@ var file_converge_v1_mission_proto_depIdxs = []int32{
 	11, // 52: converge.v1.ListTemplatesResponse.templates:type_name -> converge.v1.MissionTemplate
 	11, // 53: converge.v1.SaveTemplateRequest.template:type_name -> converge.v1.MissionTemplate
 	11, // 54: converge.v1.SaveTemplateResponse.template:type_name -> converge.v1.MissionTemplate
-	55, // [55:55] is the sub-list for method output_type
-	55, // [55:55] is the sub-list for method input_type
-	55, // [55:55] is the sub-list for extension type_name
-	55, // [55:55] is the sub-list for extension extendee
-	0,  // [0:55] is the sub-list for field type_name
+	50, // 55: converge.v1.EscalateRunResponse.applied_rung:type_name -> converge.v1.EscalationRungInfo
+	56, // [56:56] is the sub-list for method output_type
+	56, // [56:56] is the sub-list for method input_type
+	56, // [56:56] is the sub-list for extension type_name
+	56, // [56:56] is the sub-list for extension extendee
+	0,  // [0:56] is the sub-list for field type_name
 }
 
 func init() { file_converge_v1_mission_proto_init() }
@@ -3882,7 +4313,7 @@ func file_converge_v1_mission_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_converge_v1_mission_proto_rawDesc), len(file_converge_v1_mission_proto_rawDesc)),
 			NumEnums:      2,
-			NumMessages:   46,
+			NumMessages:   51,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

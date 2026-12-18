@@ -135,6 +135,7 @@ type Capabilities struct {
 	CanExplainAuthz       bool              `json:"canExplainAuthz"`
 	CanRedactContent      bool              `json:"canRedactContent"`
 	CanHandoffWorkspace   bool              `json:"canHandoffWorkspace"`
+	CanProposeRule        bool              `json:"canProposeRule"`
 	InteractiveWebSession bool              `json:"interactiveWebSession"`
 	MaxTier               int               `json:"maxTier"`
 	MaxBudgetCentsUSD     int               `json:"maxBudgetCentsUsd"`

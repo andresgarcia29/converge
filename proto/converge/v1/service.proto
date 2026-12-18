@@ -105,4 +105,6 @@ service ConvergeService {
   rpc ApproveAndMerge(ApproveAndMergeRequest) returns (ApproveAndMergeResponse);
   rpc ListTemplates(ListTemplatesRequest) returns (ListTemplatesResponse);
   rpc SaveTemplate(SaveTemplateRequest) returns (SaveTemplateResponse);
+  rpc ProposeFactoryRule(ProposeFactoryRuleRequest) returns (ProposeFactoryRuleResponse);
+  rpc EscalateRun(EscalateRunRequest) returns (EscalateRunResponse);
 }

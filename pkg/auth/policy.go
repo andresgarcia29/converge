@@ -780,6 +780,7 @@ func (e *PolicyEngine) Capabilities(ctx context.Context, p Principal) (Capabilit
 	caps.CanExplainAuthz = can(ActionAuthzExplain)
 	caps.CanRedactContent = can(ActionMissionRedact)
 	caps.CanHandoffWorkspace = can(ActionWorkspaceHandoff)
+	caps.CanProposeRule = can(ActionRulePropose)
 
 	// Compute writable teams/tenants and max ceilings across all roles held by principal.
 	writeTeamSet := make(map[string]struct{})
@@ -820,6 +821,7 @@ func (e *PolicyEngine) Capabilities(ctx context.Context, p Principal) (Capabilit
 	}{
 		{caps.CanCreateMission, ActionMissionCreate},
 		{caps.CanSubmitTask, ActionTaskSubmit},
+		{caps.CanSteerTask, ActionTaskSteer},
 		{caps.CanAbortTask, ActionTaskAbort},
 		{caps.CanAbortChange, ActionChangeAbort},
 		{caps.CanApprovePlan, ActionPlanApprove},
@@ -828,6 +830,7 @@ func (e *PolicyEngine) Capabilities(ctx context.Context, p Principal) (Capabilit
 		{caps.CanWriteFlags, ActionFlagsWrite},
 		{caps.CanResetCanary, ActionCanaryReset},
 		{caps.CanRedactContent, ActionMissionRedact},
+		{caps.CanProposeRule, ActionRulePropose},
 	} {
 		if item.allowed {
 			continue

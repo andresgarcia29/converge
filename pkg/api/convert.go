@@ -94,6 +94,7 @@ func CapabilitiesToProto(c auth.Capabilities) *convergev1.Capabilities {
 		CanExplainAuthz:       c.CanExplainAuthz,
 		CanRedactContent:      c.CanRedactContent,
 		CanHandoffWorkspace:   c.CanHandoffWorkspace,
+		CanProposeRule:        c.CanProposeRule,
 		InteractiveWebSession: c.InteractiveWebSession,
 		MaxTier:               int32(c.MaxTier),
 		MaxBudgetCentsUsd:     int32(c.MaxBudgetCentsUSD),

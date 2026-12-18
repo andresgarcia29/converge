@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import {
+  BookPlus,
   CheckCircle2,
   ExternalLink,
   GitMerge,
@@ -17,10 +18,12 @@ import {
   type ClarificationQuestion,
   type MissionDetail,
   type PreviewWorkOrderResponse,
+  type ProposeFactoryRuleResponse,
 } from '../gen/converge/v1/mission_pb.js';
 import { formatTimestamp, isSafeHttpUrl } from '../api/client.js';
 import { ConfirmDialog } from './ConfirmDialog.js';
 import { missionLaneLabel, missionStateLabel, missionTierLabel } from './MissionsView.js';
+import { SaveRuleDialog, type SaveRuleInput } from './SaveRuleDialog.js';
 
 export interface AttachSourceInput {
   kind: string;
@@ -47,6 +50,7 @@ export interface MissionWorkspaceProps {
   detail?: MissionDetail;
   preview?: PreviewWorkOrderResponse;
   mergeResult?: ApproveAndMergeResponse;
+  ruleResult?: ProposeFactoryRuleResponse;
   streaming: boolean;
   capabilities?: Capabilities;
   loading: boolean;
@@ -73,6 +77,7 @@ export interface MissionWorkspaceProps {
     repoPath: string,
     expectedHeadSha: string,
   ) => Promise<void>;
+  onProposeRule?: (input: SaveRuleInput) => Promise<void>;
 }
 
 const WORKSPACE_TABS = [
@@ -98,6 +103,7 @@ export function MissionWorkspace({
   detail,
   preview,
   mergeResult,
+  ruleResult,
   streaming,
   capabilities,
   loading,
@@ -114,6 +120,7 @@ export function MissionWorkspace({
   onSteerTask,
   onControlRollout,
   onApproveAndMerge,
+  onProposeRule,
 }: MissionWorkspaceProps) {
   const [activeTab, setActiveTab] = useState<WorkspaceTabId>('chat');
   const [chatInput, setChatInput] = useState('');
@@ -130,6 +137,7 @@ export function MissionWorkspace({
   const [approveComment, setApproveComment] = useState('Verified spec and execution plan');
   const [reviseOpen, setReviseOpen] = useState(false);
   const [reviseFeedback, setReviseFeedback] = useState('');
+  const [ruleOpen, setRuleOpen] = useState(false);
 
   const [anchorKind, setAnchorKind] = useState('diff');
   const [anchorRef, setAnchorRef] = useState('');
@@ -168,6 +176,7 @@ export function MissionWorkspace({
     mergeHint: useId(),
     chatHint: useId(),
     steerHint: useId(),
+    ruleHint: useId(),
   };
 
   const summary = detail?.summary;
@@ -203,10 +212,12 @@ export function MissionWorkspace({
   const canMergeChange = Boolean(capabilities?.canMergeChange);
   const canSteer = Boolean(capabilities?.canSteerTask);
   const canControlRollout = Boolean(capabilities?.canFleetRollout);
+  const canProposeRule = Boolean(capabilities?.canProposeRule);
   const approveHint = capabilities?.elevationHints?.['plan:approve'] ?? '';
   const mergeHint = capabilities?.elevationHints?.['change:merge'] ?? '';
   const chatHint = capabilities?.elevationHints?.['mission:chat'] ?? '';
   const steerHint = capabilities?.elevationHints?.['task:steer'] ?? '';
+  const ruleHint = capabilities?.elevationHints?.['rule:propose'] ?? '';
 
   const isTerminal =
     summary.state === MissionState.CONVERGED || summary.state === MissionState.ABORTED;
@@ -360,6 +371,17 @@ export function MissionWorkspace({
         >
           <GitMerge size={16} aria-hidden="true" /> Approve &amp; Merge
         </button>
+        {onProposeRule ? (
+          <button
+            type="button"
+            className="btn"
+            disabled={!canProposeRule || loading}
+            aria-describedby={!canProposeRule && ruleHint ? ids.ruleHint : undefined}
+            onClick={() => setRuleOpen(true)}
+          >
+            <BookPlus size={16} aria-hidden="true" /> Save as Factory Rule
+          </button>
+        ) : null}
       </div>
 
       {!canChat && chatHint ? (
@@ -376,6 +398,24 @@ export function MissionWorkspace({
         <p id={ids.mergeHint} className="field-hint">
           {mergeHint}
         </p>
+      ) : null}
+      {onProposeRule && !canProposeRule && ruleHint ? (
+        <p id={ids.ruleHint} className="field-hint">
+          {ruleHint}
+        </p>
+      ) : null}
+
+      {ruleResult ? (
+        <div role="status" className="card" style={{ marginBlockEnd: '0.75rem', borderColor: 'var(--ok)' }}>
+          <p style={{ margin: 0 }}>
+            <strong>Rule MR Proposed:</strong> <code>{ruleResult.rulePath}</code>{' '}
+            {isSafeHttpUrl(ruleResult.changeUrl) ? (
+              <a href={ruleResult.changeUrl} target="_blank" rel="noopener noreferrer">
+                Open Governance MR ↗ <ExternalLink size={14} aria-hidden="true" />
+              </a>
+            ) : null}
+          </p>
+        </div>
       ) : null}
 
       {mergeResult ? (
@@ -966,6 +1006,21 @@ export function MissionWorkspace({
           </div>
         </form>
       </dialog>
+
+      {onProposeRule ? (
+        <SaveRuleDialog
+          open={ruleOpen}
+          missionId={missionId}
+          workflowId={defaultWfId}
+          defaultRepo={defaultRepo}
+          loading={loading}
+          onSubmit={async (input) => {
+            setRuleOpen(false);
+            await onProposeRule(input);
+          }}
+          onCancel={() => setRuleOpen(false)}
+        />
+      ) : null}
     </section>
   );
 }

@@ -150,6 +150,7 @@ type Capabilities struct {
 	ReadableTenants       []string               `protobuf:"bytes,21,rep,name=readable_tenants,json=readableTenants,proto3" json:"readable_tenants,omitempty"`
 	WritableTenants       []string               `protobuf:"bytes,22,rep,name=writable_tenants,json=writableTenants,proto3" json:"writable_tenants,omitempty"`
 	ElevationHints        map[string]string      `protobuf:"bytes,23,rep,name=elevation_hints,json=elevationHints,proto3" json:"elevation_hints,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	CanProposeRule        bool                   `protobuf:"varint,24,opt,name=can_propose_rule,json=canProposeRule,proto3" json:"can_propose_rule,omitempty"`
 	unknownFields         protoimpl.UnknownFields
 	sizeCache             protoimpl.SizeCache
 }
@@ -343,6 +344,13 @@ func (x *Capabilities) GetElevationHints() map[string]string {
 		return x.ElevationHints
 	}
 	return nil
+}
+
+func (x *Capabilities) GetCanProposeRule() bool {
+	if x != nil {
+		return x.CanProposeRule
+	}
+	return false
 }
 
 type CallerIdentity struct {
@@ -793,7 +801,7 @@ var File_converge_v1_auth_proto protoreflect.FileDescriptor
 
 const file_converge_v1_auth_proto_rawDesc = "" +
 	"\n" +
-	"\x16converge/v1/auth.proto\x12\vconverge.v1\x1a\x1aconverge/v1/converge.proto\"\xc2\b\n" +
+	"\x16converge/v1/auth.proto\x12\vconverge.v1\x1a\x1aconverge/v1/converge.proto\"\xec\b\n" +
 	"\fCapabilities\x12,\n" +
 	"\x12can_create_mission\x18\x01 \x01(\bR\x10canCreateMission\x12\x19\n" +
 	"\bcan_chat\x18\x02 \x01(\bR\acanChat\x12&\n" +
@@ -818,7 +826,8 @@ const file_converge_v1_auth_proto_rawDesc = "" +
 	"\x0ewritable_teams\x18\x14 \x03(\tR\rwritableTeams\x12)\n" +
 	"\x10readable_tenants\x18\x15 \x03(\tR\x0freadableTenants\x12)\n" +
 	"\x10writable_tenants\x18\x16 \x03(\tR\x0fwritableTenants\x12V\n" +
-	"\x0felevation_hints\x18\x17 \x03(\v2-.converge.v1.Capabilities.ElevationHintsEntryR\x0eelevationHints\x1aA\n" +
+	"\x0felevation_hints\x18\x17 \x03(\v2-.converge.v1.Capabilities.ElevationHintsEntryR\x0eelevationHints\x12(\n" +
+	"\x10can_propose_rule\x18\x18 \x01(\bR\x0ecanProposeRule\x1aA\n" +
 	"\x13ElevationHintsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xa6\x05\n" +

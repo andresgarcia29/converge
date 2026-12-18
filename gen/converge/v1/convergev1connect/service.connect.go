@@ -147,6 +147,12 @@ const (
 	// ConvergeServiceSaveTemplateProcedure is the fully-qualified name of the ConvergeService's
 	// SaveTemplate RPC.
 	ConvergeServiceSaveTemplateProcedure = "/converge.v1.ConvergeService/SaveTemplate"
+	// ConvergeServiceProposeFactoryRuleProcedure is the fully-qualified name of the ConvergeService's
+	// ProposeFactoryRule RPC.
+	ConvergeServiceProposeFactoryRuleProcedure = "/converge.v1.ConvergeService/ProposeFactoryRule"
+	// ConvergeServiceEscalateRunProcedure is the fully-qualified name of the ConvergeService's
+	// EscalateRun RPC.
+	ConvergeServiceEscalateRunProcedure = "/converge.v1.ConvergeService/EscalateRun"
 )
 
 // ConvergeServiceClient is a client for the converge.v1.ConvergeService service.
@@ -189,6 +195,8 @@ type ConvergeServiceClient interface {
 	ApproveAndMerge(context.Context, *connect.Request[v1.ApproveAndMergeRequest]) (*connect.Response[v1.ApproveAndMergeResponse], error)
 	ListTemplates(context.Context, *connect.Request[v1.ListTemplatesRequest]) (*connect.Response[v1.ListTemplatesResponse], error)
 	SaveTemplate(context.Context, *connect.Request[v1.SaveTemplateRequest]) (*connect.Response[v1.SaveTemplateResponse], error)
+	ProposeFactoryRule(context.Context, *connect.Request[v1.ProposeFactoryRuleRequest]) (*connect.Response[v1.ProposeFactoryRuleResponse], error)
+	EscalateRun(context.Context, *connect.Request[v1.EscalateRunRequest]) (*connect.Response[v1.EscalateRunResponse], error)
 }
 
 // NewConvergeServiceClient constructs a client for the converge.v1.ConvergeService service. By
@@ -430,6 +438,18 @@ func NewConvergeServiceClient(httpClient connect.HTTPClient, baseURL string, opt
 			connect.WithSchema(convergeServiceMethods.ByName("SaveTemplate")),
 			connect.WithClientOptions(opts...),
 		),
+		proposeFactoryRule: connect.NewClient[v1.ProposeFactoryRuleRequest, v1.ProposeFactoryRuleResponse](
+			httpClient,
+			baseURL+ConvergeServiceProposeFactoryRuleProcedure,
+			connect.WithSchema(convergeServiceMethods.ByName("ProposeFactoryRule")),
+			connect.WithClientOptions(opts...),
+		),
+		escalateRun: connect.NewClient[v1.EscalateRunRequest, v1.EscalateRunResponse](
+			httpClient,
+			baseURL+ConvergeServiceEscalateRunProcedure,
+			connect.WithSchema(convergeServiceMethods.ByName("EscalateRun")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -473,6 +493,8 @@ type convergeServiceClient struct {
 	approveAndMerge      *connect.Client[v1.ApproveAndMergeRequest, v1.ApproveAndMergeResponse]
 	listTemplates        *connect.Client[v1.ListTemplatesRequest, v1.ListTemplatesResponse]
 	saveTemplate         *connect.Client[v1.SaveTemplateRequest, v1.SaveTemplateResponse]
+	proposeFactoryRule   *connect.Client[v1.ProposeFactoryRuleRequest, v1.ProposeFactoryRuleResponse]
+	escalateRun          *connect.Client[v1.EscalateRunRequest, v1.EscalateRunResponse]
 }
 
 // SubmitWorkOrder calls converge.v1.ConvergeService.SubmitWorkOrder.
@@ -665,6 +687,16 @@ func (c *convergeServiceClient) SaveTemplate(ctx context.Context, req *connect.R
 	return c.saveTemplate.CallUnary(ctx, req)
 }
 
+// ProposeFactoryRule calls converge.v1.ConvergeService.ProposeFactoryRule.
+func (c *convergeServiceClient) ProposeFactoryRule(ctx context.Context, req *connect.Request[v1.ProposeFactoryRuleRequest]) (*connect.Response[v1.ProposeFactoryRuleResponse], error) {
+	return c.proposeFactoryRule.CallUnary(ctx, req)
+}
+
+// EscalateRun calls converge.v1.ConvergeService.EscalateRun.
+func (c *convergeServiceClient) EscalateRun(ctx context.Context, req *connect.Request[v1.EscalateRunRequest]) (*connect.Response[v1.EscalateRunResponse], error) {
+	return c.escalateRun.CallUnary(ctx, req)
+}
+
 // ConvergeServiceHandler is an implementation of the converge.v1.ConvergeService service.
 type ConvergeServiceHandler interface {
 	SubmitWorkOrder(context.Context, *connect.Request[v1.SubmitWorkOrderRequest]) (*connect.Response[v1.SubmitWorkOrderResponse], error)
@@ -705,6 +737,8 @@ type ConvergeServiceHandler interface {
 	ApproveAndMerge(context.Context, *connect.Request[v1.ApproveAndMergeRequest]) (*connect.Response[v1.ApproveAndMergeResponse], error)
 	ListTemplates(context.Context, *connect.Request[v1.ListTemplatesRequest]) (*connect.Response[v1.ListTemplatesResponse], error)
 	SaveTemplate(context.Context, *connect.Request[v1.SaveTemplateRequest]) (*connect.Response[v1.SaveTemplateResponse], error)
+	ProposeFactoryRule(context.Context, *connect.Request[v1.ProposeFactoryRuleRequest]) (*connect.Response[v1.ProposeFactoryRuleResponse], error)
+	EscalateRun(context.Context, *connect.Request[v1.EscalateRunRequest]) (*connect.Response[v1.EscalateRunResponse], error)
 }
 
 // NewConvergeServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -942,6 +976,18 @@ func NewConvergeServiceHandler(svc ConvergeServiceHandler, opts ...connect.Handl
 		connect.WithSchema(convergeServiceMethods.ByName("SaveTemplate")),
 		connect.WithHandlerOptions(opts...),
 	)
+	convergeServiceProposeFactoryRuleHandler := connect.NewUnaryHandler(
+		ConvergeServiceProposeFactoryRuleProcedure,
+		svc.ProposeFactoryRule,
+		connect.WithSchema(convergeServiceMethods.ByName("ProposeFactoryRule")),
+		connect.WithHandlerOptions(opts...),
+	)
+	convergeServiceEscalateRunHandler := connect.NewUnaryHandler(
+		ConvergeServiceEscalateRunProcedure,
+		svc.EscalateRun,
+		connect.WithSchema(convergeServiceMethods.ByName("EscalateRun")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/converge.v1.ConvergeService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case ConvergeServiceSubmitWorkOrderProcedure:
@@ -1020,6 +1066,10 @@ func NewConvergeServiceHandler(svc ConvergeServiceHandler, opts ...connect.Handl
 			convergeServiceListTemplatesHandler.ServeHTTP(w, r)
 		case ConvergeServiceSaveTemplateProcedure:
 			convergeServiceSaveTemplateHandler.ServeHTTP(w, r)
+		case ConvergeServiceProposeFactoryRuleProcedure:
+			convergeServiceProposeFactoryRuleHandler.ServeHTTP(w, r)
+		case ConvergeServiceEscalateRunProcedure:
+			convergeServiceEscalateRunHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -1179,4 +1229,12 @@ func (UnimplementedConvergeServiceHandler) ListTemplates(context.Context, *conne
 
 func (UnimplementedConvergeServiceHandler) SaveTemplate(context.Context, *connect.Request[v1.SaveTemplateRequest]) (*connect.Response[v1.SaveTemplateResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("converge.v1.ConvergeService.SaveTemplate is not implemented"))
+}
+
+func (UnimplementedConvergeServiceHandler) ProposeFactoryRule(context.Context, *connect.Request[v1.ProposeFactoryRuleRequest]) (*connect.Response[v1.ProposeFactoryRuleResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("converge.v1.ConvergeService.ProposeFactoryRule is not implemented"))
+}
+
+func (UnimplementedConvergeServiceHandler) EscalateRun(context.Context, *connect.Request[v1.EscalateRunRequest]) (*connect.Response[v1.EscalateRunResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("converge.v1.ConvergeService.EscalateRun is not implemented"))
 }

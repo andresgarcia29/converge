@@ -43,6 +43,7 @@ message Capabilities {
   repeated string readable_tenants = 21;
   repeated string writable_tenants = 22;
   map<string, string> elevation_hints = 23;
+  bool can_propose_rule = 24;
 }
 
 message CallerIdentity {

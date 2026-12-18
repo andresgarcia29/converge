@@ -12,11 +12,16 @@ import {
   ListTemplatesResponse,
   MissionTemplate,
   type ApproveAndMergeResponse,
+  type EscalateRunResponse,
   type MissionDetail,
   type MissionSummary,
   type MissionTemplate as MissionTemplateType,
   type PreviewWorkOrderResponse,
+  type ProposeFactoryRuleResponse,
 } from './gen/converge/v1/mission_pb.js';
+import type { SaveRuleInput } from './components/SaveRuleDialog.js';
+import type { EscalateRunInput } from './components/EscalateRunDialog.js';
+import type { AnnotateScreenshotInput } from './components/VisualComparator.js';
 import type {
   ActionInboxItem,
   CatalogRepo,
@@ -79,6 +84,7 @@ export function App() {
   const [selectedDetail, setSelectedDetail] = useState<RunDetail | undefined>();
   const [selectedDiff, setSelectedDiff] = useState<RunDiff | undefined>();
   const [selectedArtifact, setSelectedArtifact] = useState<RunArtifact | undefined>();
+  const [designSpecArtifact, setDesignSpecArtifact] = useState<RunArtifact | undefined>();
   const [artifactError, setArtifactError] = useState('');
   const [streamEvents, setStreamEvents] = useState<RunEvent[]>([]);
   const [streaming, setStreaming] = useState(false);
@@ -86,6 +92,8 @@ export function App() {
   const [auditResult, setAuditResult] = useState<VerifyAuditChainResponse | undefined>();
   const [explainResult, setExplainResult] = useState<ExplainAuthzResponse | undefined>();
   const [lastSubmittedWorkflowId, setLastSubmittedWorkflowId] = useState<string | undefined>();
+  const [ruleResult, setRuleResult] = useState<ProposeFactoryRuleResponse | undefined>();
+  const [escalateResult, setEscalateResult] = useState<EscalateRunResponse | undefined>();
 
   const [missions, setMissions] = useState<MissionSummary[]>([]);
   const [templates, setTemplates] = useState<MissionTemplateType[]>([]);
@@ -887,6 +895,90 @@ export function App() {
     [reportError],
   );
 
+  const loadDesignSpec = useCallback(async (workflowId: string, artifactId: string) => {
+    setArtifactError('');
+    try {
+      const res = await convergeClient.getRunArtifact({ workflowId, artifactId });
+      const art = res.artifact;
+      if (!art || (art.contentType !== 'image/png' && art.contentType !== 'image/webp')) {
+        setArtifactError(
+          `Blocked non-raster artifact content type "${art?.contentType || 'unknown'}": only image/png and image/webp are allowed.`,
+        );
+        return;
+      }
+      setDesignSpecArtifact(art);
+      setLiveStatus(`Loaded design spec ${art.name || artifactId}.`);
+    } catch (err) {
+      setArtifactError(parseStudioError(err).message);
+    }
+  }, []);
+
+  const handleProposeRule = useCallback(
+    async (input: SaveRuleInput) => {
+      setLoading(true);
+      setErrorBanner('');
+      try {
+        const res = await convergeClient.proposeFactoryRule(input);
+        setRuleResult(res);
+        setLiveStatus(`Proposed governance rule ${res.rulePath}.`);
+      } catch (err) {
+        reportError(err);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [reportError],
+  );
+
+  const handleEscalateRun = useCallback(
+    async (input: EscalateRunInput) => {
+      setLoading(true);
+      setErrorBanner('');
+      try {
+        const res = await convergeClient.escalateRun(input);
+        setEscalateResult(res);
+        setLiveStatus(`Escalated run to ${res.appliedRung?.id || 'next'} (${res.newWorkflowId}).`);
+      } catch (err) {
+        reportError(err);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [reportError],
+  );
+
+  const handleAnnotateScreenshot = useCallback(
+    async (input: AnnotateScreenshotInput) => {
+      setLoading(true);
+      setErrorBanner('');
+      try {
+        if (input.missionId) {
+          await convergeClient.createReviewThread({
+            missionId: input.missionId,
+            workflowId: input.workflowId,
+            anchorKind: 'screenshot',
+            anchorRef: input.anchorRef,
+            body: input.body,
+          });
+        }
+        if (input.alsoSteer && input.missionId) {
+          await convergeClient.steerTask({
+            missionId: input.missionId,
+            workflowId: input.workflowId,
+            expectedHeadSha: input.expectedHeadSha,
+            instructions: `${input.anchorRef}: ${input.body}`,
+          });
+        }
+        setLiveStatus(`Annotated screenshot at ${input.anchorRef}.`);
+      } catch (err) {
+        reportError(err);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [reportError],
+  );
+
   const flags = summary?.controlFlags;
   const identityLabel = identity ? `${identity.email || identity.id || 'anonymous'} (${identity.globalRoles[0] || 'scoped'})` : 'Unauthenticated';
   const regionLabel = identity?.cellRegion || 'single-cell';
@@ -982,6 +1074,7 @@ export function App() {
                 detail={selectedMission}
                 preview={missionPreview}
                 mergeResult={missionMergeResult}
+                ruleResult={ruleResult}
                 streaming={missionStreaming}
                 capabilities={identity?.capabilities}
                 loading={loading}
@@ -1001,6 +1094,7 @@ export function App() {
                 onSteerTask={handleSteerTask}
                 onControlRollout={handleControlRollout}
                 onApproveAndMerge={handleApproveAndMerge}
+                onProposeRule={handleProposeRule}
               />
             ) : null}
           </div>
@@ -1019,22 +1113,30 @@ export function App() {
                 detail={selectedDetail}
                 diff={selectedDiff}
                 artifact={selectedArtifact}
+                designSpecArtifact={designSpecArtifact}
                 artifactError={artifactError}
                 events={streamEvents}
                 streaming={streaming}
                 auditResult={auditResult}
+                ruleResult={ruleResult}
+                escalateResult={escalateResult}
                 capabilities={identity?.capabilities}
                 loading={loading}
                 onClose={() => {
                   streamAbortRef.current?.abort();
                   setSelectedDetail(undefined);
+                  setDesignSpecArtifact(undefined);
                 }}
                 onLoadDiff={(wfId) => void loadDiff(wfId)}
                 onLoadArtifact={(wfId, artId) => void loadArtifact(wfId, artId)}
+                onLoadDesignSpec={(wfId, artId) => void loadDesignSpec(wfId, artId)}
                 onStartStream={(wfId, afterSeq) => void startStream(wfId, afterSeq)}
                 onVerifyAudit={() => void handleVerifyAudit('', 100)}
                 onAbortTask={handleAbortTask}
                 onRedactContent={handleRedactContent}
+                onProposeRule={handleProposeRule}
+                onEscalateRun={handleEscalateRun}
+                onAnnotateScreenshot={handleAnnotateScreenshot}
               />
             ) : null}
           </div>
@@ -1057,22 +1159,30 @@ export function App() {
                 detail={selectedDetail}
                 diff={selectedDiff}
                 artifact={selectedArtifact}
+                designSpecArtifact={designSpecArtifact}
                 artifactError={artifactError}
                 events={streamEvents}
                 streaming={streaming}
                 auditResult={auditResult}
+                ruleResult={ruleResult}
+                escalateResult={escalateResult}
                 capabilities={identity?.capabilities}
                 loading={loading}
                 onClose={() => {
                   streamAbortRef.current?.abort();
                   setSelectedDetail(undefined);
+                  setDesignSpecArtifact(undefined);
                 }}
                 onLoadDiff={(wfId) => void loadDiff(wfId)}
                 onLoadArtifact={(wfId, artId) => void loadArtifact(wfId, artId)}
+                onLoadDesignSpec={(wfId, artId) => void loadDesignSpec(wfId, artId)}
                 onStartStream={(wfId, afterSeq) => void startStream(wfId, afterSeq)}
                 onVerifyAudit={() => void handleVerifyAudit('', 100)}
                 onAbortTask={handleAbortTask}
                 onRedactContent={handleRedactContent}
+                onProposeRule={handleProposeRule}
+                onEscalateRun={handleEscalateRun}
+                onAnnotateScreenshot={handleAnnotateScreenshot}
               />
             ) : null}
           </div>

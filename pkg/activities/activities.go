@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -160,6 +161,7 @@ type Activities struct {
 	Stream                   index.StreamBroker
 	MissionIndex             index.MissionIndex
 	MissionStream            index.MissionStreamBroker
+	Milestones               MilestoneNotifier
 	OnAudit                  func(rec AuditRecord)
 	OnAutoMergeDenial        func(reason string)
 	OnSandboxComplete        func(res converge.SandboxResult, err error)
@@ -655,4 +657,77 @@ func (a *Activities) AppendMissionEvent(ctx context.Context, req AppendMissionEv
 		_ = a.MissionStream.PublishMission(ctx, req.MissionID, msg)
 	}
 	return nil
+}
+
+// MilestoneStage bounds the lifecycle stages emitted by the 1-way zero-PII MilestoneNotifier.
+type MilestoneStage string
+
+const (
+	MilestoneStagePlanReady MilestoneStage = "PLAN_READY"
+	MilestoneStageEscalated MilestoneStage = "ESCALATED"
+	MilestoneStageMerged    MilestoneStage = "MERGED"
+	MilestoneStageConverged MilestoneStage = "CONVERGED"
+)
+
+// MilestoneEvent is a strict Class B notification payload containing zero free-text PII/PHI.
+type MilestoneEvent struct {
+	EventID    string         `json:"eventId"`
+	MissionID  string         `json:"missionId,omitempty"`
+	WorkflowID string         `json:"workflowId,omitempty"`
+	RepoPath   string         `json:"repoPath,omitempty"`
+	Stage      MilestoneStage `json:"stage"`
+	Outcome    string         `json:"outcome,omitempty"`
+	DataRegion string         `json:"dataRegion,omitempty"`
+	StudioURL  string         `json:"studioUrl,omitempty"`
+	ChangeURL  string         `json:"changeUrl,omitempty"`
+	OccurredAt time.Time      `json:"occurredAt"`
+}
+
+// MilestoneNotifier delivers 1-way zero-PII lifecycle events to external notification sinks.
+type MilestoneNotifier interface {
+	NotifyMilestone(ctx context.Context, ev MilestoneEvent) error
+}
+
+// NotifyMilestone emits a validated zero-PII milestone notification (no-op when Milestones == nil).
+func (a *Activities) NotifyMilestone(ctx context.Context, ev MilestoneEvent) error {
+	switch ev.Stage {
+	case MilestoneStagePlanReady, MilestoneStageEscalated, MilestoneStageMerged, MilestoneStageConverged:
+	default:
+		return temporal.NewNonRetryableApplicationError(
+			fmt.Sprintf("invalid milestone stage %q", ev.Stage),
+			"ERR_MILESTONE_INVALID",
+			nil,
+		)
+	}
+	if strings.TrimSpace(ev.WorkflowID) == "" && strings.TrimSpace(ev.MissionID) == "" {
+		return temporal.NewNonRetryableApplicationError(
+			"milestone event requires workflowId or missionId",
+			"ERR_MILESTONE_INVALID",
+			nil,
+		)
+	}
+	ev.StudioURL = sanitizeMilestoneURL(ev.StudioURL)
+	ev.ChangeURL = sanitizeMilestoneURL(ev.ChangeURL)
+	if ev.OccurredAt.IsZero() {
+		ev.OccurredAt = time.Now().UTC()
+	}
+	if a.Milestones == nil {
+		return nil
+	}
+	return a.Milestones.NotifyMilestone(ctx, ev)
+}
+
+func sanitizeMilestoneURL(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	u.User = nil
+	u.RawQuery = ""
+	u.Fragment = ""
+	return u.String()
 }

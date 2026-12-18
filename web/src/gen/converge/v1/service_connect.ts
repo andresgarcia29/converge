@@ -7,7 +7,7 @@ import { AbortChangeRequest, AbortChangeResponse, AbortTaskRequest, AbortTaskRes
 import { MethodKind } from "@bufbuild/protobuf";
 import { ExplainAuthzRequest, ExplainAuthzResponse, GetCallerIdentityRequest, GetCallerIdentityResponse } from "./auth_pb.js";
 import { GetFactorySummaryRequest, GetFactorySummaryResponse, GetRunArtifactRequest, GetRunArtifactResponse, GetRunDetailRequest, GetRunDetailResponse, GetRunDiffRequest, GetRunDiffResponse, ListActionInboxRequest, ListActionInboxResponse, ListCatalogReposRequest, ListCatalogReposResponse, ListLeasesRequest, ListLeasesResponse, ListRunsRequest, ListRunsResponse, RedactMissionContentRequest, RedactMissionContentResponse, ResetCanaryCircuitRequest, ResetCanaryCircuitResponse, SetControlFlagsRequest, SetControlFlagsResponse, VerifyAuditChainRequest, VerifyAuditChainResponse, WatchRunEventsRequest, WatchRunEventsResponse } from "./studio_pb.js";
-import { AnswerClarificationRequest, AnswerClarificationResponse, ApproveAndMergeRequest, ApproveAndMergeResponse, ApprovePlanRequest, ApprovePlanResponse, AttachMissionSourceRequest, AttachMissionSourceResponse, ControlRolloutRequest, ControlRolloutResponse, CreateMissionRequest, CreateMissionResponse, CreateReviewThreadRequest, CreateReviewThreadResponse, GetMissionDetailRequest, GetMissionDetailResponse, ListMissionsRequest, ListMissionsResponse, ListTemplatesRequest, ListTemplatesResponse, MarkMissionReadyRequest, MarkMissionReadyResponse, PreviewWorkOrderRequest, PreviewWorkOrderResponse, RevisePlanRequest, RevisePlanResponse, SaveTemplateRequest, SaveTemplateResponse, SendMissionChatRequest, SendMissionChatResponse, SteerTaskRequest, SteerTaskResponse, WatchMissionRequest, WatchMissionResponse } from "./mission_pb.js";
+import { AnswerClarificationRequest, AnswerClarificationResponse, ApproveAndMergeRequest, ApproveAndMergeResponse, ApprovePlanRequest, ApprovePlanResponse, AttachMissionSourceRequest, AttachMissionSourceResponse, ControlRolloutRequest, ControlRolloutResponse, CreateMissionRequest, CreateMissionResponse, CreateReviewThreadRequest, CreateReviewThreadResponse, EscalateRunRequest, EscalateRunResponse, GetMissionDetailRequest, GetMissionDetailResponse, ListMissionsRequest, ListMissionsResponse, ListTemplatesRequest, ListTemplatesResponse, MarkMissionReadyRequest, MarkMissionReadyResponse, PreviewWorkOrderRequest, PreviewWorkOrderResponse, ProposeFactoryRuleRequest, ProposeFactoryRuleResponse, RevisePlanRequest, RevisePlanResponse, SaveTemplateRequest, SaveTemplateResponse, SendMissionChatRequest, SendMissionChatResponse, SteerTaskRequest, SteerTaskResponse, WatchMissionRequest, WatchMissionResponse } from "./mission_pb.js";
 
 /**
  * ConvergeService exposes typed ConnectRPC (HTTP/JSON + binary Protobuf) operations
@@ -359,6 +359,24 @@ export const ConvergeService = {
       name: "SaveTemplate",
       I: SaveTemplateRequest,
       O: SaveTemplateResponse,
+      kind: MethodKind.Unary,
+    },
+    /**
+     * @generated from rpc converge.v1.ConvergeService.ProposeFactoryRule
+     */
+    proposeFactoryRule: {
+      name: "ProposeFactoryRule",
+      I: ProposeFactoryRuleRequest,
+      O: ProposeFactoryRuleResponse,
+      kind: MethodKind.Unary,
+    },
+    /**
+     * @generated from rpc converge.v1.ConvergeService.EscalateRun
+     */
+    escalateRun: {
+      name: "EscalateRun",
+      I: EscalateRunRequest,
+      O: EscalateRunResponse,
       kind: MethodKind.Unary,
     },
   }

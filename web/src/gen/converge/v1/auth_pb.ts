@@ -190,6 +190,11 @@ export class Capabilities extends Message<Capabilities> {
    */
   elevationHints: { [key: string]: string } = {};
 
+  /**
+   * @generated from field: bool can_propose_rule = 24;
+   */
+  canProposeRule = false;
+
   constructor(data?: PartialMessage<Capabilities>) {
     super();
     proto3.util.initPartial(data, this);
@@ -221,6 +226,7 @@ export class Capabilities extends Message<Capabilities> {
     { no: 21, name: "readable_tenants", kind: "scalar", T: 9 /* ScalarType.STRING */, repeated: true },
     { no: 22, name: "writable_tenants", kind: "scalar", T: 9 /* ScalarType.STRING */, repeated: true },
     { no: 23, name: "elevation_hints", kind: "map", K: 9 /* ScalarType.STRING */, V: {kind: "scalar", T: 9 /* ScalarType.STRING */} },
+    { no: 24, name: "can_propose_rule", kind: "scalar", T: 8 /* ScalarType.BOOL */ },
   ]);
 
   static fromBinary(bytes: Uint8Array, options?: Partial<BinaryReadOptions>): Capabilities {

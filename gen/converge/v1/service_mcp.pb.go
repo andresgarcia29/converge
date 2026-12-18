@@ -45,6 +45,8 @@ type ConvergeServiceMCPHandler interface {
 	ApproveAndMerge(ctx context.Context, req *ApproveAndMergeRequest) (*ApproveAndMergeResponse, error)
 	ListTemplates(ctx context.Context, req *ListTemplatesRequest) (*ListTemplatesResponse, error)
 	SaveTemplate(ctx context.Context, req *SaveTemplateRequest) (*SaveTemplateResponse, error)
+	ProposeFactoryRule(ctx context.Context, req *ProposeFactoryRuleRequest) (*ProposeFactoryRuleResponse, error)
+	EscalateRun(ctx context.Context, req *EscalateRunRequest) (*EscalateRunResponse, error)
 }
 
 const ConvergeService_SubmitWorkOrderName = "ConvergeService_SubmitWorkOrder"
@@ -226,6 +228,16 @@ const ConvergeService_SaveTemplateName = "ConvergeService_SaveTemplate"
 const ConvergeService_SaveTemplateDescription = ""
 
 var ConvergeService_SaveTemplateSchema = []byte("{\"type\":\"object\",\"properties\":{\"template\":{\"additionalProperties\":false,\"properties\":{\"createdBy\":{\"type\":\"string\"},\"defaultTier\":{\"enum\":[\"AUTONOMY_TIER_UNSPECIFIED\",\"AUTONOMY_TIER_0_AUTOMATED\",\"AUTONOMY_TIER_1_SCOPED\",\"AUTONOMY_TIER_2_MULTI_REPO\",\"AUTONOMY_TIER_3_HIGH_ASSURANCE\"],\"type\":\"string\"},\"description\":{\"type\":\"string\"},\"id\":{\"type\":\"string\"},\"lane\":{\"enum\":[\"MISSION_LANE_UNSPECIFIED\",\"MISSION_LANE_FAST\",\"MISSION_LANE_SPEC\",\"MISSION_LANE_HIGH_ASSURANCE\"],\"type\":\"string\"},\"name\":{\"type\":\"string\"},\"promptTemplate\":{\"type\":\"string\"},\"targetRepos\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"updatedAt\":{\"description\":\"RFC 3339 timestamp\",\"format\":\"date-time\",\"title\":\"Timestamp\",\"type\":\"string\"}},\"title\":\"MissionTemplate\",\"type\":\"object\"}},\"additionalProperties\":false}")
+
+const ConvergeService_ProposeFactoryRuleName = "ConvergeService_ProposeFactoryRule"
+const ConvergeService_ProposeFactoryRuleDescription = ""
+
+var ConvergeService_ProposeFactoryRuleSchema = []byte("{\"type\":\"object\",\"properties\":{\"category\":{\"type\":\"string\"},\"missionId\":{\"type\":\"string\"},\"rationale\":{\"type\":\"string\"},\"ruleMarkdown\":{\"type\":\"string\"},\"targetRepo\":{\"type\":\"string\"},\"title\":{\"type\":\"string\"},\"workflowId\":{\"type\":\"string\"}},\"additionalProperties\":false}")
+
+const ConvergeService_EscalateRunName = "ConvergeService_EscalateRun"
+const ConvergeService_EscalateRunDescription = ""
+
+var ConvergeService_EscalateRunSchema = []byte("{\"type\":\"object\",\"properties\":{\"budgetTopUpCentsUsd\":{\"type\":\"integer\"},\"reason\":{\"type\":\"string\"},\"targetRungId\":{\"type\":\"string\"},\"workflowId\":{\"type\":\"string\"}},\"additionalProperties\":false}")
 
 func RegisterConvergeServiceMCP(registry mcpruntime.Registry, handler ConvergeServiceMCPHandler, opts ...mcpruntime.Option) {
 	if tr, ok := registry.(*mcpruntime.ToolRegistry); ok {
@@ -768,6 +780,36 @@ func RegisterConvergeServiceMCP(registry mcpruntime.Registry, handler ConvergeSe
 			return mcpruntime.InvalidParamsError(err), nil
 		}
 		resp, err := handler.SaveTemplate(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_ProposeFactoryRuleDescription,
+		InputSchema: json.RawMessage(ConvergeService_ProposeFactoryRuleSchema),
+		Name:        ConvergeService_ProposeFactoryRuleName,
+	}, cfg.WrapHandler(ConvergeService_ProposeFactoryRuleName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input ProposeFactoryRuleRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.ProposeFactoryRule(ctx, &input)
+		if err != nil {
+			return connectbridge.MapConnectError(err), nil
+		}
+		return mcpruntime.MarshalToolResult(resp)
+	}))
+	registry.Register(mcpruntime.ToolDefinition{
+		Description: ConvergeService_EscalateRunDescription,
+		InputSchema: json.RawMessage(ConvergeService_EscalateRunSchema),
+		Name:        ConvergeService_EscalateRunName,
+	}, cfg.WrapHandler(ConvergeService_EscalateRunName, func(ctx context.Context, req mcpruntime.ToolRequest) (*mcpruntime.CallToolResult, error) {
+		var input EscalateRunRequest
+		if err := mcpruntime.UnmarshalToolInput(req, &input); err != nil {
+			return mcpruntime.InvalidParamsError(err), nil
+		}
+		resp, err := handler.EscalateRun(ctx, &input)
 		if err != nil {
 			return connectbridge.MapConnectError(err), nil
 		}

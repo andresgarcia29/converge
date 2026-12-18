@@ -224,6 +224,14 @@ func (b *serverMCPBridge) SaveTemplate(ctx context.Context, req *convergev1.Save
 	return callMCP(ctx, b.authToken, req, b.srv.SaveTemplate)
 }
 
+func (b *serverMCPBridge) ProposeFactoryRule(ctx context.Context, req *convergev1.ProposeFactoryRuleRequest) (*convergev1.ProposeFactoryRuleResponse, error) {
+	return callMCP(ctx, b.authToken, req, b.srv.ProposeFactoryRule)
+}
+
+func (b *serverMCPBridge) EscalateRun(ctx context.Context, req *convergev1.EscalateRunRequest) (*convergev1.EscalateRunResponse, error) {
+	return callMCP(ctx, b.authToken, req, b.srv.EscalateRun)
+}
+
 // MCPHandler adapts Server onto the generated convergev1.ConvergeServiceMCPHandler interface.
 func (s *Server) MCPHandler(authToken string) convergev1.ConvergeServiceMCPHandler {
 	return &serverMCPBridge{srv: s, authToken: authToken}

@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
-import { ExternalLink, ShieldAlert, Trash2, X } from 'lucide-react';
+import { ArrowUpCircle, BookPlus, ExternalLink, ShieldAlert, Trash2, X } from 'lucide-react';
 import type { Capabilities } from '../gen/converge/v1/auth_pb.js';
+import type { EscalateRunResponse, ProposeFactoryRuleResponse } from '../gen/converge/v1/mission_pb.js';
 import type {
   RunArtifact,
   RunDetail,
@@ -8,26 +9,36 @@ import type {
   RunEvent,
   VerifyAuditChainResponse,
 } from '../gen/converge/v1/studio_pb.js';
-import { bytesToBase64, formatTimestamp, isSafeHttpUrl } from '../api/client.js';
+import { formatTimestamp, isSafeHttpUrl } from '../api/client.js';
 import { ConfirmDialog } from './ConfirmDialog.js';
+import { EscalateRunDialog, type EscalateRunInput } from './EscalateRunDialog.js';
+import { SaveRuleDialog, type SaveRuleInput } from './SaveRuleDialog.js';
+import { VisualComparator, type AnnotateScreenshotInput } from './VisualComparator.js';
 
 export interface RunWorkbenchProps {
   detail?: RunDetail;
   diff?: RunDiff;
   artifact?: RunArtifact;
+  designSpecArtifact?: RunArtifact;
   artifactError?: string;
   events: RunEvent[];
   streaming: boolean;
   auditResult?: VerifyAuditChainResponse;
+  ruleResult?: ProposeFactoryRuleResponse;
+  escalateResult?: EscalateRunResponse;
   capabilities?: Capabilities;
   loading: boolean;
   onClose: () => void;
   onLoadDiff: (workflowId: string) => void;
   onLoadArtifact: (workflowId: string, artifactId: string) => void;
+  onLoadDesignSpec?: (workflowId: string, artifactId: string) => void;
   onStartStream: (workflowId: string, afterSeq: bigint) => void;
   onVerifyAudit: () => void;
   onAbortTask: (workflowId: string, reason: string) => Promise<void>;
   onRedactContent: (targetId: string, reason: string) => Promise<void>;
+  onProposeRule?: (input: SaveRuleInput) => Promise<void>;
+  onEscalateRun?: (input: EscalateRunInput) => Promise<void>;
+  onAnnotateScreenshot?: (input: AnnotateScreenshotInput) => Promise<void>;
 }
 
 const WORKBENCH_TABS = [
@@ -44,30 +55,43 @@ export function RunWorkbench({
   detail,
   diff,
   artifact,
+  designSpecArtifact,
   artifactError,
   events,
   streaming,
   auditResult,
+  ruleResult,
+  escalateResult,
   capabilities,
   loading,
   onClose,
   onLoadDiff,
   onLoadArtifact,
+  onLoadDesignSpec,
   onStartStream,
   onVerifyAudit,
   onAbortTask,
   onRedactContent,
+  onProposeRule,
+  onEscalateRun,
+  onAnnotateScreenshot,
 }: RunWorkbenchProps) {
   const [activeTab, setActiveTab] = useState<TabId>('diff');
   const [artifactIdInput, setArtifactIdInput] = useState('preview-shot');
+  const [designIdInput, setDesignIdInput] = useState('');
   const [confirmKind, setConfirmKind] = useState<'abort' | 'redact' | null>(null);
   const [confirmReason, setConfirmReason] = useState('');
+  const [ruleDlgOpen, setRuleDlgOpen] = useState(false);
+  const [escalateDlgOpen, setEscalateDlgOpen] = useState(false);
   const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
 
   const baseId = useId();
   const abortHintId = useId();
   const redactHintId = useId();
+  const ruleHintId = useId();
+  const steerHintId = useId();
   const artifactFieldId = useId();
+  const designFieldId = useId();
 
   const summary = detail?.summary;
   const wfId = summary?.workflowId ?? '';
@@ -90,8 +114,12 @@ export function RunWorkbench({
 
   const canAbort = Boolean(capabilities?.canAbortTask);
   const canRedact = Boolean(capabilities?.canRedactContent) && !summary.contentRedacted;
+  const canProposeRule = Boolean(capabilities?.canProposeRule);
+  const canSteer = Boolean(capabilities?.canSteerTask);
   const abortHint = capabilities?.elevationHints?.['task:abort'] ?? '';
   const redactHint = capabilities?.elevationHints?.['mission:redact'] ?? '';
+  const ruleHint = capabilities?.elevationHints?.['rule:propose'] ?? '';
+  const steerHint = capabilities?.elevationHints?.['task:steer'] ?? '';
 
   const fenceRows = [
     ...(detail.mergeGates ?? []),
@@ -249,7 +277,69 @@ export function RunWorkbench({
             {redactHint}
           </span>
         ) : null}
+
+        {onProposeRule ? (
+          <>
+            <button
+              type="button"
+              className="btn"
+              disabled={!canProposeRule || loading}
+              aria-describedby={!canProposeRule && ruleHint ? ruleHintId : undefined}
+              onClick={() => setRuleDlgOpen(true)}
+            >
+              <BookPlus size={16} aria-hidden="true" /> Save as Factory Rule
+            </button>
+            {!canProposeRule && ruleHint ? (
+              <span id={ruleHintId} className="field-hint">
+                {ruleHint}
+              </span>
+            ) : null}
+          </>
+        ) : null}
+
+        {onEscalateRun ? (
+          <>
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={!canSteer || loading}
+              aria-describedby={!canSteer && steerHint ? steerHintId : undefined}
+              onClick={() => setEscalateDlgOpen(true)}
+            >
+              <ArrowUpCircle size={16} aria-hidden="true" /> Escalate Model/Driver
+            </button>
+            {!canSteer && steerHint ? (
+              <span id={steerHintId} className="field-hint">
+                {steerHint}
+              </span>
+            ) : null}
+          </>
+        ) : null}
       </div>
+
+      {ruleResult ? (
+        <div role="status" className="card" style={{ marginBlockStart: '0.75rem', borderColor: 'var(--ok)' }}>
+          <p style={{ margin: 0 }}>
+            <strong>Rule MR Proposed:</strong> <code>{ruleResult.rulePath}</code> (branch{' '}
+            <code>{ruleResult.branch}</code>){' '}
+            {isSafeHttpUrl(ruleResult.changeUrl) ? (
+              <a href={ruleResult.changeUrl} target="_blank" rel="noopener noreferrer">
+                Open Governance MR ↗ <ExternalLink size={14} aria-hidden="true" />
+              </a>
+            ) : null}
+          </p>
+        </div>
+      ) : null}
+
+      {escalateResult ? (
+        <div role="status" className="card" style={{ marginBlockStart: '0.75rem', borderColor: 'var(--accent)' }}>
+          <p style={{ margin: 0 }}>
+            <strong>Escalated Run Launched:</strong> <code>{escalateResult.newWorkflowId}</code> (rung{' '}
+            <strong>{escalateResult.appliedRung?.id || 'next'}</strong>, budget{' '}
+            {escalateResult.effectiveBudgetCentsUsd}¢)
+          </p>
+        </div>
+      ) : null}
 
       <div role="tablist" aria-label="Run inspection views" className="workbench-tablist">
         {WORKBENCH_TABS.map((tab, idx) => {
@@ -425,25 +515,79 @@ export function RunWorkbench({
           >
             Load Artifact
           </button>
+          {onLoadDesignSpec ? (
+            <>
+              <div className="field">
+                <label htmlFor={designFieldId}>Design Spec ID (PNG/WebP)</label>
+                <input
+                  id={designFieldId}
+                  type="text"
+                  value={designIdInput}
+                  onChange={(e) => setDesignIdInput(e.target.value)}
+                  placeholder="design-spec-shot"
+                />
+              </div>
+              <button
+                type="button"
+                className="btn"
+                disabled={loading || !designIdInput.trim()}
+                onClick={() => onLoadDesignSpec(wfId, designIdInput.trim())}
+              >
+                Load Design Spec
+              </button>
+            </>
+          ) : null}
         </div>
         {artifactError ? (
           <div role="alert" className="alert-banner">
             {artifactError}
           </div>
         ) : null}
-        {artifact && (artifact.contentType === 'image/png' || artifact.contentType === 'image/webp') ? (
-          <figure>
-            <img
-              className="artifact-img"
-              src={`data:${artifact.contentType};base64,${bytesToBase64(artifact.data)}`}
-              alt={`${artifact.name || artifact.artifactId} screenshot for run ${wfId}`}
-            />
-            <figcaption className="field-hint">
-              {artifact.name} ({artifact.contentType}, SHA-256: {artifact.sha256 || 'n/a'})
-            </figcaption>
-          </figure>
+        {(artifact && (artifact.contentType === 'image/png' || artifact.contentType === 'image/webp')) ||
+        (designSpecArtifact &&
+          (designSpecArtifact.contentType === 'image/png' ||
+            designSpecArtifact.contentType === 'image/webp')) ? (
+          <VisualComparator
+            workflowId={wfId}
+            missionId={summary.missionId}
+            previewUrl={summary.previewUrl}
+            expectedHeadSha={summary.headSha}
+            designSpecArtifact={designSpecArtifact}
+            previewArtifact={artifact}
+            canSteerTask={canSteer}
+            loading={loading}
+            onAnnotateScreenshot={onAnnotateScreenshot}
+          />
         ) : null}
       </div>
+
+      {onProposeRule ? (
+        <SaveRuleDialog
+          open={ruleDlgOpen}
+          missionId={summary.missionId}
+          workflowId={wfId}
+          defaultRepo={summary.repoPath}
+          loading={loading}
+          onSubmit={async (input) => {
+            setRuleDlgOpen(false);
+            await onProposeRule(input);
+          }}
+          onCancel={() => setRuleDlgOpen(false)}
+        />
+      ) : null}
+
+      {onEscalateRun ? (
+        <EscalateRunDialog
+          open={escalateDlgOpen}
+          workflowId={wfId}
+          loading={loading}
+          onSubmit={async (input) => {
+            setEscalateDlgOpen(false);
+            await onEscalateRun(input);
+          }}
+          onCancel={() => setEscalateDlgOpen(false)}
+        />
+      ) : null}
 
       <ConfirmDialog
         open={confirmKind === 'abort'}

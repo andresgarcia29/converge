@@ -18,6 +18,7 @@ import (
 	convergeclient "github.com/divergedev/converge/pkg/client"
 	"github.com/divergedev/converge/pkg/converge"
 	"github.com/divergedev/converge/pkg/dlp"
+	"github.com/divergedev/converge/pkg/driver"
 	"github.com/divergedev/converge/pkg/index"
 	"github.com/divergedev/converge/pkg/ingest"
 	"github.com/divergedev/converge/pkg/planner"
@@ -98,6 +99,9 @@ type Config struct {
 	SpecPlanner         planner.SpecPlanner
 	MergeExecutor       MergeExecutor
 	DAGPlanner          DAGPlanner
+	RuleProposer        RuleProposer
+	EscalationLadder    *driver.EscalationLadder
+	RunEscalator        RunEscalator
 	PreflightChecks     []TaskPreflightCheck
 	MaxBodyBytes        int64
 }

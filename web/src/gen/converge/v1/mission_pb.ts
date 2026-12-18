@@ -2736,3 +2736,314 @@ export class SaveTemplateResponse extends Message<SaveTemplateResponse> {
   }
 }
 
+/**
+ * @generated from message converge.v1.ProposeFactoryRuleRequest
+ */
+export class ProposeFactoryRuleRequest extends Message<ProposeFactoryRuleRequest> {
+  /**
+   * @generated from field: string mission_id = 1;
+   */
+  missionId = "";
+
+  /**
+   * @generated from field: string workflow_id = 2;
+   */
+  workflowId = "";
+
+  /**
+   * @generated from field: string title = 3;
+   */
+  title = "";
+
+  /**
+   * @generated from field: string category = 4;
+   */
+  category = "";
+
+  /**
+   * @generated from field: string rule_markdown = 5;
+   */
+  ruleMarkdown = "";
+
+  /**
+   * @generated from field: string target_repo = 6;
+   */
+  targetRepo = "";
+
+  /**
+   * @generated from field: string rationale = 7;
+   */
+  rationale = "";
+
+  constructor(data?: PartialMessage<ProposeFactoryRuleRequest>) {
+    super();
+    proto3.util.initPartial(data, this);
+  }
+
+  static readonly runtime: typeof proto3 = proto3;
+  static readonly typeName = "converge.v1.ProposeFactoryRuleRequest";
+  static readonly fields: FieldList = proto3.util.newFieldList(() => [
+    { no: 1, name: "mission_id", kind: "scalar", T: 9 /* ScalarType.STRING */ },
+    { no: 2, name: "workflow_id", kind: "scalar", T: 9 /* ScalarType.STRING */ },
+    { no: 3, name: "title", kind: "scalar", T: 9 /* ScalarType.STRING */ },
+    { no: 4, name: "category", kind: "scalar", T: 9 /* ScalarType.STRING */ },
+    { no: 5, name: "rule_markdown", kind: "scalar", T: 9 /* ScalarType.STRING */ },
+    { no: 6, name: "target_repo", kind: "scalar", T: 9 /* ScalarType.STRING */ },
+    { no: 7, name: "rationale", kind: "scalar", T: 9 /* ScalarType.STRING */ },
+  ]);
+
+  static fromBinary(bytes: Uint8Array, options?: Partial<BinaryReadOptions>): ProposeFactoryRuleRequest {
+    return new ProposeFactoryRuleRequest().fromBinary(bytes, options);
+  }
+
+  static fromJson(jsonValue: JsonValue, options?: Partial<JsonReadOptions>): ProposeFactoryRuleRequest {
+    return new ProposeFactoryRuleRequest().fromJson(jsonValue, options);
+  }
+
+  static fromJsonString(jsonString: string, options?: Partial<JsonReadOptions>): ProposeFactoryRuleRequest {
+    return new ProposeFactoryRuleRequest().fromJsonString(jsonString, options);
+  }
+
+  static equals(a: ProposeFactoryRuleRequest | PlainMessage<ProposeFactoryRuleRequest> | undefined, b: ProposeFactoryRuleRequest | PlainMessage<ProposeFactoryRuleRequest> | undefined): boolean {
+    return proto3.util.equals(ProposeFactoryRuleRequest, a, b);
+  }
+}
+
+/**
+ * @generated from message converge.v1.ProposeFactoryRuleResponse
+ */
+export class ProposeFactoryRuleResponse extends Message<ProposeFactoryRuleResponse> {
+  /**
+   * @generated from field: string change_id = 1;
+   */
+  changeId = "";
+
+  /**
+   * @generated from field: string change_url = 2;
+   */
+  changeUrl = "";
+
+  /**
+   * @generated from field: string branch = 3;
+   */
+  branch = "";
+
+  /**
+   * @generated from field: string rule_path = 4;
+   */
+  rulePath = "";
+
+  constructor(data?: PartialMessage<ProposeFactoryRuleResponse>) {
+    super();
+    proto3.util.initPartial(data, this);
+  }
+
+  static readonly runtime: typeof proto3 = proto3;
+  static readonly typeName = "converge.v1.ProposeFactoryRuleResponse";
+  static readonly fields: FieldList = proto3.util.newFieldList(() => [
+    { no: 1, name: "change_id", kind: "scalar", T: 9 /* ScalarType.STRING */ },
+    { no: 2, name: "change_url", kind: "scalar", T: 9 /* ScalarType.STRING */ },
+    { no: 3, name: "branch", kind: "scalar", T: 9 /* ScalarType.STRING */ },
+    { no: 4, name: "rule_path", kind: "scalar", T: 9 /* ScalarType.STRING */ },
+  ]);
+
+  static fromBinary(bytes: Uint8Array, options?: Partial<BinaryReadOptions>): ProposeFactoryRuleResponse {
+    return new ProposeFactoryRuleResponse().fromBinary(bytes, options);
+  }
+
+  static fromJson(jsonValue: JsonValue, options?: Partial<JsonReadOptions>): ProposeFactoryRuleResponse {
+    return new ProposeFactoryRuleResponse().fromJson(jsonValue, options);
+  }
+
+  static fromJsonString(jsonString: string, options?: Partial<JsonReadOptions>): ProposeFactoryRuleResponse {
+    return new ProposeFactoryRuleResponse().fromJsonString(jsonString, options);
+  }
+
+  static equals(a: ProposeFactoryRuleResponse | PlainMessage<ProposeFactoryRuleResponse> | undefined, b: ProposeFactoryRuleResponse | PlainMessage<ProposeFactoryRuleResponse> | undefined): boolean {
+    return proto3.util.equals(ProposeFactoryRuleResponse, a, b);
+  }
+}
+
+/**
+ * @generated from message converge.v1.EscalationRungInfo
+ */
+export class EscalationRungInfo extends Message<EscalationRungInfo> {
+  /**
+   * @generated from field: string id = 1;
+   */
+  id = "";
+
+  /**
+   * @generated from field: string label = 2;
+   */
+  label = "";
+
+  /**
+   * @generated from field: string driver = 3;
+   */
+  driver = "";
+
+  /**
+   * @generated from field: string model = 4;
+   */
+  model = "";
+
+  /**
+   * @generated from field: bool codemod_only = 5;
+   */
+  codemodOnly = false;
+
+  /**
+   * @generated from field: int32 default_budget_cents_usd = 6;
+   */
+  defaultBudgetCentsUsd = 0;
+
+  /**
+   * @generated from field: int32 max_budget_cents_usd = 7;
+   */
+  maxBudgetCentsUsd = 0;
+
+  constructor(data?: PartialMessage<EscalationRungInfo>) {
+    super();
+    proto3.util.initPartial(data, this);
+  }
+
+  static readonly runtime: typeof proto3 = proto3;
+  static readonly typeName = "converge.v1.EscalationRungInfo";
+  static readonly fields: FieldList = proto3.util.newFieldList(() => [
+    { no: 1, name: "id", kind: "scalar", T: 9 /* ScalarType.STRING */ },
+    { no: 2, name: "label", kind: "scalar", T: 9 /* ScalarType.STRING */ },
+    { no: 3, name: "driver", kind: "scalar", T: 9 /* ScalarType.STRING */ },
+    { no: 4, name: "model", kind: "scalar", T: 9 /* ScalarType.STRING */ },
+    { no: 5, name: "codemod_only", kind: "scalar", T: 8 /* ScalarType.BOOL */ },
+    { no: 6, name: "default_budget_cents_usd", kind: "scalar", T: 5 /* ScalarType.INT32 */ },
+    { no: 7, name: "max_budget_cents_usd", kind: "scalar", T: 5 /* ScalarType.INT32 */ },
+  ]);
+
+  static fromBinary(bytes: Uint8Array, options?: Partial<BinaryReadOptions>): EscalationRungInfo {
+    return new EscalationRungInfo().fromBinary(bytes, options);
+  }
+
+  static fromJson(jsonValue: JsonValue, options?: Partial<JsonReadOptions>): EscalationRungInfo {
+    return new EscalationRungInfo().fromJson(jsonValue, options);
+  }
+
+  static fromJsonString(jsonString: string, options?: Partial<JsonReadOptions>): EscalationRungInfo {
+    return new EscalationRungInfo().fromJsonString(jsonString, options);
+  }
+
+  static equals(a: EscalationRungInfo | PlainMessage<EscalationRungInfo> | undefined, b: EscalationRungInfo | PlainMessage<EscalationRungInfo> | undefined): boolean {
+    return proto3.util.equals(EscalationRungInfo, a, b);
+  }
+}
+
+/**
+ * @generated from message converge.v1.EscalateRunRequest
+ */
+export class EscalateRunRequest extends Message<EscalateRunRequest> {
+  /**
+   * @generated from field: string workflow_id = 1;
+   */
+  workflowId = "";
+
+  /**
+   * @generated from field: string target_rung_id = 2;
+   */
+  targetRungId = "";
+
+  /**
+   * @generated from field: int32 budget_top_up_cents_usd = 3;
+   */
+  budgetTopUpCentsUsd = 0;
+
+  /**
+   * @generated from field: string reason = 4;
+   */
+  reason = "";
+
+  constructor(data?: PartialMessage<EscalateRunRequest>) {
+    super();
+    proto3.util.initPartial(data, this);
+  }
+
+  static readonly runtime: typeof proto3 = proto3;
+  static readonly typeName = "converge.v1.EscalateRunRequest";
+  static readonly fields: FieldList = proto3.util.newFieldList(() => [
+    { no: 1, name: "workflow_id", kind: "scalar", T: 9 /* ScalarType.STRING */ },
+    { no: 2, name: "target_rung_id", kind: "scalar", T: 9 /* ScalarType.STRING */ },
+    { no: 3, name: "budget_top_up_cents_usd", kind: "scalar", T: 5 /* ScalarType.INT32 */ },
+    { no: 4, name: "reason", kind: "scalar", T: 9 /* ScalarType.STRING */ },
+  ]);
+
+  static fromBinary(bytes: Uint8Array, options?: Partial<BinaryReadOptions>): EscalateRunRequest {
+    return new EscalateRunRequest().fromBinary(bytes, options);
+  }
+
+  static fromJson(jsonValue: JsonValue, options?: Partial<JsonReadOptions>): EscalateRunRequest {
+    return new EscalateRunRequest().fromJson(jsonValue, options);
+  }
+
+  static fromJsonString(jsonString: string, options?: Partial<JsonReadOptions>): EscalateRunRequest {
+    return new EscalateRunRequest().fromJsonString(jsonString, options);
+  }
+
+  static equals(a: EscalateRunRequest | PlainMessage<EscalateRunRequest> | undefined, b: EscalateRunRequest | PlainMessage<EscalateRunRequest> | undefined): boolean {
+    return proto3.util.equals(EscalateRunRequest, a, b);
+  }
+}
+
+/**
+ * @generated from message converge.v1.EscalateRunResponse
+ */
+export class EscalateRunResponse extends Message<EscalateRunResponse> {
+  /**
+   * @generated from field: string new_workflow_id = 1;
+   */
+  newWorkflowId = "";
+
+  /**
+   * @generated from field: string new_run_id = 2;
+   */
+  newRunId = "";
+
+  /**
+   * @generated from field: converge.v1.EscalationRungInfo applied_rung = 3;
+   */
+  appliedRung?: EscalationRungInfo;
+
+  /**
+   * @generated from field: int32 effective_budget_cents_usd = 4;
+   */
+  effectiveBudgetCentsUsd = 0;
+
+  constructor(data?: PartialMessage<EscalateRunResponse>) {
+    super();
+    proto3.util.initPartial(data, this);
+  }
+
+  static readonly runtime: typeof proto3 = proto3;
+  static readonly typeName = "converge.v1.EscalateRunResponse";
+  static readonly fields: FieldList = proto3.util.newFieldList(() => [
+    { no: 1, name: "new_workflow_id", kind: "scalar", T: 9 /* ScalarType.STRING */ },
+    { no: 2, name: "new_run_id", kind: "scalar", T: 9 /* ScalarType.STRING */ },
+    { no: 3, name: "applied_rung", kind: "message", T: EscalationRungInfo },
+    { no: 4, name: "effective_budget_cents_usd", kind: "scalar", T: 5 /* ScalarType.INT32 */ },
+  ]);
+
+  static fromBinary(bytes: Uint8Array, options?: Partial<BinaryReadOptions>): EscalateRunResponse {
+    return new EscalateRunResponse().fromBinary(bytes, options);
+  }
+
+  static fromJson(jsonValue: JsonValue, options?: Partial<JsonReadOptions>): EscalateRunResponse {
+    return new EscalateRunResponse().fromJson(jsonValue, options);
+  }
+
+  static fromJsonString(jsonString: string, options?: Partial<JsonReadOptions>): EscalateRunResponse {
+    return new EscalateRunResponse().fromJsonString(jsonString, options);
+  }
+
+  static equals(a: EscalateRunResponse | PlainMessage<EscalateRunResponse> | undefined, b: EscalateRunResponse | PlainMessage<EscalateRunResponse> | undefined): boolean {
+    return proto3.util.equals(EscalateRunResponse, a, b);
+  }
+}
+
