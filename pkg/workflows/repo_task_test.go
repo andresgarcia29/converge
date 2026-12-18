@@ -1326,3 +1326,73 @@ func TestRepoTaskWorkflow_EmptyDiffAfterRedCI_DoesNotReturnNOOP(t *testing.T) {
 		}
 	})
 }
+
+func TestRepoTaskWorkflow_PropagatesPatchSHA256ToInspectDiffAndPush(t *testing.T) {
+	var ts testsuite.WorkflowTestSuite
+	env := ts.NewTestWorkflowEnvironment()
+	acts := &activities.Activities{}
+	env.RegisterActivity(acts)
+	wireLeaseGrantCallbacks(env)
+
+	wantSHA := strings.Repeat("a", 64)
+	env.OnActivity(acts.CheckControlFlags, mock.Anything).Return(activities.ControlFlags{}, nil)
+	env.OnActivity(acts.ResolveRepoPolicy, mock.Anything, mock.Anything).Return(converge.RepoPolicy{
+		RepoPath:       "team-a/payments-api",
+		AllowAutoMerge: true,
+		MinConfidence:  5,
+	}, nil)
+	env.OnActivity(acts.CreateTaskBudget, mock.Anything, mock.Anything).Return(nil).Maybe()
+	env.OnActivity(acts.DeleteTaskBudget, mock.Anything, mock.Anything).Return(nil).Maybe()
+	env.OnActivity(acts.PrepareWorkspace, mock.Anything, mock.Anything).Return(activities.PrepareWorkspaceResult{
+		MainBaseSHA:    "main1",
+		BaseSHA:        "main1",
+		TarballURL:     "https://storage.example/tarball",
+		UploadPatchURL: "https://storage.example/patch",
+		UploadMetaURL:  "https://storage.example/meta",
+	}, nil)
+	env.OnActivity(acts.ExecuteSandbox, mock.Anything, mock.Anything).Return(converge.SandboxResult{
+		ExitCode:    0,
+		PatchURI:    "https://storage.example/patch",
+		PatchSHA256: wantSHA,
+		MetaURI:     "https://storage.example/meta",
+	}, nil).Once()
+
+	var gotExpectedSHA string
+	env.OnActivity(acts.InspectDiffAndPush, mock.Anything, mock.Anything).Return(
+		func(_ context.Context, req activities.DiffInspectAndPushRequest) (activities.DiffInspectAndPushResult, error) {
+			gotExpectedSHA = req.ExpectedPatchSHA256
+			return activities.DiffInspectAndPushResult{
+				HeadSHA:           "head2",
+				ChangedFilesCount: 1,
+			}, nil
+		},
+	).Once()
+	env.OnActivity(acts.OpenDraftChange, mock.Anything, mock.Anything).Return(activities.OpenDraftChangeResult{ChangeID: "42"}, nil)
+	env.OnActivity(acts.PollChangeStatus, mock.Anything, mock.Anything).Return(activities.ChangeStatusResult{
+		CIFinished:        true,
+		CIGreen:           true,
+		HasReviewDecision: true,
+		Review: converge.ReviewDecision{
+			Verdict:         converge.VerdictApproved,
+			ApprovedSHA:     "head2",
+			MergeConfidence: 5,
+		},
+	}, nil)
+	env.OnActivity(acts.GetLiveMergeState, mock.Anything, mock.Anything).Return(converge.MergeState{
+		ChangeHeadSHA:   "head2",
+		CISourceSHA:     "head2",
+		LiveMainHeadSHA: "main1",
+	}, nil)
+	env.OnActivity(acts.AtomicMerge, mock.Anything, mock.Anything).Return(nil)
+	env.OnActivity(acts.RecordAudit, mock.Anything, mock.Anything).Return(nil)
+
+	in := baseTier0Order()
+	in.PollInterval = 2 * time.Second
+	env.ExecuteWorkflow(RepoTaskWorkflow, in)
+	if err := env.GetWorkflowError(); err != nil {
+		t.Fatal(err)
+	}
+	if gotExpectedSHA != wantSHA {
+		t.Fatalf("InspectDiffAndPush ExpectedPatchSHA256 = %q, want %q", gotExpectedSHA, wantSHA)
+	}
+}

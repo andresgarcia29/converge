@@ -5,6 +5,8 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -324,6 +326,8 @@ func (e *CommandSandboxExecutor) Execute(ctx context.Context, req converge.Sandb
 	if err != nil {
 		return res, fmt.Errorf("capture sandbox diff: %w", err)
 	}
+	patchSum := sha256.Sum256(patchBytes)
+	res.PatchSHA256 = hex.EncodeToString(patchSum[:])
 
 	metaBytes, err := json.Marshal(sandboxMetaArtifact{
 		RunID:      req.RunID,

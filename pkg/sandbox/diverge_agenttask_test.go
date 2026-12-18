@@ -839,3 +839,36 @@ func TestDivergeAgentTaskExecutor_ContextHeartbeatPhasePropagation(t *testing.T)
 		t.Fatalf("ctxPhases = %v, want [Pending Active Completed]", ctxPhases)
 	}
 }
+
+func TestDivergeAgentTaskExecutor_RequirePatchSHA256MissingReturnsError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/agenttasks"):
+			w.WriteHeader(http.StatusCreated)
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/agenttasks/converge-"):
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"status": map[string]interface{}{"phase": "Completed"},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	exec, err := NewDivergeAgentTaskExecutor(DivergeAgentTaskConfig{
+		APIServerURL:       srv.URL,
+		PollInterval:       time.Millisecond,
+		RequirePatchSHA256: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = exec.Execute(t.Context(), converge.SandboxRequest{
+		RunID:          "missing-sha-1",
+		UploadPatchURL: "https://storage.googleapis.com/bucket/factory/runs/missing-sha-1/patch.diff",
+		Command:        "test",
+	})
+	if err == nil || !strings.Contains(err.Error(), "completed without status.artifacts.patchSha256") {
+		t.Fatalf("expected missing patchSha256 error, got %v", err)
+	}
+}

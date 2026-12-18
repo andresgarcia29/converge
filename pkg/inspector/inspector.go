@@ -3,6 +3,9 @@ package inspector
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -162,6 +165,41 @@ type PatchInspector struct {
 	DiffRules           []converge.DiffContentRule
 	BlockOnDiffRuleHits bool
 	MaxPatchBytes       int64
+	RequirePatchSHA256  bool
+}
+
+// VerifyPatchSHA256 checks that patch matches expectedHex (a 64-character hex SHA-256 digest).
+// When expectedHex is empty, it fails closed with non-retryable ERR_INTEGRITY if required is true,
+// and succeeds otherwise. Any non-empty expectedHex is always strictly verified.
+func VerifyPatchSHA256(patch []byte, expectedHex string, required bool) error {
+	trimmed := strings.ToLower(strings.TrimSpace(expectedHex))
+	if trimmed == "" {
+		if required {
+			return temporal.NewNonRetryableApplicationError(
+				"missing expected patch sha256 digest",
+				"ERR_INTEGRITY",
+				nil,
+			)
+		}
+		return nil
+	}
+	expectedBytes, err := hex.DecodeString(trimmed)
+	if err != nil || len(expectedBytes) != sha256.Size {
+		return temporal.NewNonRetryableApplicationError(
+			fmt.Sprintf("malformed expected patch sha256 digest %q", expectedHex),
+			"ERR_INTEGRITY",
+			nil,
+		)
+	}
+	actual := sha256.Sum256(patch)
+	if subtle.ConstantTimeCompare(actual[:], expectedBytes) != 1 {
+		return temporal.NewNonRetryableApplicationError(
+			fmt.Sprintf("patch sha256 mismatch: got %x, expected %s", actual, trimmed),
+			"ERR_INTEGRITY",
+			nil,
+		)
+	}
+	return nil
 }
 
 // InspectAndPush downloads, checks, applies, and pushes the sandbox's output patch.
@@ -184,6 +222,9 @@ func (p *PatchInspector) InspectAndPush(ctx context.Context, req activities.Diff
 	}
 	if int64(len(patch)) > maxBytes {
 		return activities.DiffInspectAndPushResult{}, fmt.Errorf("%w: %d > %d", ErrPatchTooLarge, len(patch), maxBytes)
+	}
+	if err := VerifyPatchSHA256(patch, req.ExpectedPatchSHA256, p.RequirePatchSHA256); err != nil {
+		return activities.DiffInspectAndPushResult{}, err
 	}
 	if len(bytes.TrimSpace(patch)) == 0 {
 		return activities.DiffInspectAndPushResult{EmptyDiff: true}, nil
