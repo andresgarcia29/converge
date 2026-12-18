@@ -232,6 +232,14 @@ func (b *serverMCPBridge) EscalateRun(ctx context.Context, req *convergev1.Escal
 	return callMCP(ctx, b.authToken, req, b.srv.EscalateRun)
 }
 
+func (b *serverMCPBridge) ListConnectedOAuth(ctx context.Context, req *convergev1.ListConnectedOAuthRequest) (*convergev1.ListConnectedOAuthResponse, error) {
+	return callMCP(ctx, b.authToken, req, b.srv.ListConnectedOAuth)
+}
+
+func (b *serverMCPBridge) RevokeConnectedOAuth(ctx context.Context, req *convergev1.RevokeConnectedOAuthRequest) (*convergev1.RevokeConnectedOAuthResponse, error) {
+	return callMCP(ctx, b.authToken, req, b.srv.RevokeConnectedOAuth)
+}
+
 // MCPHandler adapts Server onto the generated convergev1.ConvergeServiceMCPHandler interface.
 func (s *Server) MCPHandler(authToken string) convergev1.ConvergeServiceMCPHandler {
 	return &serverMCPBridge{srv: s, authToken: authToken}

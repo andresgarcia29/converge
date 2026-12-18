@@ -4,7 +4,7 @@
 // @ts-nocheck
 
 import type { BinaryReadOptions, FieldList, JsonReadOptions, JsonValue, PartialMessage, PlainMessage } from "@bufbuild/protobuf";
-import { Message, proto3 } from "@bufbuild/protobuf";
+import { Message, proto3, Timestamp } from "@bufbuild/protobuf";
 import { AutonomyTier, Priority } from "./converge_pb.js";
 
 /**
@@ -596,6 +596,227 @@ export class ExplainAuthzResponse extends Message<ExplainAuthzResponse> {
 
   static equals(a: ExplainAuthzResponse | PlainMessage<ExplainAuthzResponse> | undefined, b: ExplainAuthzResponse | PlainMessage<ExplainAuthzResponse> | undefined): boolean {
     return proto3.util.equals(ExplainAuthzResponse, a, b);
+  }
+}
+
+/**
+ * @generated from message converge.v1.ConnectedOAuthAccount
+ */
+export class ConnectedOAuthAccount extends Message<ConnectedOAuthAccount> {
+  /**
+   * @generated from field: string connector = 1;
+   */
+  connector = "";
+
+  /**
+   * @generated from field: string data_region = 2;
+   */
+  dataRegion = "";
+
+  /**
+   * @generated from field: repeated string scopes = 3;
+   */
+  scopes: string[] = [];
+
+  /**
+   * @generated from field: google.protobuf.Timestamp updated_at = 4;
+   */
+  updatedAt?: Timestamp;
+
+  /**
+   * @generated from field: google.protobuf.Timestamp expires_at = 5;
+   */
+  expiresAt?: Timestamp;
+
+  constructor(data?: PartialMessage<ConnectedOAuthAccount>) {
+    super();
+    proto3.util.initPartial(data, this);
+  }
+
+  static readonly runtime: typeof proto3 = proto3;
+  static readonly typeName = "converge.v1.ConnectedOAuthAccount";
+  static readonly fields: FieldList = proto3.util.newFieldList(() => [
+    { no: 1, name: "connector", kind: "scalar", T: 9 /* ScalarType.STRING */ },
+    { no: 2, name: "data_region", kind: "scalar", T: 9 /* ScalarType.STRING */ },
+    { no: 3, name: "scopes", kind: "scalar", T: 9 /* ScalarType.STRING */, repeated: true },
+    { no: 4, name: "updated_at", kind: "message", T: Timestamp },
+    { no: 5, name: "expires_at", kind: "message", T: Timestamp },
+  ]);
+
+  static fromBinary(bytes: Uint8Array, options?: Partial<BinaryReadOptions>): ConnectedOAuthAccount {
+    return new ConnectedOAuthAccount().fromBinary(bytes, options);
+  }
+
+  static fromJson(jsonValue: JsonValue, options?: Partial<JsonReadOptions>): ConnectedOAuthAccount {
+    return new ConnectedOAuthAccount().fromJson(jsonValue, options);
+  }
+
+  static fromJsonString(jsonString: string, options?: Partial<JsonReadOptions>): ConnectedOAuthAccount {
+    return new ConnectedOAuthAccount().fromJsonString(jsonString, options);
+  }
+
+  static equals(a: ConnectedOAuthAccount | PlainMessage<ConnectedOAuthAccount> | undefined, b: ConnectedOAuthAccount | PlainMessage<ConnectedOAuthAccount> | undefined): boolean {
+    return proto3.util.equals(ConnectedOAuthAccount, a, b);
+  }
+}
+
+/**
+ * @generated from message converge.v1.ListConnectedOAuthRequest
+ */
+export class ListConnectedOAuthRequest extends Message<ListConnectedOAuthRequest> {
+  constructor(data?: PartialMessage<ListConnectedOAuthRequest>) {
+    super();
+    proto3.util.initPartial(data, this);
+  }
+
+  static readonly runtime: typeof proto3 = proto3;
+  static readonly typeName = "converge.v1.ListConnectedOAuthRequest";
+  static readonly fields: FieldList = proto3.util.newFieldList(() => [
+  ]);
+
+  static fromBinary(bytes: Uint8Array, options?: Partial<BinaryReadOptions>): ListConnectedOAuthRequest {
+    return new ListConnectedOAuthRequest().fromBinary(bytes, options);
+  }
+
+  static fromJson(jsonValue: JsonValue, options?: Partial<JsonReadOptions>): ListConnectedOAuthRequest {
+    return new ListConnectedOAuthRequest().fromJson(jsonValue, options);
+  }
+
+  static fromJsonString(jsonString: string, options?: Partial<JsonReadOptions>): ListConnectedOAuthRequest {
+    return new ListConnectedOAuthRequest().fromJsonString(jsonString, options);
+  }
+
+  static equals(a: ListConnectedOAuthRequest | PlainMessage<ListConnectedOAuthRequest> | undefined, b: ListConnectedOAuthRequest | PlainMessage<ListConnectedOAuthRequest> | undefined): boolean {
+    return proto3.util.equals(ListConnectedOAuthRequest, a, b);
+  }
+}
+
+/**
+ * @generated from message converge.v1.ListConnectedOAuthResponse
+ */
+export class ListConnectedOAuthResponse extends Message<ListConnectedOAuthResponse> {
+  /**
+   * @generated from field: string data_region = 1;
+   */
+  dataRegion = "";
+
+  /**
+   * @generated from field: repeated converge.v1.ConnectedOAuthAccount accounts = 2;
+   */
+  accounts: ConnectedOAuthAccount[] = [];
+
+  constructor(data?: PartialMessage<ListConnectedOAuthResponse>) {
+    super();
+    proto3.util.initPartial(data, this);
+  }
+
+  static readonly runtime: typeof proto3 = proto3;
+  static readonly typeName = "converge.v1.ListConnectedOAuthResponse";
+  static readonly fields: FieldList = proto3.util.newFieldList(() => [
+    { no: 1, name: "data_region", kind: "scalar", T: 9 /* ScalarType.STRING */ },
+    { no: 2, name: "accounts", kind: "message", T: ConnectedOAuthAccount, repeated: true },
+  ]);
+
+  static fromBinary(bytes: Uint8Array, options?: Partial<BinaryReadOptions>): ListConnectedOAuthResponse {
+    return new ListConnectedOAuthResponse().fromBinary(bytes, options);
+  }
+
+  static fromJson(jsonValue: JsonValue, options?: Partial<JsonReadOptions>): ListConnectedOAuthResponse {
+    return new ListConnectedOAuthResponse().fromJson(jsonValue, options);
+  }
+
+  static fromJsonString(jsonString: string, options?: Partial<JsonReadOptions>): ListConnectedOAuthResponse {
+    return new ListConnectedOAuthResponse().fromJsonString(jsonString, options);
+  }
+
+  static equals(a: ListConnectedOAuthResponse | PlainMessage<ListConnectedOAuthResponse> | undefined, b: ListConnectedOAuthResponse | PlainMessage<ListConnectedOAuthResponse> | undefined): boolean {
+    return proto3.util.equals(ListConnectedOAuthResponse, a, b);
+  }
+}
+
+/**
+ * @generated from message converge.v1.RevokeConnectedOAuthRequest
+ */
+export class RevokeConnectedOAuthRequest extends Message<RevokeConnectedOAuthRequest> {
+  /**
+   * @generated from field: string connector = 1;
+   */
+  connector = "";
+
+  constructor(data?: PartialMessage<RevokeConnectedOAuthRequest>) {
+    super();
+    proto3.util.initPartial(data, this);
+  }
+
+  static readonly runtime: typeof proto3 = proto3;
+  static readonly typeName = "converge.v1.RevokeConnectedOAuthRequest";
+  static readonly fields: FieldList = proto3.util.newFieldList(() => [
+    { no: 1, name: "connector", kind: "scalar", T: 9 /* ScalarType.STRING */ },
+  ]);
+
+  static fromBinary(bytes: Uint8Array, options?: Partial<BinaryReadOptions>): RevokeConnectedOAuthRequest {
+    return new RevokeConnectedOAuthRequest().fromBinary(bytes, options);
+  }
+
+  static fromJson(jsonValue: JsonValue, options?: Partial<JsonReadOptions>): RevokeConnectedOAuthRequest {
+    return new RevokeConnectedOAuthRequest().fromJson(jsonValue, options);
+  }
+
+  static fromJsonString(jsonString: string, options?: Partial<JsonReadOptions>): RevokeConnectedOAuthRequest {
+    return new RevokeConnectedOAuthRequest().fromJsonString(jsonString, options);
+  }
+
+  static equals(a: RevokeConnectedOAuthRequest | PlainMessage<RevokeConnectedOAuthRequest> | undefined, b: RevokeConnectedOAuthRequest | PlainMessage<RevokeConnectedOAuthRequest> | undefined): boolean {
+    return proto3.util.equals(RevokeConnectedOAuthRequest, a, b);
+  }
+}
+
+/**
+ * @generated from message converge.v1.RevokeConnectedOAuthResponse
+ */
+export class RevokeConnectedOAuthResponse extends Message<RevokeConnectedOAuthResponse> {
+  /**
+   * @generated from field: bool revoked = 1;
+   */
+  revoked = false;
+
+  /**
+   * @generated from field: string connector = 2;
+   */
+  connector = "";
+
+  /**
+   * @generated from field: string data_region = 3;
+   */
+  dataRegion = "";
+
+  constructor(data?: PartialMessage<RevokeConnectedOAuthResponse>) {
+    super();
+    proto3.util.initPartial(data, this);
+  }
+
+  static readonly runtime: typeof proto3 = proto3;
+  static readonly typeName = "converge.v1.RevokeConnectedOAuthResponse";
+  static readonly fields: FieldList = proto3.util.newFieldList(() => [
+    { no: 1, name: "revoked", kind: "scalar", T: 8 /* ScalarType.BOOL */ },
+    { no: 2, name: "connector", kind: "scalar", T: 9 /* ScalarType.STRING */ },
+    { no: 3, name: "data_region", kind: "scalar", T: 9 /* ScalarType.STRING */ },
+  ]);
+
+  static fromBinary(bytes: Uint8Array, options?: Partial<BinaryReadOptions>): RevokeConnectedOAuthResponse {
+    return new RevokeConnectedOAuthResponse().fromBinary(bytes, options);
+  }
+
+  static fromJson(jsonValue: JsonValue, options?: Partial<JsonReadOptions>): RevokeConnectedOAuthResponse {
+    return new RevokeConnectedOAuthResponse().fromJson(jsonValue, options);
+  }
+
+  static fromJsonString(jsonString: string, options?: Partial<JsonReadOptions>): RevokeConnectedOAuthResponse {
+    return new RevokeConnectedOAuthResponse().fromJsonString(jsonString, options);
+  }
+
+  static equals(a: RevokeConnectedOAuthResponse | PlainMessage<RevokeConnectedOAuthResponse> | undefined, b: RevokeConnectedOAuthResponse | PlainMessage<RevokeConnectedOAuthResponse> | undefined): boolean {
+    return proto3.util.equals(RevokeConnectedOAuthResponse, a, b);
   }
 }
 

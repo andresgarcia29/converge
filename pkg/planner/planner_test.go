@@ -3,6 +3,7 @@ package planner
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -161,5 +162,102 @@ func TestHTTPPlanner_ResidencyBudgetFramingAndJSONParse(t *testing.T) {
 		BudgetCents: 25,
 	}); err == nil || !strings.Contains(err.Error(), "budget exhausted") {
 		t.Fatalf("expected budget exhaustion error, got %v", err)
+	}
+}
+
+func TestHTTPPlanner_IntraRegion429FallbackAndScopedCacheKey(t *testing.T) {
+	var seenRegions []string
+	var seenCacheKeys []string
+	var seenDataRegions []string
+	failAll429 := false
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reg := r.Header.Get("X-Converge-LLM-Region")
+		seenRegions = append(seenRegions, reg)
+		seenCacheKeys = append(seenCacheKeys, r.Header.Get("X-Converge-Cache-Key"))
+		seenDataRegions = append(seenDataRegions, r.Header.Get("X-Converge-Data-Region"))
+
+		if failAll429 || reg == "europe-west4" || reg == "europe-west1" {
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte("rate limited"))
+			return
+		}
+		planResp := PlanResponse{
+			ReplyMarkdown: "Fallback succeeded in " + reg,
+			DraftSpec:     SpecDraft{ProblemStatement: "EU mission"},
+			Plan:          ExecutionPlan{EffectiveTier: converge.AutonomyTier1Scoped},
+		}
+		planJSON, _ := json.Marshal(planResp)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{"message": map[string]string{"content": string(planJSON)}}},
+		})
+	}))
+	defer srv.Close()
+
+	euCell := &residency.Config{
+		Mode:                residency.ModeSovereignCell,
+		CellRegion:          "eu",
+		AllowedCloudRegions: []string{"europe-west4", "europe-west1", "europe-west3"},
+		Repos:               residency.ReposResidencyConfig{AllowedDataRegions: []string{"eu"}},
+		Connectors: residency.ConnectorsResidencyConfig{
+			LLMEgress: residency.LLMEgressPolicy{
+				AllowedEndpoints:       []string{srv.URL},
+				AllowedFallbackRegions: []string{"europe-west4", "europe-west1", "europe-west3"},
+				ForbidGlobalLocation:   true,
+				CacheKeyScope:          "region_tenant_mission",
+			},
+		},
+	}
+
+	hp, err := NewHTTPPlanner(HTTPPlannerConfig{
+		Endpoint:  srv.URL,
+		Residency: euCell,
+	})
+	if err != nil {
+		t.Fatalf("NewHTTPPlanner: %v", err)
+	}
+
+	out, err := hp.PlanTurn(context.Background(), PlanRequest{
+		MissionID:  "m-eu-fb",
+		DataRegion: "eu",
+		TenantID:   "tenant-eu-1",
+		Team:       "platform",
+	})
+	if err != nil {
+		t.Fatalf("PlanTurn fallback failed: %v", err)
+	}
+	if out.ReplyMarkdown != "Fallback succeeded in europe-west3" {
+		t.Fatalf("unexpected reply: %q", out.ReplyMarkdown)
+	}
+	wantOrder := []string{"europe-west4", "europe-west1", "europe-west3"}
+	if strings.Join(seenRegions, ",") != strings.Join(wantOrder, ",") {
+		t.Fatalf("expected intra-region fallback order %v, got %v", wantOrder, seenRegions)
+	}
+	if seenDataRegions[0] != "eu" || seenCacheKeys[0] == "" {
+		t.Fatalf("expected X-Converge-Data-Region=eu and X-Converge-Cache-Key, got region=%q key=%q", seenDataRegions[0], seenCacheKeys[0])
+	}
+
+	// Verify distinct cache key for different tenant on same mission/region.
+	if _, err := hp.PlanTurn(context.Background(), PlanRequest{
+		MissionID:  "m-eu-fb",
+		DataRegion: "eu",
+		TenantID:   "tenant-eu-2",
+		Team:       "platform",
+	}); err != nil {
+		t.Fatalf("second tenant PlanTurn failed: %v", err)
+	}
+	lastKey := seenCacheKeys[len(seenCacheKeys)-1]
+	if lastKey == "" || lastKey == seenCacheKeys[0] {
+		t.Fatalf("expected tenant-scoped cache keys to differ, got %q vs %q", seenCacheKeys[0], lastKey)
+	}
+
+	// When all EU fallback regions return 429, fail closed with ErrLLMRegionExhausted.
+	failAll429 = true
+	if _, err := hp.PlanTurn(context.Background(), PlanRequest{
+		MissionID:  "m-eu-fb",
+		DataRegion: "eu",
+		TenantID:   "tenant-eu-1",
+	}); !errors.Is(err, ErrLLMRegionExhausted) {
+		t.Fatalf("expected ErrLLMRegionExhausted, got %v", err)
 	}
 }

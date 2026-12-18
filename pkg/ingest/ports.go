@@ -40,6 +40,7 @@ type AllowlistRule struct {
 	AllowedTenants []string   `json:"allowedTenants,omitempty" yaml:"allowed_tenants,omitempty"`
 	AllowedRegions []string   `json:"allowedRegions,omitempty" yaml:"allowed_regions,omitempty"`
 	ReadOnly       bool       `json:"readOnly" yaml:"read_only"`
+	AuthMode       string     `json:"authMode,omitempty" yaml:"auth_mode,omitempty"` // service_allowlist | delegated_user_oauth
 }
 
 // FetchRequest specifies an air-gapped read-only context attachment fetch.
@@ -58,6 +59,7 @@ type FetchRequest struct {
 	Classification DataClassification `json:"classification,omitempty"`
 	Principal      auth.Principal     `json:"principal"`
 	ReadScope      auth.ReadScope     `json:"readScope"`
+	DelegatedToken string             `json:"-"` // Never serialized or logged.
 }
 
 // SourceSnapshot holds a content-pinned, DLP-verified, untrusted-framed external snapshot.

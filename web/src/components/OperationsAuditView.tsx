@@ -1,8 +1,9 @@
 import { useId, useState, type FormEvent } from 'react';
 import { ShieldCheck } from 'lucide-react';
-import type { Capabilities, ExplainAuthzResponse } from '../gen/converge/v1/auth_pb.js';
+import type { Capabilities, ConnectedOAuthAccount, ExplainAuthzResponse } from '../gen/converge/v1/auth_pb.js';
 import { AutonomyTier, Priority } from '../gen/converge/v1/converge_pb.js';
 import type { VerifyAuditChainResponse } from '../gen/converge/v1/studio_pb.js';
+import { formatTimestamp } from '../api/client.js';
 import { ConfirmDialog } from './ConfirmDialog.js';
 
 export interface SubmitWorkOrderInput {
@@ -35,6 +36,8 @@ export interface OperationsAuditViewProps {
   capabilities?: Capabilities;
   auditResult?: VerifyAuditChainResponse;
   explainResult?: ExplainAuthzResponse;
+  oauthAccounts?: ConnectedOAuthAccount[];
+  oauthRegion?: string;
   lastSubmittedWorkflowId?: string;
   loading: boolean;
   onSetControlFlags: (paused: boolean, autoMergePaused: boolean, reason: string) => Promise<void>;
@@ -42,6 +45,8 @@ export interface OperationsAuditViewProps {
   onVerifyAudit: (date: string, maxRecords: number) => Promise<void>;
   onExplainAuthz: (input: ExplainInput) => Promise<void>;
   onSubmitWorkOrder: (input: SubmitWorkOrderInput) => Promise<void>;
+  onRefreshOAuth?: () => Promise<void>;
+  onRevokeOAuth?: (connector: string) => Promise<void>;
 }
 
 export function OperationsAuditView({
@@ -51,6 +56,8 @@ export function OperationsAuditView({
   capabilities,
   auditResult,
   explainResult,
+  oauthAccounts = [],
+  oauthRegion = '',
   lastSubmittedWorkflowId,
   loading,
   onSetControlFlags,
@@ -58,11 +65,14 @@ export function OperationsAuditView({
   onVerifyAudit,
   onExplainAuthz,
   onSubmitWorkOrder,
+  onRefreshOAuth,
+  onRevokeOAuth,
 }: OperationsAuditViewProps) {
   const [nextPaused, setNextPaused] = useState(paused);
   const [nextAutoMergePaused, setNextAutoMergePaused] = useState(autoMergePaused);
   const [confirmKind, setConfirmKind] = useState<'flags' | 'canary' | null>(null);
   const [confirmReason, setConfirmReason] = useState('');
+  const [revokeConnector, setRevokeConnector] = useState<string | null>(null);
 
   const [auditDate, setAuditDate] = useState('');
   const [auditMax, setAuditMax] = useState('100');
@@ -110,6 +120,7 @@ export function OperationsAuditView({
     woSource: useId(),
     woCommand: useId(),
     woSubmitHint: useId(),
+    oauthCaption: useId(),
   };
 
   const canWriteFlags = Boolean(capabilities?.canWriteFlags);
@@ -342,6 +353,66 @@ export function OperationsAuditView({
             </div>
           ) : null}
         </div>
+
+        <div className="card">
+          <div className="filters-row">
+            <div>
+              <h2 id={ids.oauthCaption} className="section-heading">
+                Connected OAuth Accounts
+              </h2>
+              <p className="field-hint">
+                Cell-scoped delegated tokens{oauthRegion ? ` (${oauthRegion})` : ''}. Secrets never leave the encrypted vault.
+              </p>
+            </div>
+            {onRefreshOAuth ? (
+              <button type="button" className="btn" disabled={loading} onClick={() => void onRefreshOAuth()}>
+                Refresh OAuth
+              </button>
+            ) : null}
+          </div>
+          {oauthAccounts.length === 0 ? (
+            <p className="empty-state">No delegated OAuth connectors active in this cell.</p>
+          ) : (
+            <div tabIndex={0} role="region" aria-labelledby={ids.oauthCaption} className="table-wrapper">
+              <table className="studio-table">
+                <caption className="visually-hidden">Connected OAuth Accounts</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Connector</th>
+                    <th scope="col">Region</th>
+                    <th scope="col">Scopes</th>
+                    <th scope="col">Updated</th>
+                    <th scope="col">Expires</th>
+                    <th scope="col">Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {oauthAccounts.map((acct) => (
+                    <tr key={`${acct.connector}-${acct.dataRegion}`}>
+                      <td data-label="Connector">
+                        <code>{acct.connector}</code>
+                      </td>
+                      <td data-label="Region">{acct.dataRegion || oauthRegion || 'default'}</td>
+                      <td data-label="Scopes">{acct.scopes.join(', ') || '—'}</td>
+                      <td data-label="Updated">{formatTimestamp(acct.updatedAt)}</td>
+                      <td data-label="Expires">{acct.expiresAt ? formatTimestamp(acct.expiresAt) : 'None'}</td>
+                      <td data-label="Actions">
+                        <button
+                          type="button"
+                          className="btn btn-danger"
+                          disabled={loading || !onRevokeOAuth}
+                          onClick={() => setRevokeConnector(acct.connector)}
+                        >
+                          Revoke {acct.connector}
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
       </section>
 
       <section aria-labelledby="submit-heading" className="card">
@@ -491,6 +562,23 @@ export function OperationsAuditView({
           const r = confirmReason.trim() || 'operator_reset';
           setConfirmKind(null);
           await onResetCanary(r);
+        }}
+      />
+
+      <ConfirmDialog
+        open={revokeConnector !== null}
+        title={`Revoke ${revokeConnector ?? ''} OAuth Connection?`}
+        description="This deletes your delegated OAuth token from the regional vault. Future source fetches using delegated OAuth will require reconnecting."
+        confirmLabel="Revoke Connection"
+        cancelLabel="Cancel"
+        destructive
+        onCancel={() => setRevokeConnector(null)}
+        onConfirm={async () => {
+          const target = revokeConnector;
+          setRevokeConnector(null);
+          if (target && onRevokeOAuth) {
+            await onRevokeOAuth(target);
+          }
         }}
       />
     </div>

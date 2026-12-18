@@ -79,6 +79,7 @@ type Config struct {
 	Directory           auth.DirectoryProvider
 	Authorizer          auth.Authorizer
 	Residency           *residency.Config
+	TokenVault          auth.TokenVault
 	ConfirmationBaseURL string
 	AllowedOrigins      []string
 	Controller          WorkflowController
@@ -426,12 +427,16 @@ func (s *Server) GetCallerIdentity(ctx context.Context, req *connect.Request[con
 	if err != nil {
 		return nil, connect.NewError(connect.CodeInternal, err)
 	}
-	cellRegion := ""
-	if s.cfg.Residency != nil {
-		cellRegion = s.cfg.Residency.CellRegion
+	cellRegion := s.cellRegion()
+	identity := CallerIdentityToProto(p, caps, cellRegion)
+	if s.cfg.TokenVault != nil && strings.TrimSpace(p.ID) != "" {
+		connected, listErr := s.cfg.TokenVault.ListConnected(ctx, p.ID, s.vaultRegion())
+		if listErr == nil && len(connected) > 0 {
+			identity.ConnectedOauthConnectors = connected
+		}
 	}
 	return connect.NewResponse(&convergev1.GetCallerIdentityResponse{
-		Identity: CallerIdentityToProto(p, caps, cellRegion),
+		Identity: identity,
 	}), nil
 }
 

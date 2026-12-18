@@ -157,3 +157,89 @@ func TestDLPRefusesHL7PIDAndPHIInIngest(t *testing.T) {
 		t.Fatalf("expected ErrDLPViolation for HL7 PID payload, got %v", err)
 	}
 }
+
+type tokenCapturingConnector struct {
+	id        string
+	kind      SourceKind
+	lastToken string
+}
+
+func (c *tokenCapturingConnector) ID() string              { return c.id }
+func (c *tokenCapturingConnector) Kind() SourceKind        { return c.kind }
+func (c *tokenCapturingConnector) CanHandle(_ string) bool { return true }
+func (c *tokenCapturingConnector) FetchSnapshot(_ context.Context, req FetchRequest) (SourceSnapshot, error) {
+	c.lastToken = req.DelegatedToken
+	return SourceSnapshot{
+		CanonicalURI:     req.URL,
+		ExternalRevision: "rev-1",
+		Title:            "Design Doc",
+		SanitizedSummary: "Clean summary",
+		RawFramedText:    "Clean body",
+	}, nil
+}
+
+type stubTokenVault struct {
+	tokens map[string]auth.OAuthToken
+}
+
+func (v *stubTokenVault) GetConnectorToken(_ context.Context, principalID, dataRegion, connector string) (auth.OAuthToken, error) {
+	tok, ok := v.tokens[principalID+"\x00"+dataRegion+"\x00"+connector]
+	if !ok {
+		return auth.OAuthToken{}, auth.ErrTokenNotFound
+	}
+	return tok, nil
+}
+func (v *stubTokenVault) PutConnectorToken(_ context.Context, principalID, dataRegion, connector string, tok auth.OAuthToken) error {
+	v.tokens[principalID+"\x00"+dataRegion+"\x00"+connector] = tok
+	return nil
+}
+func (v *stubTokenVault) DeleteConnectorToken(_ context.Context, _, _, _ string) error { return nil }
+func (v *stubTokenVault) ListConnected(_ context.Context, _, _ string) ([]string, error) {
+	return nil, nil
+}
+
+func TestReadBrokerDelegatedUserOAuth(t *testing.T) {
+	conn := &tokenCapturingConnector{id: "wiki_doc", kind: SourceWikiDoc}
+	vault := &stubTokenVault{tokens: make(map[string]auth.OAuthToken)}
+	broker := NewReadBroker([]AllowlistRule{
+		{
+			ID:             "eu-wiki",
+			ConnectorID:    "wiki_doc",
+			Kind:           SourceWikiDoc,
+			Host:           "wiki.eu.example",
+			AllowedTeams:   []string{"platform"},
+			AllowedRegions: []string{"eu"},
+			ReadOnly:       true,
+			AuthMode:       "delegated_user_oauth",
+		},
+	}, conn).WithTokenVault(vault)
+
+	ctx := context.Background()
+	req := FetchRequest{
+		MissionID:  "m-oauth",
+		Kind:       SourceWikiDoc,
+		URL:        "https://wiki.eu.example/pages/1",
+		Team:       "platform",
+		DataRegion: "eu",
+		Principal:  auth.Principal{ID: "alice@eu.example"},
+		ReadScope:  auth.ReadScope{ReadableTeams: []string{"platform"}, AllowedRegions: []string{"eu"}},
+	}
+
+	// Missing token must fail closed with ErrOAuthRequired (never fall back to shared credentials).
+	if _, err := broker.Fetch(ctx, req); !errors.Is(err, ErrOAuthRequired) {
+		t.Fatalf("expected ErrOAuthRequired without delegated token, got %v", err)
+	}
+
+	// With EU delegated token stored, Fetch injects token transiently without persisting it in snapshot.
+	_ = vault.PutConnectorToken(ctx, "alice@eu.example", "eu", "wiki_doc", auth.OAuthToken{AccessToken: "user-eu-oauth-999"})
+	snap, err := broker.Fetch(ctx, req)
+	if err != nil {
+		t.Fatalf("expected fetch with delegated OAuth token to succeed, got %v", err)
+	}
+	if conn.lastToken != "user-eu-oauth-999" {
+		t.Fatalf("expected connector to receive delegated token, got %q", conn.lastToken)
+	}
+	if strings.Contains(snap.RawFramedText, "user-eu-oauth-999") || strings.Contains(snap.SanitizedSummary, "user-eu-oauth-999") {
+		t.Fatal("delegated token leaked into SourceSnapshot")
+	}
+}

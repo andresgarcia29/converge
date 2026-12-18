@@ -59,6 +59,7 @@ type WorkerConfig struct {
 	ResidencyFile               string
 	TrustGatewayHeaders         bool
 	GatewayHMACSecret           string
+	TokenVaultKeyEnv            string
 	ControlFlagsFile            string
 	WebhookAddr                 string
 	APIAddr                     string
@@ -116,6 +117,7 @@ func ParseFlags(args []string) (WorkerConfig, error) {
 		TaskQueue:         "converge-control-plane",
 		WorkerRole:        "all",
 		IndexDriver:       "memory",
+		TokenVaultKeyEnv:  "CONVERGE_TOKEN_VAULT_KEY",
 	}
 	fs := flag.NewFlagSet("converge-worker", flag.ContinueOnError)
 	fs.StringVar(&cfg.TemporalAddress, "temporal-address", cfg.TemporalAddress, "Temporal frontend host:port")
@@ -133,6 +135,7 @@ func ParseFlags(args []string) (WorkerConfig, error) {
 	fs.StringVar(&cfg.ResidencyFile, "residency-file", "", "Path to YAML/JSON ResidencyConfig file")
 	fs.BoolVar(&cfg.TrustGatewayHeaders, "trust-gateway-headers", false, "Enable verified ingress proxy SSO header authentication")
 	fs.StringVar(&cfg.GatewayHMACSecret, "gateway-hmac-secret", "", "HMAC-SHA256 shared secret verifying gateway SSO headers")
+	fs.StringVar(&cfg.TokenVaultKeyEnv, "token-vault-key-env", cfg.TokenVaultKeyEnv, "Environment variable holding the 32-byte/hex/base64 TokenVault encryption key")
 	fs.StringVar(&cfg.ControlFlagsFile, "control-flags-file", "", "Path to JSON control flags file")
 	fs.StringVar(&cfg.WebhookAddr, "webhook-addr", "", "Optional HTTP listen address for webhook router, ConnectRPC API, /mcp, /ui/, and /healthz")
 	fs.StringVar(&cfg.APIAddr, "api-addr", "", "Optional dedicated HTTP listen address for ConnectRPC ConvergeService, /mcp, /ui/, and /api/v1/workorders")
@@ -394,6 +397,10 @@ func run(ctx context.Context, args []string) error {
 	}
 	missionIdx, _ := runIdx.(index.MissionIndex)
 	missionStream, _ := streamBroker.(index.MissionStreamBroker)
+	tokenVault, err := initTokenVault(cfg, runIdx)
+	if err != nil {
+		return err
+	}
 
 	var specPlanner planner.SpecPlanner = planner.NewHeuristicPlanner()
 	if strings.TrimSpace(cfg.PlannerEndpoint) != "" {
@@ -409,7 +416,9 @@ func run(ctx context.Context, args []string) error {
 		}
 		specPlanner = hp
 	}
-	readBroker := ingest.NewReadBroker(nil, &ingest.UploadConnector{}, &ingest.VCSChangeConnector{}, &ingest.APIContractConnector{})
+	readBroker := ingest.NewReadBroker(nil, &ingest.UploadConnector{}, &ingest.VCSChangeConnector{}, &ingest.APIContractConnector{}).
+		WithTokenVault(tokenVault).
+		WithResidency(residencyCfg)
 
 	var notePoster *vcs.GitLabNotePoster
 	acts := &activities.Activities{
@@ -514,6 +523,7 @@ func run(ctx context.Context, args []string) error {
 			Authenticator:     &auth.ChainAuthenticator{Authenticators: authenticators},
 			Authorizer:        authorizer,
 			Residency:         residencyCfg,
+			TokenVault:        tokenVault,
 			Controller:        cvClient,
 			ControlFlags:      circuitBreaker,
 			RunIndex:          runIdx,
@@ -629,6 +639,30 @@ func initRunIndex(ctx context.Context, cfg WorkerConfig) (index.RunIndex, index.
 	default:
 		return nil, nil, fmt.Errorf("unsupported index-driver %q", cfg.IndexDriver)
 	}
+}
+
+func initTokenVault(cfg WorkerConfig, runIdx index.RunIndex) (auth.TokenVault, error) {
+	envName := strings.TrimSpace(cfg.TokenVaultKeyEnv)
+	if envName == "" {
+		envName = "CONVERGE_TOKEN_VAULT_KEY"
+	}
+	rawKey := strings.TrimSpace(os.Getenv(envName))
+	if rawKey == "" {
+		return nil, nil
+	}
+	blobStore, ok := runIdx.(auth.TokenBlobStore)
+	if !ok {
+		return nil, fmt.Errorf("run index %T does not implement TokenBlobStore", runIdx)
+	}
+	key, err := auth.ParseOrDeriveVaultKey(rawKey)
+	if err != nil {
+		return nil, fmt.Errorf("parse %s: %w", envName, err)
+	}
+	vault, err := auth.NewEncryptedTokenVault(key, blobStore)
+	if err != nil {
+		return nil, fmt.Errorf("init encrypted token vault: %w", err)
+	}
+	return vault, nil
 }
 
 func startRoleWorkers(c client.Client, cfg WorkerConfig, acts *activities.Activities) ([]sdkworker.Worker, error) {

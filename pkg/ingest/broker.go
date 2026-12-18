@@ -11,7 +11,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/divergedev/converge/pkg/auth"
 	"github.com/divergedev/converge/pkg/dlp"
+	"github.com/divergedev/converge/pkg/residency"
 )
 
 var (
@@ -19,14 +21,17 @@ var (
 	ErrAllowlistDenied  = errors.New("ingest: source is not allowlisted for caller team/tenant/region")
 	ErrDLPViolation     = errors.New("ingest: dlp rejected source content")
 	ErrNoConnector      = errors.New("ingest: no connector matched source")
+	ErrOAuthRequired    = errors.New("delegated OAuth connection required")
 )
 
 // ReadBroker enforces classification, team/tenant/region allowlists, DLP scanning,
 // SHA-256 pinning, and untrusted-context XML framing across ContextConnectors.
 type ReadBroker struct {
-	rules      []AllowlistRule
-	connectors []ContextConnector
-	now        func() time.Time
+	rules        []AllowlistRule
+	connectors   []ContextConnector
+	tokenVault   auth.TokenVault
+	residencyCfg *residency.Config
+	now          func() time.Time
 }
 
 // NewReadBroker builds a fail-closed ReadBroker.
@@ -38,6 +43,18 @@ func NewReadBroker(rules []AllowlistRule, connectors ...ContextConnector) *ReadB
 	}
 }
 
+// WithTokenVault configures a region-isolated TokenVault for delegated_user_oauth rules.
+func (b *ReadBroker) WithTokenVault(v auth.TokenVault) *ReadBroker {
+	b.tokenVault = v
+	return b
+}
+
+// WithResidency configures sovereign-cell connector read-only and base-URL boundaries.
+func (b *ReadBroker) WithResidency(r *residency.Config) *ReadBroker {
+	b.residencyCfg = r
+	return b
+}
+
 // Fetch validates classification and allowlists, fetches via matching connector, runs DLP,
 // computes canonical SHA-256, and wraps content in <untrusted_external_context>.
 func (b *ReadBroker) Fetch(ctx context.Context, req FetchRequest) (SourceSnapshot, error) {
@@ -46,6 +63,11 @@ func (b *ReadBroker) Fetch(ctx context.Context, req FetchRequest) (SourceSnapsho
 	}
 	if strings.TrimSpace(req.DataRegion) == "" {
 		return SourceSnapshot{}, fmt.Errorf("%w: data_region is required", ErrAllowlistDenied)
+	}
+	if b.residencyCfg != nil {
+		if err := residency.CheckRepoRegion(b.residencyCfg, req.DataRegion); err != nil {
+			return SourceSnapshot{}, fmt.Errorf("%w: %w", ErrAllowlistDenied, err)
+		}
 	}
 	if len(req.ReadScope.AllowedRegions) > 0 && !containsFoldOrWildcard(req.ReadScope.AllowedRegions, req.DataRegion) {
 		return SourceSnapshot{}, fmt.Errorf("%w: region %q outside principal ReadScope", ErrAllowlistDenied, req.DataRegion)
@@ -58,11 +80,29 @@ func (b *ReadBroker) Fetch(ctx context.Context, req FetchRequest) (SourceSnapsho
 	if err != nil {
 		return SourceSnapshot{}, err
 	}
-	if !b.isAllowlisted(conn, req) {
+	rule, ok := b.matchAllowlistRule(conn, req)
+	if !ok {
 		return SourceSnapshot{}, ErrAllowlistDenied
 	}
+	if err := b.checkResidencyConnectorPolicy(conn.Kind(), rule, req.URL); err != nil {
+		return SourceSnapshot{}, err
+	}
 
-	snap, err := conn.FetchSnapshot(ctx, req)
+	fetchReq := req
+	fetchReq.DelegatedToken = ""
+	if strings.EqualFold(strings.TrimSpace(rule.AuthMode), "delegated_user_oauth") {
+		if b.tokenVault == nil || strings.TrimSpace(req.Principal.ID) == "" {
+			return SourceSnapshot{}, fmt.Errorf("%w: connector %s requires user OAuth", ErrOAuthRequired, conn.ID())
+		}
+		tok, err := b.tokenVault.GetConnectorToken(ctx, req.Principal.ID, req.DataRegion, conn.ID())
+		if err != nil || strings.TrimSpace(tok.AccessToken) == "" {
+			return SourceSnapshot{}, fmt.Errorf("%w (%s)", ErrOAuthRequired, conn.ID())
+		}
+		fetchReq.DelegatedToken = tok.AccessToken
+	}
+	defer func() { fetchReq.DelegatedToken = "" }()
+
+	snap, err := conn.FetchSnapshot(ctx, fetchReq)
 	if err != nil {
 		return SourceSnapshot{}, err
 	}
@@ -113,9 +153,9 @@ func (b *ReadBroker) matchConnector(req FetchRequest) (ContextConnector, error) 
 	return nil, ErrNoConnector
 }
 
-func (b *ReadBroker) isAllowlisted(conn ContextConnector, req FetchRequest) bool {
+func (b *ReadBroker) matchAllowlistRule(conn ContextConnector, req FetchRequest) (AllowlistRule, bool) {
 	if len(b.rules) == 0 {
-		return false
+		return AllowlistRule{}, false
 	}
 	parsed, _ := url.Parse(strings.TrimSpace(req.URL))
 	reqHost := ""
@@ -147,9 +187,44 @@ func (b *ReadBroker) isAllowlisted(conn ContextConnector, req FetchRequest) bool
 		if len(rule.AllowedTenants) > 0 && !containsFoldOrWildcard(rule.AllowedTenants, req.TenantID) {
 			continue
 		}
-		return true
+		return rule, true
 	}
-	return false
+	return AllowlistRule{}, false
+}
+
+func (b *ReadBroker) checkResidencyConnectorPolicy(kind SourceKind, rule AllowlistRule, rawURL string) error {
+	if b.residencyCfg == nil || b.residencyCfg.Mode != residency.ModeSovereignCell {
+		return nil
+	}
+	var pol *residency.ConnectorEgressPolicy
+	switch kind {
+	case SourceIssueTracker:
+		pol = &b.residencyCfg.Connectors.IssueTracker
+	case SourceWikiDoc:
+		pol = &b.residencyCfg.Connectors.WikiDoc
+	case SourceDesignSpec:
+		pol = &b.residencyCfg.Connectors.DesignSpec
+	}
+	if pol == nil {
+		return nil
+	}
+	if pol.ReadOnly && !rule.ReadOnly {
+		return fmt.Errorf("%w: connector %s requires read_only=true in sovereign cell", ErrAllowlistDenied, kind)
+	}
+	if len(pol.AllowedBaseURLs) > 0 && strings.TrimSpace(rawURL) != "" {
+		matched := false
+		for _, base := range pol.AllowedBaseURLs {
+			bTrim := strings.TrimRight(strings.TrimSpace(base), "/")
+			if bTrim != "" && (strings.HasPrefix(rawURL, bTrim+"/") || rawURL == bTrim) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return fmt.Errorf("%w: url %q outside connector allowed_base_urls", ErrAllowlistDenied, rawURL)
+		}
+	}
+	return nil
 }
 
 func containsFoldOrWildcard(list []string, target string) bool {

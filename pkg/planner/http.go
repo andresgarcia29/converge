@@ -3,11 +3,14 @@ package planner
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -19,9 +22,13 @@ import (
 
 const defaultHTTPPlannerSpendCents int32 = 5
 
+// ErrLLMRegionExhausted is returned when every intra-region fallback LLM endpoint returns HTTP 429.
+var ErrLLMRegionExhausted = errors.New("all allowed regional LLM endpoints returned 429")
+
 // HTTPPlannerConfig configures an OpenAI-compatible regional LLM gateway SpecPlanner.
 type HTTPPlannerConfig struct {
 	Endpoint          string
+	RegionalEndpoints map[string]string
 	Model             string
 	APIKey            string
 	Residency         *residency.Config
@@ -45,8 +52,17 @@ func NewHTTPPlanner(cfg HTTPPlannerConfig) (*HTTPPlanner, error) {
 		return nil, errors.New("planner/http: Endpoint is required")
 	}
 	if cfg.Residency != nil {
+		endpoints := []string{cfg.Endpoint}
+		regions := make([]string, 0, len(cfg.RegionalEndpoints))
+		for reg, ep := range cfg.RegionalEndpoints {
+			regions = append(regions, reg)
+			if trimmed := strings.TrimSpace(ep); trimmed != "" {
+				endpoints = append(endpoints, trimmed)
+			}
+		}
 		if err := residency.ValidateStartup(cfg.Residency, residency.StartupTargets{
-			LLMEndpoints: []string{cfg.Endpoint},
+			LLMEndpoints: endpoints,
+			LLMRegions:   regions,
 		}); err != nil {
 			return nil, fmt.Errorf("planner/http: residency validation failed: %w", err)
 		}
@@ -113,27 +129,54 @@ func (p *HTTPPlanner) PlanTurn(ctx context.Context, req PlanRequest) (PlanRespon
 		return PlanResponse{}, err
 	}
 
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, p.cfg.Endpoint, bytes.NewReader(bodyBytes))
+	attempts, err := p.resolveRegionalAttempts()
 	if err != nil {
 		return PlanResponse{}, err
 	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	if strings.TrimSpace(p.cfg.APIKey) != "" {
-		httpReq.Header.Set("Authorization", "Bearer "+strings.TrimSpace(p.cfg.APIKey))
-	}
+	cacheKey := computeLLMCacheKey(p.cfg.Residency, req)
 
-	resp, err := p.client.Do(httpReq)
-	if err != nil {
-		return PlanResponse{}, fmt.Errorf("planner/http: call endpoint: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
+	var rawResp []byte
+	rateLimitedCount := 0
+	for _, attempt := range attempts {
+		httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, attempt.endpoint, bytes.NewReader(bodyBytes))
+		if err != nil {
+			return PlanResponse{}, err
+		}
+		httpReq.Header.Set("Content-Type", "application/json")
+		if strings.TrimSpace(p.cfg.APIKey) != "" {
+			httpReq.Header.Set("Authorization", "Bearer "+strings.TrimSpace(p.cfg.APIKey))
+		}
+		if dr := strings.TrimSpace(req.DataRegion); dr != "" {
+			httpReq.Header.Set("X-Converge-Data-Region", dr)
+		}
+		if attempt.region != "" {
+			httpReq.Header.Set("X-Converge-LLM-Region", attempt.region)
+		}
+		if cacheKey != "" {
+			httpReq.Header.Set("X-Converge-Cache-Key", cacheKey)
+		}
 
-	rawResp, err := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
-	if err != nil {
-		return PlanResponse{}, err
+		resp, err := p.client.Do(httpReq)
+		if err != nil {
+			return PlanResponse{}, fmt.Errorf("planner/http: call endpoint (%s): %w", attempt.region, err)
+		}
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
+		_ = resp.Body.Close()
+		if readErr != nil {
+			return PlanResponse{}, readErr
+		}
+		if resp.StatusCode == http.StatusTooManyRequests {
+			rateLimitedCount++
+			continue
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return PlanResponse{}, fmt.Errorf("planner/http: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		}
+		rawResp = body
+		break
 	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return PlanResponse{}, fmt.Errorf("planner/http: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(rawResp)))
+	if len(rawResp) == 0 && rateLimitedCount == len(attempts) {
+		return PlanResponse{}, fmt.Errorf("%w (%d regions)", ErrLLMRegionExhausted, len(attempts))
 	}
 
 	var envelope struct {
@@ -169,6 +212,57 @@ func (p *HTTPPlanner) PlanTurn(ctx context.Context, req PlanRequest) (PlanRespon
 	}
 	out.DraftSpec.SpecSHA256 = ComputeSpecSHA256(out.DraftSpec, out.Plan)
 	return out, nil
+}
+
+type llmAttemptTarget struct {
+	region   string
+	endpoint string
+}
+
+func (p *HTTPPlanner) resolveRegionalAttempts() ([]llmAttemptTarget, error) {
+	if p.cfg.Residency == nil || len(p.cfg.Residency.Connectors.LLMEgress.AllowedFallbackRegions) == 0 {
+		return []llmAttemptTarget{{region: "", endpoint: p.cfg.Endpoint}}, nil
+	}
+	targets := make([]llmAttemptTarget, 0, len(p.cfg.Residency.Connectors.LLMEgress.AllowedFallbackRegions))
+	for _, rawReg := range p.cfg.Residency.Connectors.LLMEgress.AllowedFallbackRegions {
+		reg := strings.TrimSpace(rawReg)
+		if reg == "" {
+			continue
+		}
+		lower := strings.ToLower(reg)
+		if lower == "global" || strings.Contains(lower, "locations/global") {
+			return nil, fmt.Errorf("planner/http: %w: forbidden global fallback region %q", residency.ErrResidencyViolation, reg)
+		}
+		if len(p.cfg.Residency.AllowedCloudRegions) > 0 && !slices.ContainsFunc(p.cfg.Residency.AllowedCloudRegions, func(allowed string) bool {
+			return strings.EqualFold(strings.TrimSpace(allowed), reg)
+		}) {
+			return nil, fmt.Errorf("planner/http: %w: region %q outside allowed_cloud_regions", residency.ErrResidencyViolation, reg)
+		}
+		ep := p.cfg.Endpoint
+		if custom := strings.TrimSpace(p.cfg.RegionalEndpoints[reg]); custom != "" {
+			ep = custom
+		}
+		if p.cfg.Residency.Mode == residency.ModeSovereignCell && strings.Contains(strings.ToLower(ep), "locations/global") {
+			return nil, fmt.Errorf("planner/http: %w: endpoint %q uses forbidden locations/global", residency.ErrResidencyViolation, ep)
+		}
+		targets = append(targets, llmAttemptTarget{region: reg, endpoint: ep})
+	}
+	if len(targets) == 0 {
+		return []llmAttemptTarget{{region: "", endpoint: p.cfg.Endpoint}}, nil
+	}
+	return targets, nil
+}
+
+func computeLLMCacheKey(cfg *residency.Config, req PlanRequest) string {
+	if cfg == nil || !strings.EqualFold(strings.TrimSpace(cfg.Connectors.LLMEgress.CacheKeyScope), "region_tenant_mission") {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(
+		strings.TrimSpace(req.DataRegion) + "\x00" +
+			strings.TrimSpace(req.TenantID) + "\x00" +
+			strings.TrimSpace(req.MissionID),
+	))
+	return hex.EncodeToString(sum[:])
 }
 
 func buildFramedPlannerPrompt(req PlanRequest) string {

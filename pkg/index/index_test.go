@@ -811,3 +811,111 @@ func TestPostgresMissionQueryBuilderAndMissionStream(t *testing.T) {
 		t.Fatal("timed out waiting for polling fallback mission msg")
 	}
 }
+
+func runTokenBlobStoreConformanceTests(t *testing.T, newStore func(t *testing.T) auth.TokenBlobStore) {
+	t.Helper()
+	ctx := context.Background()
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+
+	t.Run("encrypted_token_vault_roundtrip_and_isolation", func(t *testing.T) {
+		rawStore := newStore(t)
+		key := auth.DeriveVaultKey("index-conformance-key")
+		vault, err := auth.NewEncryptedTokenVault(key, rawStore)
+		if err != nil {
+			t.Fatalf("NewEncryptedTokenVault: %v", err)
+		}
+		vault.WithClock(func() time.Time { return now })
+
+		if err := vault.PutConnectorToken(ctx, "alice@example.com", "eu", "issue_tracker", auth.OAuthToken{
+			AccessToken: "eu-token-secret",
+			Scopes:      []string{"read:issues"},
+			ExpiresAt:   now.Add(time.Hour),
+		}); err != nil {
+			t.Fatalf("PutConnectorToken eu: %v", err)
+		}
+		if err := vault.PutConnectorToken(ctx, "alice@example.com", "us", "wiki_doc", auth.OAuthToken{
+			AccessToken: "us-token-secret",
+			Scopes:      []string{"read:docs"},
+			ExpiresAt:   now.Add(time.Hour),
+		}); err != nil {
+			t.Fatalf("PutConnectorToken us: %v", err)
+		}
+
+		euList, err := vault.ListConnected(ctx, "alice@example.com", "eu")
+		if err != nil {
+			t.Fatalf("ListConnected eu: %v", err)
+		}
+		if len(euList) != 1 || euList[0] != "issue_tracker" {
+			t.Fatalf("expected eu [issue_tracker], got %v", euList)
+		}
+
+		got, err := vault.GetConnectorToken(ctx, "alice@example.com", "eu", "issue_tracker")
+		if err != nil {
+			t.Fatalf("GetConnectorToken eu: %v", err)
+		}
+		if got.AccessToken != "eu-token-secret" {
+			t.Fatalf("unexpected token: %+v", got)
+		}
+
+		// Tamper test: copy EU encrypted blob under US region and ensure AES-GCM AAD fails closed.
+		euBlob, err := rawStore.GetTokenBlob(ctx, "alice@example.com", "eu", "issue_tracker")
+		if err != nil {
+			t.Fatalf("GetTokenBlob eu: %v", err)
+		}
+		replayed := euBlob
+		replayed.DataRegion = "us"
+		if err := rawStore.PutTokenBlob(ctx, replayed); err != nil {
+			t.Fatalf("PutTokenBlob replay: %v", err)
+		}
+		if _, err := vault.GetConnectorToken(ctx, "alice@example.com", "us", "issue_tracker"); err == nil {
+			t.Fatal("expected AAD decryption failure for replayed us blob")
+		}
+
+		// Wrong key fails closed.
+		wrongVault, err := auth.NewEncryptedTokenVault(auth.DeriveVaultKey("wrong-key"), rawStore)
+		if err != nil {
+			t.Fatalf("NewEncryptedTokenVault wrong: %v", err)
+		}
+		if _, err := wrongVault.GetConnectorToken(ctx, "alice@example.com", "eu", "issue_tracker"); err == nil {
+			t.Fatal("expected wrong key decryption failure")
+		}
+
+		// Expiry check.
+		vault.WithClock(func() time.Time { return now.Add(2 * time.Hour) })
+		if _, err := vault.GetConnectorToken(ctx, "alice@example.com", "eu", "issue_tracker"); !errors.Is(err, auth.ErrTokenExpired) {
+			t.Fatalf("expected ErrTokenExpired, got %v", err)
+		}
+
+		// Delete cleanup.
+		if err := vault.DeleteConnectorToken(ctx, "alice@example.com", "eu", "issue_tracker"); err != nil {
+			t.Fatalf("DeleteConnectorToken: %v", err)
+		}
+		if _, err := vault.GetConnectorToken(ctx, "alice@example.com", "eu", "issue_tracker"); !errors.Is(err, auth.ErrTokenNotFound) {
+			t.Fatalf("expected ErrTokenNotFound after delete, got %v", err)
+		}
+	})
+}
+
+func TestTokenVaultStoreConformance(t *testing.T) {
+	t.Run("memory", func(t *testing.T) {
+		runTokenBlobStoreConformanceTests(t, func(t *testing.T) auth.TokenBlobStore {
+			t.Helper()
+			s := NewMemoryStore()
+			t.Cleanup(func() { _ = s.Close() })
+			return s
+		})
+	})
+
+	t.Run("sqlite", func(t *testing.T) {
+		runTokenBlobStoreConformanceTests(t, func(t *testing.T) auth.TokenBlobStore {
+			t.Helper()
+			dbPath := filepath.Join(t.TempDir(), "vault.db")
+			s, err := NewSQLiteStore(context.Background(), dbPath)
+			if err != nil {
+				t.Fatalf("NewSQLiteStore: %v", err)
+			}
+			t.Cleanup(func() { _ = s.Close() })
+			return s
+		})
+	})
+}

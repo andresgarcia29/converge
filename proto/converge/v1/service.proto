@@ -107,4 +107,6 @@ service ConvergeService {
   rpc SaveTemplate(SaveTemplateRequest) returns (SaveTemplateResponse);
   rpc ProposeFactoryRule(ProposeFactoryRuleRequest) returns (ProposeFactoryRuleResponse);
   rpc EscalateRun(EscalateRunRequest) returns (EscalateRunResponse);
+  rpc ListConnectedOAuth(ListConnectedOAuthRequest) returns (ListConnectedOAuthResponse);
+  rpc RevokeConnectedOAuth(RevokeConnectedOAuthRequest) returns (RevokeConnectedOAuthResponse);
 }

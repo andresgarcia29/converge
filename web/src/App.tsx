@@ -1,7 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Code, ConnectError } from '@connectrpc/connect';
 import { AlertTriangle, RefreshCw, Shield } from 'lucide-react';
-import type { CallerIdentity, ExplainAuthzResponse } from './gen/converge/v1/auth_pb.js';
+import {
+  ListConnectedOAuthResponse,
+  type CallerIdentity,
+  type ConnectedOAuthAccount,
+  type ExplainAuthzResponse,
+} from './gen/converge/v1/auth_pb.js';
 import {
   RepoTaskSpec,
   WorkOrder,
@@ -91,6 +96,8 @@ export function App() {
 
   const [auditResult, setAuditResult] = useState<VerifyAuditChainResponse | undefined>();
   const [explainResult, setExplainResult] = useState<ExplainAuthzResponse | undefined>();
+  const [oauthAccounts, setOauthAccounts] = useState<ConnectedOAuthAccount[]>([]);
+  const [oauthRegion, setOauthRegion] = useState<string>('');
   const [lastSubmittedWorkflowId, setLastSubmittedWorkflowId] = useState<string | undefined>();
   const [ruleResult, setRuleResult] = useState<ProposeFactoryRuleResponse | undefined>();
   const [escalateResult, setEscalateResult] = useState<EscalateRunResponse | undefined>();
@@ -158,6 +165,17 @@ export function App() {
       setLeases(leaseRes.leases);
       setMissions(missionsRes.missions);
       setTemplates(tplRes.templates);
+      if ((idRes.identity?.connectedOauthConnectors?.length ?? 0) > 0) {
+        const oauthRes = await optionalMissionFetch(
+          () => convergeClient.listConnectedOAuth({}),
+          new ListConnectedOAuthResponse({ dataRegion: idRes.identity?.cellRegion ?? '', accounts: [] }),
+        );
+        setOauthAccounts(oauthRes.accounts);
+        setOauthRegion(oauthRes.dataRegion || idRes.identity?.cellRegion || '');
+      } else {
+        setOauthAccounts([]);
+        setOauthRegion(idRes.identity?.cellRegion || '');
+      }
       setLiveStatus('Converge Studio loaded.');
     } catch (err) {
       reportError(err);
@@ -169,6 +187,53 @@ export function App() {
   useEffect(() => {
     void bootstrap();
   }, [bootstrap]);
+
+  const refreshConnectedOAuth = useCallback(async () => {
+    try {
+      const res = await convergeClient.listConnectedOAuth({});
+      setOauthAccounts(res.accounts);
+      setOauthRegion(res.dataRegion || identity?.cellRegion || '');
+    } catch (err) {
+      if (
+        err instanceof ConnectError &&
+        (err.code === Code.FailedPrecondition || err.code === Code.Unimplemented || err.code === Code.NotFound)
+      ) {
+        return;
+      }
+      reportError(err);
+    }
+  }, [identity?.cellRegion, reportError]);
+
+  useEffect(() => {
+    if (navTab === 'ops') {
+      void refreshConnectedOAuth();
+    }
+  }, [navTab, refreshConnectedOAuth]);
+
+  const handleRevokeOAuth = useCallback(
+    async (connector: string) => {
+      setLoading(true);
+      setErrorBanner('');
+      try {
+        await convergeClient.revokeConnectedOAuth({ connector });
+        const [oauthRes, idRes] = await Promise.all([
+          convergeClient.listConnectedOAuth({}),
+          convergeClient.getCallerIdentity({}),
+        ]);
+        setOauthAccounts(oauthRes.accounts);
+        setOauthRegion(oauthRes.dataRegion || idRes.identity?.cellRegion || '');
+        if (idRes.identity) {
+          setIdentity(idRes.identity);
+        }
+        setLiveStatus(`Revoked delegated OAuth connection for ${connector}.`);
+      } catch (err) {
+        reportError(err);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [reportError],
+  );
 
   const refreshRuns = useCallback(
     async (f: RunFilterState) => {
@@ -983,6 +1048,7 @@ export function App() {
   const identityLabel = identity ? `${identity.email || identity.id || 'anonymous'} (${identity.globalRoles[0] || 'scoped'})` : 'Unauthenticated';
   const regionLabel = identity?.cellRegion || 'single-cell';
   const refreshUrl = identity?.sessionRefreshUrl ?? '';
+  const oauthCount = oauthAccounts.length > 0 ? oauthAccounts.length : (identity?.connectedOauthConnectors?.length ?? 0);
   const showWorkbench = (navTab === 'inbox' || navTab === 'floor') && Boolean(selectedDetail);
 
   return (
@@ -1011,6 +1077,9 @@ export function App() {
             Canary: {summary?.canaryCircuitOpen ? 'Tripped' : 'Healthy'}
           </span>
           <span className="pill">Leases: {leases.length}</span>
+          <span id="oauth-pill" className="pill">
+            OAuth: {oauthCount}
+          </span>
           <span id="identity-pill" className="pill">
             {identityLabel}
           </span>
@@ -1205,6 +1274,8 @@ export function App() {
             capabilities={identity?.capabilities}
             auditResult={auditResult}
             explainResult={explainResult}
+            oauthAccounts={oauthAccounts}
+            oauthRegion={oauthRegion || regionLabel}
             lastSubmittedWorkflowId={lastSubmittedWorkflowId}
             loading={loading}
             onSetControlFlags={handleSetControlFlags}
@@ -1212,6 +1283,8 @@ export function App() {
             onVerifyAudit={handleVerifyAudit}
             onExplainAuthz={handleExplainAuthz}
             onSubmitWorkOrder={handleSubmitWorkOrder}
+            onRefreshOAuth={refreshConnectedOAuth}
+            onRevokeOAuth={handleRevokeOAuth}
           />
         ) : null}
       </main>

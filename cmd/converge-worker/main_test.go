@@ -9,6 +9,7 @@ import (
 	"github.com/divergedev/converge/pkg/activities"
 	"github.com/divergedev/converge/pkg/audit"
 	"github.com/divergedev/converge/pkg/converge"
+	"github.com/divergedev/converge/pkg/index"
 )
 
 func TestWorkerConfig_ParseFlagsAndValidate(t *testing.T) {
@@ -459,4 +460,17 @@ func TestWorkerConfig_IndexDriverAndWorkerRoleFlags(t *testing.T) {
 		t.Fatalf("initRunIndex(sqlite) failed: idx=%v broker=%v err=%v", idx, broker, err)
 	}
 	_ = idx.Close()
+}
+
+func TestInitTokenVault_FromEnv(t *testing.T) {
+	idx := index.NewMemoryStore()
+	vault, err := initTokenVault(WorkerConfig{TokenVaultKeyEnv: "TEST_CONVERGE_VAULT_KEY"}, idx)
+	if err != nil || vault != nil {
+		t.Fatalf("expected nil vault when env unset, got vault=%v err=%v", vault, err)
+	}
+	t.Setenv("TEST_CONVERGE_VAULT_KEY", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+	vault, err = initTokenVault(WorkerConfig{TokenVaultKeyEnv: "TEST_CONVERGE_VAULT_KEY"}, idx)
+	if err != nil || vault == nil {
+		t.Fatalf("expected initialized vault from env, got vault=%v err=%v", vault, err)
+	}
 }

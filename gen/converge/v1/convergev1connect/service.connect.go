@@ -153,6 +153,12 @@ const (
 	// ConvergeServiceEscalateRunProcedure is the fully-qualified name of the ConvergeService's
 	// EscalateRun RPC.
 	ConvergeServiceEscalateRunProcedure = "/converge.v1.ConvergeService/EscalateRun"
+	// ConvergeServiceListConnectedOAuthProcedure is the fully-qualified name of the ConvergeService's
+	// ListConnectedOAuth RPC.
+	ConvergeServiceListConnectedOAuthProcedure = "/converge.v1.ConvergeService/ListConnectedOAuth"
+	// ConvergeServiceRevokeConnectedOAuthProcedure is the fully-qualified name of the ConvergeService's
+	// RevokeConnectedOAuth RPC.
+	ConvergeServiceRevokeConnectedOAuthProcedure = "/converge.v1.ConvergeService/RevokeConnectedOAuth"
 )
 
 // ConvergeServiceClient is a client for the converge.v1.ConvergeService service.
@@ -197,6 +203,8 @@ type ConvergeServiceClient interface {
 	SaveTemplate(context.Context, *connect.Request[v1.SaveTemplateRequest]) (*connect.Response[v1.SaveTemplateResponse], error)
 	ProposeFactoryRule(context.Context, *connect.Request[v1.ProposeFactoryRuleRequest]) (*connect.Response[v1.ProposeFactoryRuleResponse], error)
 	EscalateRun(context.Context, *connect.Request[v1.EscalateRunRequest]) (*connect.Response[v1.EscalateRunResponse], error)
+	ListConnectedOAuth(context.Context, *connect.Request[v1.ListConnectedOAuthRequest]) (*connect.Response[v1.ListConnectedOAuthResponse], error)
+	RevokeConnectedOAuth(context.Context, *connect.Request[v1.RevokeConnectedOAuthRequest]) (*connect.Response[v1.RevokeConnectedOAuthResponse], error)
 }
 
 // NewConvergeServiceClient constructs a client for the converge.v1.ConvergeService service. By
@@ -450,6 +458,18 @@ func NewConvergeServiceClient(httpClient connect.HTTPClient, baseURL string, opt
 			connect.WithSchema(convergeServiceMethods.ByName("EscalateRun")),
 			connect.WithClientOptions(opts...),
 		),
+		listConnectedOAuth: connect.NewClient[v1.ListConnectedOAuthRequest, v1.ListConnectedOAuthResponse](
+			httpClient,
+			baseURL+ConvergeServiceListConnectedOAuthProcedure,
+			connect.WithSchema(convergeServiceMethods.ByName("ListConnectedOAuth")),
+			connect.WithClientOptions(opts...),
+		),
+		revokeConnectedOAuth: connect.NewClient[v1.RevokeConnectedOAuthRequest, v1.RevokeConnectedOAuthResponse](
+			httpClient,
+			baseURL+ConvergeServiceRevokeConnectedOAuthProcedure,
+			connect.WithSchema(convergeServiceMethods.ByName("RevokeConnectedOAuth")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -495,6 +515,8 @@ type convergeServiceClient struct {
 	saveTemplate         *connect.Client[v1.SaveTemplateRequest, v1.SaveTemplateResponse]
 	proposeFactoryRule   *connect.Client[v1.ProposeFactoryRuleRequest, v1.ProposeFactoryRuleResponse]
 	escalateRun          *connect.Client[v1.EscalateRunRequest, v1.EscalateRunResponse]
+	listConnectedOAuth   *connect.Client[v1.ListConnectedOAuthRequest, v1.ListConnectedOAuthResponse]
+	revokeConnectedOAuth *connect.Client[v1.RevokeConnectedOAuthRequest, v1.RevokeConnectedOAuthResponse]
 }
 
 // SubmitWorkOrder calls converge.v1.ConvergeService.SubmitWorkOrder.
@@ -697,6 +719,16 @@ func (c *convergeServiceClient) EscalateRun(ctx context.Context, req *connect.Re
 	return c.escalateRun.CallUnary(ctx, req)
 }
 
+// ListConnectedOAuth calls converge.v1.ConvergeService.ListConnectedOAuth.
+func (c *convergeServiceClient) ListConnectedOAuth(ctx context.Context, req *connect.Request[v1.ListConnectedOAuthRequest]) (*connect.Response[v1.ListConnectedOAuthResponse], error) {
+	return c.listConnectedOAuth.CallUnary(ctx, req)
+}
+
+// RevokeConnectedOAuth calls converge.v1.ConvergeService.RevokeConnectedOAuth.
+func (c *convergeServiceClient) RevokeConnectedOAuth(ctx context.Context, req *connect.Request[v1.RevokeConnectedOAuthRequest]) (*connect.Response[v1.RevokeConnectedOAuthResponse], error) {
+	return c.revokeConnectedOAuth.CallUnary(ctx, req)
+}
+
 // ConvergeServiceHandler is an implementation of the converge.v1.ConvergeService service.
 type ConvergeServiceHandler interface {
 	SubmitWorkOrder(context.Context, *connect.Request[v1.SubmitWorkOrderRequest]) (*connect.Response[v1.SubmitWorkOrderResponse], error)
@@ -739,6 +771,8 @@ type ConvergeServiceHandler interface {
 	SaveTemplate(context.Context, *connect.Request[v1.SaveTemplateRequest]) (*connect.Response[v1.SaveTemplateResponse], error)
 	ProposeFactoryRule(context.Context, *connect.Request[v1.ProposeFactoryRuleRequest]) (*connect.Response[v1.ProposeFactoryRuleResponse], error)
 	EscalateRun(context.Context, *connect.Request[v1.EscalateRunRequest]) (*connect.Response[v1.EscalateRunResponse], error)
+	ListConnectedOAuth(context.Context, *connect.Request[v1.ListConnectedOAuthRequest]) (*connect.Response[v1.ListConnectedOAuthResponse], error)
+	RevokeConnectedOAuth(context.Context, *connect.Request[v1.RevokeConnectedOAuthRequest]) (*connect.Response[v1.RevokeConnectedOAuthResponse], error)
 }
 
 // NewConvergeServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -988,6 +1022,18 @@ func NewConvergeServiceHandler(svc ConvergeServiceHandler, opts ...connect.Handl
 		connect.WithSchema(convergeServiceMethods.ByName("EscalateRun")),
 		connect.WithHandlerOptions(opts...),
 	)
+	convergeServiceListConnectedOAuthHandler := connect.NewUnaryHandler(
+		ConvergeServiceListConnectedOAuthProcedure,
+		svc.ListConnectedOAuth,
+		connect.WithSchema(convergeServiceMethods.ByName("ListConnectedOAuth")),
+		connect.WithHandlerOptions(opts...),
+	)
+	convergeServiceRevokeConnectedOAuthHandler := connect.NewUnaryHandler(
+		ConvergeServiceRevokeConnectedOAuthProcedure,
+		svc.RevokeConnectedOAuth,
+		connect.WithSchema(convergeServiceMethods.ByName("RevokeConnectedOAuth")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/converge.v1.ConvergeService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case ConvergeServiceSubmitWorkOrderProcedure:
@@ -1070,6 +1116,10 @@ func NewConvergeServiceHandler(svc ConvergeServiceHandler, opts ...connect.Handl
 			convergeServiceProposeFactoryRuleHandler.ServeHTTP(w, r)
 		case ConvergeServiceEscalateRunProcedure:
 			convergeServiceEscalateRunHandler.ServeHTTP(w, r)
+		case ConvergeServiceListConnectedOAuthProcedure:
+			convergeServiceListConnectedOAuthHandler.ServeHTTP(w, r)
+		case ConvergeServiceRevokeConnectedOAuthProcedure:
+			convergeServiceRevokeConnectedOAuthHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -1237,4 +1287,12 @@ func (UnimplementedConvergeServiceHandler) ProposeFactoryRule(context.Context, *
 
 func (UnimplementedConvergeServiceHandler) EscalateRun(context.Context, *connect.Request[v1.EscalateRunRequest]) (*connect.Response[v1.EscalateRunResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("converge.v1.ConvergeService.EscalateRun is not implemented"))
+}
+
+func (UnimplementedConvergeServiceHandler) ListConnectedOAuth(context.Context, *connect.Request[v1.ListConnectedOAuthRequest]) (*connect.Response[v1.ListConnectedOAuthResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("converge.v1.ConvergeService.ListConnectedOAuth is not implemented"))
+}
+
+func (UnimplementedConvergeServiceHandler) RevokeConnectedOAuth(context.Context, *connect.Request[v1.RevokeConnectedOAuthRequest]) (*connect.Response[v1.RevokeConnectedOAuthResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("converge.v1.ConvergeService.RevokeConnectedOAuth is not implemented"))
 }
