@@ -53,6 +53,7 @@ func RegisterControl(r sdkworker.Registry, acts *activities.Activities) {
 		acts.SweepResolvedDigests,
 		acts.SweepHealthAudit,
 		acts.SweepStalePreviews,
+		acts.SweepExpiredContent,
 		acts.ValidateRepoRegion,
 	} {
 		r.RegisterActivity(fn)

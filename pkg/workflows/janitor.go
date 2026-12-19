@@ -18,8 +18,9 @@ type JanitorInput struct {
 	EnableAbandonedChanges bool          `json:"enableAbandonedChanges"`
 	EnableResolvedDigests  bool          `json:"enableResolvedDigests"`
 	EnableHealthAudit      bool          `json:"enableHealthAudit,omitempty"`
-	EnableStalePreviews    bool          `json:"enableStalePreviews,omitempty"`
-	PreviewMaxAge          time.Duration `json:"previewMaxAge,omitempty"`
+	EnableStalePreviews       bool          `json:"enableStalePreviews,omitempty"`
+	PreviewMaxAge             time.Duration `json:"previewMaxAge,omitempty"`
+	EnableExpiredContentPurge bool          `json:"enableExpiredContentPurge,omitempty"`
 }
 
 // JanitorResult aggregates sweep counts and per-pass non-fatal errors across janitor passes.
@@ -30,6 +31,7 @@ type JanitorResult struct {
 	ResolvedDigests  activities.JanitorSweepResult `json:"resolvedDigests"`
 	HealthAudit      activities.JanitorSweepResult `json:"healthAudit"`
 	StalePreviews    activities.JanitorSweepResult `json:"stalePreviews"`
+	ExpiredContent   activities.JanitorSweepResult `json:"expiredContent"`
 	PassErrors       map[string]string             `json:"passErrors,omitempty"`
 }
 
@@ -66,6 +68,7 @@ func JanitorWorkflow(ctx workflow.Context, in JanitorInput) (JanitorResult, erro
 	}
 
 	previewVer := workflow.GetVersion(ctx, "janitor-stale-previews", workflow.DefaultVersion, 1)
+	expiredContentVer := workflow.GetVersion(ctx, "janitor-purge-expired-content", workflow.DefaultVersion, 1)
 	previewMaxAge := in.PreviewMaxAge
 	if previewMaxAge <= 0 {
 		previewMaxAge = 4 * time.Hour
@@ -125,6 +128,13 @@ func JanitorWorkflow(ctx workflow.Context, in JanitorInput) (JanitorResult, erro
 			fn:      acts.SweepStalePreviews,
 			req:     previewReq,
 			target:  &res.StalePreviews,
+		},
+		{
+			name:    "expired_content",
+			enabled: expiredContentVer != workflow.DefaultVersion && in.EnableExpiredContentPurge,
+			fn:      acts.SweepExpiredContent,
+			req:     req,
+			target:  &res.ExpiredContent,
 		},
 	}
 

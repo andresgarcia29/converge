@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/mock"
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/testsuite"
+	"go.temporal.io/sdk/workflow"
 
 	"github.com/divergedev/converge/pkg/activities"
 	"github.com/divergedev/converge/pkg/auth"
@@ -507,4 +508,162 @@ func TestMissionWorkflowSecurityHardening(t *testing.T) {
 	if steeredExistingChangeID != "88" || steeredExistingBranch != "converge/r-api-1" {
 		t.Fatalf("expected steer RepoTaskInput to carry ExistingChangeID=88 and ExistingBranch=converge/r-api-1, got change=%q branch=%q", steeredExistingChangeID, steeredExistingBranch)
 	}
+}
+
+func TestMissionWorkflow_CustomChildRoutingAndContinueAsNew(t *testing.T) {
+	t.Run("custom RepoTaskWorkflowName and TaskQueues propagate", func(t *testing.T) {
+		var ts testsuite.WorkflowTestSuite
+		env := ts.NewTestWorkflowEnvironment()
+		acts := &activities.Activities{}
+		env.OnActivity(acts.ValidateRepoRegion, mock.Anything, mock.Anything).Return(nil)
+		env.OnActivity(acts.UpsertMissionSnapshot, mock.Anything, mock.Anything).Return(nil)
+		env.OnActivity(acts.AppendMissionEvent, mock.Anything, mock.Anything).Return(nil)
+		env.OnActivity(acts.NotifyMilestone, mock.Anything, mock.Anything).Return(nil)
+
+		var gotQueues TaskQueues
+		customTask := func(_ workflow.Context, in RepoTaskInput) (RepoTaskResult, error) {
+			gotQueues = in.TaskQueues
+			return RepoTaskResult{RunID: in.Order.RunID, RepoPath: in.RepoPath, Outcome: "REVIEW", ChangeID: "99", HeadSHA: "sha-99"}, nil
+		}
+		env.RegisterWorkflowWithOptions(customTask, workflow.RegisterOptions{Name: "CustomRepoTaskWorkflow"})
+
+		env.RegisterDelayedCallback(func() {
+			env.SignalWorkflow(SignalMissionMarkReady, MissionMarkReadySignal{
+				SpecVersion:   1,
+				SpecSHA256:    "spec-sha-custom",
+				SpecFrozen:    true,
+				ProposerActor: "alice@example.com",
+				Order:         converge.WorkOrder{RunID: "r-custom-1", TargetRepos: []string{"org/svc"}},
+				Plan:          planner.ExecutionPlan{EffectiveTier: converge.AutonomyTier1Scoped},
+			})
+			env.SignalWorkflow(SignalMissionApprovePlan, MissionApprovePlanSignal{
+				SpecVersion:   1,
+				SpecSHA256:    "spec-sha-custom",
+				ApproverActor: "bob@example.com",
+				CallerKind:    "HUMAN",
+				CallerChannel: "WEB_INTERACTIVE",
+			})
+		}, 1*time.Millisecond)
+		env.RegisterDelayedCallback(func() {
+			env.SignalWorkflow(SignalMissionApproveAndMerge, MissionApproveAndMergeSignal{
+				RepoPath:        "org/svc",
+				ExpectedHeadSHA: "sha-99",
+				AuthorActor:     "alice@example.com",
+				ApproverActor:   "bob@example.com",
+				CallerKind:      "HUMAN",
+				CallerChannel:   "WEB_INTERACTIVE",
+			})
+		}, 10*time.Millisecond)
+
+		env.ExecuteWorkflow(MissionWorkflow, MissionInput{
+			MissionID:            "m-custom-child",
+			Title:                "Custom child routing",
+			Lane:                 "SPEC",
+			DataRegion:           "us",
+			Team:                 "platform",
+			TargetRepos:          []string{"org/svc"},
+			CreatedBy:            "alice@example.com",
+			RepoTaskWorkflowName: "CustomRepoTaskWorkflow",
+			TaskQueues:           TaskQueues{VCS: "custom-vcs", Sandbox: "custom-sb"},
+		})
+		if err := env.GetWorkflowError(); err != nil {
+			t.Fatal(err)
+		}
+		if gotQueues.VCS != "custom-vcs" || gotQueues.Sandbox != "custom-sb" {
+			t.Fatalf("expected custom TaskQueues propagated, got %+v", gotQueues)
+		}
+	})
+
+	t.Run("ContinueAsNew preserves Carryover state across boundary", func(t *testing.T) {
+		var ts testsuite.WorkflowTestSuite
+		env := ts.NewTestWorkflowEnvironment()
+		acts := &activities.Activities{}
+		env.OnActivity(acts.ValidateRepoRegion, mock.Anything, mock.Anything).Return(nil)
+		env.OnActivity(acts.UpsertMissionSnapshot, mock.Anything, mock.Anything).Return(nil)
+		env.OnActivity(acts.AppendMissionEvent, mock.Anything, mock.Anything).Return(nil)
+
+		env.RegisterDelayedCallback(func() {
+			env.SignalWorkflow(SignalMissionAttachSource, MissionAttachSourceSignal{
+				SourceID:      "src-1",
+				Kind:          "issue_tracker",
+				CanonicalURI:  "https://tracker.example/browse/PROJ-1",
+				ContentSHA256: "abc123",
+				Actor:         "alice@example.com",
+			})
+		}, 1*time.Millisecond)
+
+		env.ExecuteWorkflow(MissionWorkflow, MissionInput{
+			MissionID:              "m-can",
+			Title:                  "ContinueAsNew test",
+			Lane:                   "SPEC",
+			DataRegion:             "eu",
+			Team:                   "platform",
+			TargetRepos:            []string{"org/eu-svc"},
+			CreatedBy:              "alice@example.com",
+			ContinueAsNewThreshold: 1,
+		})
+		err := env.GetWorkflowError()
+		if !workflow.IsContinueAsNewError(err) {
+			t.Fatalf("expected ContinueAsNew error, got %v", err)
+		}
+		var canErr *workflow.ContinueAsNewError
+		if !errors.As(err, &canErr) || canErr == nil {
+			t.Fatalf("expected *workflow.ContinueAsNewError, got %T: %v", err, err)
+		}
+
+		// Resume with Carryover state (simulating Temporal restarting MissionWorkflow) and converge cleanly.
+		var ts2 testsuite.WorkflowTestSuite
+		env2 := ts2.NewTestWorkflowEnvironment()
+		env2.OnActivity(acts.UpsertMissionSnapshot, mock.Anything, mock.Anything).Return(nil)
+		env2.OnActivity(acts.AppendMissionEvent, mock.Anything, mock.Anything).Return(nil)
+		env2.OnActivity(acts.NotifyMilestone, mock.Anything, mock.Anything).Return(nil)
+
+		env2.RegisterDelayedCallback(func() {
+			env2.SignalWorkflow(SignalMissionApproveAndMerge, MissionApproveAndMergeSignal{
+				RepoPath:        "org/eu-svc",
+				ExpectedHeadSHA: "sha-carry",
+				AuthorActor:     "alice@example.com",
+				ApproverActor:   "bob@example.com",
+				CallerKind:      "HUMAN",
+				CallerChannel:   "WEB_INTERACTIVE",
+			})
+		}, 1*time.Millisecond)
+
+		env2.ExecuteWorkflow(MissionWorkflow, MissionInput{
+			MissionID:   "m-can",
+			Title:       "ContinueAsNew test",
+			Lane:        "SPEC",
+			DataRegion:  "eu",
+			Team:        "platform",
+			TargetRepos: []string{"org/eu-svc"},
+			CreatedBy:   "alice@example.com",
+			Carryover: &MissionCarryoverState{
+				Snapshot: MissionStateSnapshot{
+					MissionID:     "m-can",
+					State:         MissionStateReviewing,
+					Lane:          "SPEC",
+					DataRegion:    "eu",
+					Team:          "platform",
+					SpecVersion:   2,
+					SpecSHA256:    "spec-v2",
+					ProposerActor: "alice@example.com",
+					ActiveHeadSHA: "sha-carry",
+					ActiveChanges: map[string]RepoChangeRef{
+						"org/eu-svc": {ChangeID: "42", HeadSHA: "sha-carry"},
+					},
+				},
+				SourceCount: 1,
+			},
+		})
+		if err := env2.GetWorkflowError(); err != nil {
+			t.Fatalf("expected resumed MissionWorkflow to converge, got %v", err)
+		}
+		var res MissionResult
+		if err := env2.GetWorkflowResult(&res); err != nil {
+			t.Fatal(err)
+		}
+		if res.State != MissionStateConverged || res.Outcome != "CONVERGED" {
+			t.Fatalf("unexpected resumed result: %+v", res)
+		}
+	})
 }

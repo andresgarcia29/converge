@@ -290,6 +290,7 @@ type FactoryRunInput struct {
 	Concurrency        int                   `json:"concurrency,omitempty"`
 	TrainMode          string                `json:"trainMode,omitempty"`
 	StepPromptContexts map[string]string     `json:"stepPromptContexts,omitempty"`
+	TaskQueues         TaskQueues            `json:"taskQueues,omitempty"`
 }
 
 // FactoryRunResult summarizes a DAG execution, including cancelled downstream steps if an upstream failed.
@@ -429,6 +430,7 @@ func FactoryRunWorkflow(ctx workflow.Context, in FactoryRunInput) (FactoryRunRes
 					Model:              in.Model,
 					DependsOnChanges:   dependsOnChanges,
 					ExtraPromptContext: extraPromptContext,
+					TaskQueues:         in.TaskQueues,
 				})
 			}
 

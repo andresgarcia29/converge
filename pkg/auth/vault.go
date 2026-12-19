@@ -18,7 +18,10 @@ import (
 	"time"
 )
 
-const vaultEnvelopeVersion byte = 1
+const (
+	vaultEnvelopeVersion   byte = 1
+	vaultEnvelopeVersionV2 byte = 2
+)
 
 var (
 	// ErrTokenNotFound is returned when no delegated OAuth token exists for the principal, connector, and data region.
@@ -106,13 +109,16 @@ func ParseOrDeriveVaultKey(raw string) ([]byte, error) {
 }
 
 // EncryptedTokenVault implements TokenVault and MetadataTokenVault using AES-256-GCM bound to principal, connector, and data region AAD.
+// When constructed via NewKeyringTokenVault, writes emit v2 envelopes carrying key_id bound into AAD while decrypting both legacy v1 and v2 blobs.
 type EncryptedTokenVault struct {
-	aead  cipher.AEAD
-	store TokenBlobStore
-	now   func() time.Time
+	aead        cipher.AEAD
+	activeKeyID string
+	keyring     map[string]cipher.AEAD
+	store       TokenBlobStore
+	now         func() time.Time
 }
 
-// NewEncryptedTokenVault constructs an AES-256-GCM encrypted token vault backed by store.
+// NewEncryptedTokenVault constructs an AES-256-GCM encrypted token vault backed by store using legacy v1 envelopes.
 func NewEncryptedTokenVault(key []byte, store TokenBlobStore) (*EncryptedTokenVault, error) {
 	if len(key) != 32 {
 		return nil, ErrInvalidVaultKey
@@ -133,6 +139,96 @@ func NewEncryptedTokenVault(key []byte, store TokenBlobStore) (*EncryptedTokenVa
 		store: store,
 		now:   func() time.Time { return time.Now().UTC() },
 	}, nil
+}
+
+// NewKeyringTokenVault constructs a keyring-backed EncryptedTokenVault that seals new tokens with
+// activeKeyID using v2 envelopes (binding key_id into GCM AAD) and decrypts v1/v2 blobs using any key in keys.
+func NewKeyringTokenVault(activeKeyID string, keys map[string][]byte, store TokenBlobStore) (*EncryptedTokenVault, error) {
+	activeKeyID = strings.TrimSpace(activeKeyID)
+	if activeKeyID == "" || len(activeKeyID) > 255 || strings.ContainsRune(activeKeyID, '\x00') {
+		return nil, errors.New("auth: valid activeKeyID (1..255 bytes, no NUL) is required")
+	}
+	if store == nil {
+		return nil, errors.New("auth: token blob store is required")
+	}
+	if len(keys) == 0 {
+		return nil, ErrInvalidVaultKey
+	}
+	keyring := make(map[string]cipher.AEAD, len(keys))
+	for rawID, key := range keys {
+		id := strings.TrimSpace(rawID)
+		if id == "" || len(id) > 255 || strings.ContainsRune(id, '\x00') {
+			return nil, fmt.Errorf("auth: invalid keyring key id %q", rawID)
+		}
+		if len(key) != 32 {
+			return nil, fmt.Errorf("%w: key %q", ErrInvalidVaultKey, id)
+		}
+		block, err := aes.NewCipher(key)
+		if err != nil {
+			return nil, fmt.Errorf("auth: new cipher for key %q: %w", id, err)
+		}
+		aead, err := cipher.NewGCM(block)
+		if err != nil {
+			return nil, fmt.Errorf("auth: new gcm for key %q: %w", id, err)
+		}
+		keyring[id] = aead
+	}
+	activeAEAD, ok := keyring[activeKeyID]
+	if !ok {
+		return nil, fmt.Errorf("auth: activeKeyID %q not present in keyring", activeKeyID)
+	}
+	return &EncryptedTokenVault{
+		aead:        activeAEAD,
+		activeKeyID: activeKeyID,
+		keyring:     keyring,
+		store:       store,
+		now:         func() time.Time { return time.Now().UTC() },
+	}, nil
+}
+
+// ParseKeyringSpec parses either a single legacy key/secret (returning activeKeyID "v1")
+// or a comma-separated list of keyID=secret entries where the first entry is the active key.
+func ParseKeyringSpec(raw string) (string, map[string][]byte, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", nil, ErrInvalidVaultKey
+	}
+	parts := strings.Split(trimmed, ",")
+	if len(parts) == 1 && !strings.Contains(parts[0], "=") {
+		key, err := ParseOrDeriveVaultKey(parts[0])
+		if err != nil {
+			return "", nil, err
+		}
+		return "v1", map[string][]byte{"v1": key}, nil
+	}
+	var activeID string
+	keys := make(map[string][]byte, len(parts))
+	for _, part := range parts {
+		entry := strings.TrimSpace(part)
+		if entry == "" {
+			return "", nil, errors.New("auth: empty entry in keyring spec")
+		}
+		id, secret, ok := strings.Cut(entry, "=")
+		if !ok {
+			return "", nil, fmt.Errorf("auth: invalid keyring entry %q (expected keyID=secret)", entry)
+		}
+		id = strings.TrimSpace(id)
+		if id == "" || len(id) > 255 || strings.ContainsRune(id, '\x00') {
+			return "", nil, fmt.Errorf("auth: invalid keyring key id %q", id)
+		}
+		if _, dup := keys[id]; dup {
+			return "", nil, fmt.Errorf("auth: duplicate keyring key id %q", id)
+		}
+		key, err := ParseOrDeriveVaultKey(secret)
+		if err != nil {
+			return "", nil, fmt.Errorf("auth: parse key %q: %w", id, err)
+		}
+		if activeID == "" {
+			activeID = id
+		}
+		keys[id] = key
+	}
+	return activeID, keys, nil
 }
 
 // WithClock overrides the clock used for timestamping and expiration checks.
@@ -267,6 +363,16 @@ func (v *EncryptedTokenVault) sealToken(principalID, dataRegion, connector strin
 	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
 		return nil, fmt.Errorf("auth: generate nonce: %w", err)
 	}
+	if v.activeKeyID != "" {
+		aad := tokenVaultV2AAD(principalID, connector, dataRegion, v.activeKeyID)
+		sealed := v.aead.Seal(nil, nonce, plaintext, aad)
+		out := make([]byte, 0, 2+len(v.activeKeyID)+len(nonce)+len(sealed))
+		out = append(out, vaultEnvelopeVersionV2, byte(len(v.activeKeyID)))
+		out = append(out, v.activeKeyID...)
+		out = append(out, nonce...)
+		out = append(out, sealed...)
+		return out, nil
+	}
 	aad := tokenVaultAAD(principalID, connector, dataRegion)
 	sealed := v.aead.Seal(nil, nonce, plaintext, aad)
 
@@ -278,16 +384,72 @@ func (v *EncryptedTokenVault) sealToken(principalID, dataRegion, connector strin
 }
 
 func (v *EncryptedTokenVault) openToken(principalID, dataRegion, connector string, blob []byte) (OAuthToken, error) {
-	nonceSize := v.aead.NonceSize()
-	if len(blob) < 1+nonceSize+v.aead.Overhead() || blob[0] != vaultEnvelopeVersion {
+	if len(blob) == 0 {
 		return OAuthToken{}, errors.New("auth: invalid encrypted token envelope")
 	}
-	nonce := blob[1 : 1+nonceSize]
-	ciphertext := blob[1+nonceSize:]
-	aad := tokenVaultAAD(principalID, connector, dataRegion)
-	plaintext, err := v.aead.Open(nil, nonce, ciphertext, aad)
-	if err != nil {
-		return OAuthToken{}, fmt.Errorf("auth: decrypt token failed: %w", err)
+	var plaintext []byte
+	switch blob[0] {
+	case vaultEnvelopeVersion:
+		nonceSize := v.aead.NonceSize()
+		if len(blob) < 1+nonceSize+v.aead.Overhead() {
+			return OAuthToken{}, errors.New("auth: invalid encrypted token envelope")
+		}
+		nonce := blob[1 : 1+nonceSize]
+		ciphertext := blob[1+nonceSize:]
+		aad := tokenVaultAAD(principalID, connector, dataRegion)
+		var err error
+		plaintext, err = v.aead.Open(nil, nonce, ciphertext, aad)
+		if err != nil && len(v.keyring) > 1 {
+			ids := make([]string, 0, len(v.keyring))
+			for id := range v.keyring {
+				if id != v.activeKeyID {
+					ids = append(ids, id)
+				}
+			}
+			sort.Strings(ids)
+			for _, id := range ids {
+				alt := v.keyring[id]
+				if len(blob) < 1+alt.NonceSize()+alt.Overhead() {
+					continue
+				}
+				if pt, altErr := alt.Open(nil, blob[1:1+alt.NonceSize()], blob[1+alt.NonceSize():], aad); altErr == nil {
+					plaintext = pt
+					err = nil
+					break
+				}
+			}
+		}
+		if err != nil {
+			return OAuthToken{}, fmt.Errorf("auth: decrypt token failed: %w", err)
+		}
+	case vaultEnvelopeVersionV2:
+		if len(blob) < 2 {
+			return OAuthToken{}, errors.New("auth: invalid encrypted token envelope")
+		}
+		keyIDLen := int(blob[1])
+		if keyIDLen == 0 || 2+keyIDLen >= len(blob) {
+			return OAuthToken{}, errors.New("auth: invalid encrypted token envelope")
+		}
+		keyID := string(blob[2 : 2+keyIDLen])
+		aead, ok := v.keyring[keyID]
+		if !ok {
+			return OAuthToken{}, fmt.Errorf("auth: unknown token vault key id %q", keyID)
+		}
+		offset := 2 + keyIDLen
+		nonceSize := aead.NonceSize()
+		if len(blob) < offset+nonceSize+aead.Overhead() {
+			return OAuthToken{}, errors.New("auth: invalid encrypted token envelope")
+		}
+		nonce := blob[offset : offset+nonceSize]
+		ciphertext := blob[offset+nonceSize:]
+		aad := tokenVaultV2AAD(principalID, connector, dataRegion, keyID)
+		var err error
+		plaintext, err = aead.Open(nil, nonce, ciphertext, aad)
+		if err != nil {
+			return OAuthToken{}, fmt.Errorf("auth: decrypt token failed: %w", err)
+		}
+	default:
+		return OAuthToken{}, errors.New("auth: invalid encrypted token envelope")
 	}
 	defer zeroBytes(plaintext)
 
@@ -316,6 +478,15 @@ func tokenVaultAAD(principalID, connector, dataRegion string) []byte {
 		len(principalID), principalID,
 		len(connector), connector,
 		len(dataRegion), dataRegion,
+	))
+}
+
+func tokenVaultV2AAD(principalID, connector, dataRegion, keyID string) []byte {
+	return []byte(fmt.Sprintf("v2\x00%d:%s\x00%d:%s\x00%d:%s\x00%d:%s",
+		len(principalID), principalID,
+		len(connector), connector,
+		len(dataRegion), dataRegion,
+		len(keyID), keyID,
 	))
 }
 

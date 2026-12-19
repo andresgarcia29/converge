@@ -770,6 +770,82 @@ func TestMissionSecurityHardening_SoDTemplatesScopeAndSteer(t *testing.T) {
 	}
 }
 
+func TestCreateMission_PropagatesCustomChildWorkflowConfig(t *testing.T) {
+	ctx := context.Background()
+	const hmacSecret = "phase3-hardening-secret"
+	store := index.NewMemoryStore()
+	ctrl := &stubMissionCtrl{}
+	engine, err := auth.NewPolicyEngine(auth.DefaultPolicy())
+	if err != nil {
+		t.Fatalf("NewPolicyEngine: %v", err)
+	}
+	gwAuth, err := auth.NewGatewayHeaderAuthenticator(auth.GatewayHeaderConfig{HMACSecret: hmacSecret})
+	if err != nil {
+		t.Fatalf("NewGatewayHeaderAuthenticator: %v", err)
+	}
+	dir := &missionDirectory{
+		principals: map[string]auth.Principal{
+			"alice@example.com": {
+				ID:          "alice@example.com",
+				Email:       "alice@example.com",
+				ScopedRoles: map[string]string{"team:platform": "engineer"},
+			},
+		},
+		repos: map[string]auth.RepoScope{
+			"org/svc": {Team: "platform", DataRegion: "us"},
+		},
+	}
+	srv := NewServer(Config{
+		Authenticator:                 gwAuth,
+		Directory:                     dir,
+		Authorizer:                    engine,
+		MissionController:             ctrl,
+		MissionIndex:                  store,
+		AllowedOrigins:                []string{"https://studio.example.com"},
+		MissionRepoTaskWorkflowName:   "CustomRepoTaskWorkflow",
+		MissionFactoryRunWorkflowName: "CustomFactoryRunWorkflow",
+		MissionTaskQueues:             workflows.TaskQueues{VCS: "vcs-q", Sandbox: "sb-q"},
+	})
+	mux := http.NewServeMux()
+	srv.Register(mux)
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+	client := convergev1connect.NewConvergeServiceClient(ts.Client(), ts.URL)
+
+	nowStr := time.Now().UTC().Format(time.RFC3339)
+	hdr := make(http.Header)
+	hdr.Set("Origin", "https://studio.example.com")
+	hdr.Set("X-Auth-Request-Email", "alice@example.com")
+	hdr.Set("X-Auth-Request-User", "alice@example.com")
+	hdr.Set("X-Auth-Request-Regions", "us")
+	hdr.Set("X-Auth-Request-Auth-Time", nowStr)
+	hdr.Set("X-Converge-Proxy-Timestamp", nowStr)
+	hdr.Set("X-Converge-Proxy-Signature", auth.SignGatewayHeaders(hmacSecret, auth.GatewaySignedHeaders{
+		Timestamp: nowStr,
+		Email:     "alice@example.com",
+		Subject:   "alice@example.com",
+		Regions:   "us",
+		AuthTime:  nowStr,
+	}))
+	if _, err := callWithHeaders(ctx, client.CreateMission, hdr, &convergev1.CreateMissionRequest{
+		Title:       "Custom workflow test",
+		Team:        "platform",
+		DataRegion:  "us",
+		TargetRepos: []string{"org/svc"},
+	}); err != nil {
+		t.Fatalf("CreateMission: %v", err)
+	}
+	if len(ctrl.started) != 1 {
+		t.Fatalf("expected 1 started mission, got %d", len(ctrl.started))
+	}
+	got := ctrl.started[0]
+	if got.RepoTaskWorkflowName != "CustomRepoTaskWorkflow" ||
+		got.FactoryRunWorkflowName != "CustomFactoryRunWorkflow" ||
+		got.TaskQueues.VCS != "vcs-q" || got.TaskQueues.Sandbox != "sb-q" {
+		t.Fatalf("expected custom mission workflow config propagated, got %+v", got)
+	}
+}
+
 func callWithHeaders[Req any, Resp any](
 	ctx context.Context,
 	fn func(context.Context, *connect.Request[Req]) (*connect.Response[Resp], error),

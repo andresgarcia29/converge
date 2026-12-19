@@ -93,9 +93,12 @@ type Config struct {
 	ArtifactReader      ArtifactReader
 	LeaseLister         LeaseLister
 	CatalogLister       CatalogLister
-	MissionController   MissionController
-	MissionIndex        index.MissionIndex
-	MissionStream       index.MissionStreamBroker
+	MissionController             MissionController
+	MissionIndex                  index.MissionIndex
+	MissionStream                 index.MissionStreamBroker
+	MissionRepoTaskWorkflowName   string
+	MissionFactoryRunWorkflowName string
+	MissionTaskQueues             workflows.TaskQueues
 	ReadBroker          *ingest.ReadBroker
 	SpecPlanner         planner.SpecPlanner
 	MergeExecutor       MergeExecutor

@@ -213,3 +213,80 @@ func TestEncryptedTokenVault_KeyDerivationNULRejectionAndRegionNormalization(t *
 		t.Fatalf("expected normalized metadata region eu, got %+v err=%v", meta, err)
 	}
 }
+
+func TestEncryptedTokenVault_KeyringRotationAndV2AAD(t *testing.T) {
+	ctx := context.Background()
+	store := newMemBlobStore()
+	k1 := DeriveVaultKey("rotation-key-one-secret")
+	k2 := DeriveVaultKey("rotation-key-two-secret")
+
+	// 1. Legacy v1 blob written by NewEncryptedTokenVault decrypts via keyring vault containing k1.
+	legacyVault, err := NewEncryptedTokenVault(k1, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := legacyVault.PutConnectorToken(ctx, "alice", "eu", "issue_tracker", OAuthToken{AccessToken: "tok-v1"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Rotate active key to k2 while retaining k1 for read compatibility.
+	rotatedVault, err := NewKeyringTokenVault("k2", map[string][]byte{"k1": k1, "k2": k2}, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotLegacy, err := rotatedVault.GetConnectorToken(ctx, "alice", "eu", "issue_tracker")
+	if err != nil || gotLegacy.AccessToken != "tok-v1" {
+		t.Fatalf("expected legacy v1 blob to decrypt after rotation to k2, got %+v err=%v", gotLegacy, err)
+	}
+
+	// 3. New write uses v2 envelope with key_id="k2".
+	if err := rotatedVault.PutConnectorToken(ctx, "alice", "eu", "design_spec", OAuthToken{AccessToken: "tok-v2"}); err != nil {
+		t.Fatal(err)
+	}
+	recV2, err := store.GetTokenBlob(ctx, "alice", "eu", "design_spec")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recV2.EncryptedBlob) < 4 || recV2.EncryptedBlob[0] != vaultEnvelopeVersionV2 || recV2.EncryptedBlob[1] != 2 || string(recV2.EncryptedBlob[2:4]) != "k2" {
+		t.Fatalf("expected v2 envelope header with key_id=k2, got %x", recV2.EncryptedBlob[:min(len(recV2.EncryptedBlob), 8)])
+	}
+
+	// 4. Tampering with key_id byte in v2 envelope fails authentication (AAD binding).
+	tampered := append([]byte(nil), recV2.EncryptedBlob...)
+	tampered[3] = '1'
+	if err := store.PutTokenBlob(ctx, TokenBlobRecord{
+		PrincipalID:   "alice",
+		DataRegion:    "eu",
+		Connector:     "design_spec",
+		EncryptedBlob: tampered,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rotatedVault.GetConnectorToken(ctx, "alice", "eu", "design_spec"); err == nil {
+		t.Fatal("expected AAD failure when v2 key_id header is tampered")
+	}
+
+	// 5. Dropping k1 from keyring fails closed on v1 blob encrypted with k1.
+	k2OnlyVault, err := NewKeyringTokenVault("k2", map[string][]byte{"k2": k2}, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := k2OnlyVault.GetConnectorToken(ctx, "alice", "eu", "issue_tracker"); err == nil {
+		t.Fatal("expected decryption failure once k1 is removed from keyring")
+	}
+
+	// 6. ParseKeyringSpec single-key, multi-key, and malformed inputs.
+	active, keys, err := ParseKeyringSpec("legacy-single-secret-123456")
+	if err != nil || active != "v1" || len(keys) != 1 {
+		t.Fatalf("unexpected single-key ParseKeyringSpec: active=%q len=%d err=%v", active, len(keys), err)
+	}
+	active, keys, err = ParseKeyringSpec("k2=rotation-key-two-secret,k1=rotation-key-one-secret")
+	if err != nil || active != "k2" || len(keys) != 2 {
+		t.Fatalf("unexpected multi-key ParseKeyringSpec: active=%q len=%d err=%v", active, len(keys), err)
+	}
+	for _, bad := range []string{"", "k1=short", "k1=secret-value-1234,k1=secret-value-5678", "k1=secret-value-1234,missingeq", "=secret-value-1234"} {
+		if _, _, err := ParseKeyringSpec(bad); err == nil {
+			t.Fatalf("expected ParseKeyringSpec(%q) to fail", bad)
+		}
+	}
+}
