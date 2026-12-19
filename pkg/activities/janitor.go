@@ -136,3 +136,23 @@ func (a *Activities) SweepStalePreviews(ctx context.Context, req JanitorSweepReq
 	a.recordJanitorSweep("stale_previews", res, nil)
 	return res, nil
 }
+
+// SweepExpiredContent purges expired Class A operational content from RunIndex while preserving
+// Class B metadata. It is a no-op when RunIndex is unset or when req.DryRun is true.
+func (a *Activities) SweepExpiredContent(ctx context.Context, req JanitorSweepRequest) (JanitorSweepResult, error) {
+	if a.RunIndex == nil || req.DryRun {
+		res := JanitorSweepResult{}
+		a.recordJanitorSweep("expired_content", res, nil)
+		return res, nil
+	}
+	purged, err := a.RunIndex.PurgeExpiredContent(ctx, time.Now().UTC())
+	res := JanitorSweepResult{
+		Scanned: int(purged),
+		Cleaned: int(purged),
+	}
+	a.recordJanitorSweep("expired_content", res, err)
+	if err != nil {
+		return JanitorSweepResult{}, err
+	}
+	return res, nil
+}

@@ -21,30 +21,82 @@ type PostgresStore struct {
 	now  func() time.Time
 }
 
-// NewPostgresStore connects a pgxpool.Pool to dsn and applies the embedded Postgres schema migration.
+const postgresMigrationsAdvisoryLockID int64 = 0x434f4e5645524745
+
+var postgresMigrationFiles = []string{
+	"migrations/0001_init_postgres.sql",
+	"migrations/0002_mission_templates_postgres.sql",
+}
+
+// NewPostgresStore connects a pgxpool.Pool to dsn and applies the embedded Postgres schema migrations
+// serialized under a PostgreSQL advisory lock and recorded in schema_migrations.
 func NewPostgresStore(ctx context.Context, dsn string) (*PostgresStore, error) {
 	pool, err := pgxpool.New(ctx, dsn)
 	if err != nil {
 		return nil, fmt.Errorf("index/postgres: connect: %w", err)
 	}
-	for _, mig := range []string{
-		"migrations/0001_init_postgres.sql",
-		"migrations/0002_mission_templates_postgres.sql",
-	} {
-		ddl, err := migrationsFS.ReadFile(mig)
-		if err != nil {
-			pool.Close()
-			return nil, fmt.Errorf("index/postgres: read migration %s: %w", mig, err)
-		}
-		if _, err := pool.Exec(ctx, string(ddl)); err != nil {
-			pool.Close()
-			return nil, fmt.Errorf("index/postgres: apply migration %s: %w", mig, err)
-		}
+	if err := applyPostgresMigrations(ctx, pool); err != nil {
+		pool.Close()
+		return nil, err
 	}
 	return &PostgresStore{
 		pool: pool,
 		now:  func() time.Time { return time.Now().UTC() },
 	}, nil
+}
+
+func applyPostgresMigrations(ctx context.Context, pool *pgxpool.Pool) error {
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		return fmt.Errorf("index/postgres: acquire migration conn: %w", err)
+	}
+	defer conn.Release()
+
+	if _, err := conn.Exec(ctx, "SELECT pg_advisory_lock($1)", postgresMigrationsAdvisoryLockID); err != nil {
+		return fmt.Errorf("index/postgres: acquire advisory lock: %w", err)
+	}
+	defer func() {
+		_, _ = conn.Exec(context.Background(), "SELECT pg_advisory_unlock($1)", postgresMigrationsAdvisoryLockID)
+	}()
+
+	if _, err := conn.Exec(ctx, `
+CREATE TABLE IF NOT EXISTS schema_migrations (
+  version TEXT PRIMARY KEY,
+  applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+)`); err != nil {
+		return fmt.Errorf("index/postgres: ensure schema_migrations: %w", err)
+	}
+
+	for _, mig := range postgresMigrationFiles {
+		var exists int
+		err := conn.QueryRow(ctx, "SELECT 1 FROM schema_migrations WHERE version = $1", mig).Scan(&exists)
+		if err == nil {
+			continue
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("index/postgres: check migration %s: %w", mig, err)
+		}
+		ddl, err := migrationsFS.ReadFile(mig)
+		if err != nil {
+			return fmt.Errorf("index/postgres: read migration %s: %w", mig, err)
+		}
+		tx, err := conn.Begin(ctx)
+		if err != nil {
+			return fmt.Errorf("index/postgres: begin migration %s: %w", mig, err)
+		}
+		if _, err := tx.Exec(ctx, string(ddl)); err != nil {
+			_ = tx.Rollback(ctx)
+			return fmt.Errorf("index/postgres: apply migration %s: %w", mig, err)
+		}
+		if _, err := tx.Exec(ctx, "INSERT INTO schema_migrations (version) VALUES ($1) ON CONFLICT (version) DO NOTHING", mig); err != nil {
+			_ = tx.Rollback(ctx)
+			return fmt.Errorf("index/postgres: record migration %s: %w", mig, err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return fmt.Errorf("index/postgres: commit migration %s: %w", mig, err)
+		}
+	}
+	return nil
 }
 
 // NewPostgresStoreFromPool wraps an existing pgxpool.Pool without running migrations.

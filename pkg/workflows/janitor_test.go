@@ -189,3 +189,46 @@ func TestJanitorWorkflow_StalePreviewsDefaultAndCustomMaxAge(t *testing.T) {
 		}
 	})
 }
+
+func TestJanitorWorkflow_ExpiredContentPurge(t *testing.T) {
+	t.Run("runs SweepExpiredContent when enabled", func(t *testing.T) {
+		var ts testsuite.WorkflowTestSuite
+		env := ts.NewTestWorkflowEnvironment()
+		acts := &activities.Activities{}
+		env.OnActivity(acts.SweepExpiredContent, mock.Anything, mock.Anything).Return(
+			activities.JanitorSweepResult{Scanned: 3, Cleaned: 3}, nil,
+		)
+		env.ExecuteWorkflow(JanitorWorkflow, JanitorInput{
+			EnableExpiredContentPurge: true,
+		})
+		if err := env.GetWorkflowError(); err != nil {
+			t.Fatalf("unexpected workflow error: %v", err)
+		}
+		var res JanitorResult
+		if err := env.GetWorkflowResult(&res); err != nil {
+			t.Fatal(err)
+		}
+		if res.ExpiredContent.Cleaned != 3 {
+			t.Fatalf("expected 3 cleaned expired content records, got %+v", res.ExpiredContent)
+		}
+	})
+
+	t.Run("legacy DefaultVersion skips expired_content on replay", func(t *testing.T) {
+		var ts testsuite.WorkflowTestSuite
+		env := ts.NewTestWorkflowEnvironment()
+		env.OnGetVersion("janitor-purge-expired-content", workflow.DefaultVersion, 1).Return(workflow.DefaultVersion)
+		env.ExecuteWorkflow(JanitorWorkflow, JanitorInput{
+			EnableExpiredContentPurge: true,
+		})
+		if err := env.GetWorkflowError(); err != nil {
+			t.Fatalf("unexpected workflow error: %v", err)
+		}
+		var res JanitorResult
+		if err := env.GetWorkflowResult(&res); err != nil {
+			t.Fatal(err)
+		}
+		if res.ExpiredContent.Cleaned != 0 {
+			t.Fatalf("expected expired_content skipped on DefaultVersion replay, got %+v", res.ExpiredContent)
+		}
+	})
+}

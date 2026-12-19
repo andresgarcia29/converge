@@ -54,7 +54,30 @@ type MissionInput struct {
 	CreatedBy           string                `json:"createdBy"`
 	PlanningBudgetCents int32                 `json:"planningBudgetCents,omitempty"`
 	InitialSourceURIs   []string              `json:"initialSourceUris,omitempty"`
-	AutoApproveFast     bool                  `json:"autoApproveFast,omitempty"`
+	AutoApproveFast        bool                   `json:"autoApproveFast,omitempty"`
+	RepoTaskWorkflowName   string                 `json:"repoTaskWorkflowName,omitempty"`
+	FactoryRunWorkflowName string                 `json:"factoryRunWorkflowName,omitempty"`
+	TaskQueues             TaskQueues             `json:"taskQueues,omitempty"`
+	ContinueAsNewThreshold int                    `json:"continueAsNewThreshold,omitempty"`
+	Carryover              *MissionCarryoverState `json:"carryover,omitempty"`
+}
+
+// MissionCarryoverState holds compact mission workflow state preserved across ContinueAsNew boundaries.
+type MissionCarryoverState struct {
+	Snapshot     MissionStateSnapshot  `json:"snapshot"`
+	CurrentOrder converge.WorkOrder    `json:"currentOrder"`
+	CurrentPlan  planner.ExecutionPlan `json:"currentPlan"`
+	ExecAttempt  int                   `json:"execAttempt"`
+	SourceCount  int                   `json:"sourceCount"`
+}
+
+const defaultMissionContinueAsNewThreshold = 2000
+
+func resolveChildWorkflow(name string, defaultFn any) any {
+	if trimmed := strings.TrimSpace(name); trimmed != "" {
+		return trimmed
+	}
+	return defaultFn
 }
 
 // MissionAttachSourceSignal records a validated external context attachment on the mission.
@@ -191,11 +214,13 @@ func MissionWorkflow(ctx workflow.Context, in MissionInput) (MissionResult, erro
 		},
 	})
 
-	if region := strings.TrimSpace(in.DataRegion); region != "" {
-		if err := workflow.ExecuteActivity(shortCtx, actRef.ValidateRepoRegion, activities.ValidateRepoRegionRequest{
-			DataRegion: region,
-		}).Get(ctx, nil); err != nil {
-			return MissionResult{}, err
+	if in.Carryover == nil {
+		if region := strings.TrimSpace(in.DataRegion); region != "" {
+			if err := workflow.ExecuteActivity(shortCtx, actRef.ValidateRepoRegion, activities.ValidateRepoRegionRequest{
+				DataRegion: region,
+			}).Get(ctx, nil); err != nil {
+				return MissionResult{}, err
+			}
 		}
 	}
 
@@ -204,20 +229,36 @@ func MissionWorkflow(ctx workflow.Context, in MissionInput) (MissionResult, erro
 	if lane == "" {
 		lane = "SPEC"
 	}
-	snap := MissionStateSnapshot{
-		MissionID:     in.MissionID,
-		WorkflowID:    wfID,
-		State:         MissionStateDraft,
-		Lane:          lane,
-		DataRegion:    in.DataRegion,
-		Team:          in.Team,
-		TenantID:      in.TenantID,
-		ActiveChanges: make(map[string]RepoChangeRef),
+	var (
+		snap         MissionStateSnapshot
+		currentOrder converge.WorkOrder
+		currentPlan  planner.ExecutionPlan
+		execAttempt  int
+		sourceCount  int
+	)
+	if in.Carryover != nil {
+		snap = in.Carryover.Snapshot
+		snap.WorkflowID = wfID
+		if snap.ActiveChanges == nil {
+			snap.ActiveChanges = make(map[string]RepoChangeRef)
+		}
+		currentOrder = in.Carryover.CurrentOrder
+		currentPlan = in.Carryover.CurrentPlan
+		execAttempt = in.Carryover.ExecAttempt
+		sourceCount = in.Carryover.SourceCount
+	} else {
+		snap = MissionStateSnapshot{
+			MissionID:     in.MissionID,
+			WorkflowID:    wfID,
+			State:         MissionStateDraft,
+			Lane:          lane,
+			DataRegion:    in.DataRegion,
+			Team:          in.Team,
+			TenantID:      in.TenantID,
+			ActiveChanges: make(map[string]RepoChangeRef),
+		}
+		sourceCount = len(in.InitialSourceURIs)
 	}
-	var currentOrder converge.WorkOrder
-	var currentPlan planner.ExecutionPlan
-	var execAttempt int
-	sourceCount := len(in.InitialSourceURIs)
 
 	if err := workflow.SetQueryHandler(ctx, QueryMissionState, func() (MissionStateSnapshot, error) {
 		out := snap
@@ -273,7 +314,10 @@ func MissionWorkflow(ctx workflow.Context, in MissionInput) (MissionResult, erro
 		}).Get(ctx, nil)
 	}
 
-	projectMission("clarification")
+	if in.Carryover == nil {
+		projectMission("clarification")
+	}
+	canVer := workflow.GetVersion(ctx, "mission-continue-as-new", workflow.DefaultVersion, 1)
 
 	attachCh := workflow.GetSignalChannel(ctx, SignalMissionAttachSource)
 	answerCh := workflow.GetSignalChannel(ctx, SignalMissionAnswerClarification)
@@ -285,6 +329,7 @@ func MissionWorkflow(ctx workflow.Context, in MissionInput) (MissionResult, erro
 	abortCh := workflow.GetSignalChannel(ctx, SignalMissionAbort)
 
 	var abortReason string
+	var signalCount int
 
 	executePlan := func(sig MissionApprovePlanSignal) {
 		execAttempt++
@@ -341,13 +386,14 @@ func MissionWorkflow(ctx workflow.Context, in MissionInput) (MissionResult, erro
 				ParentClosePolicy: enumspb.PARENT_CLOSE_POLICY_REQUEST_CANCEL,
 			})
 			var taskRes RepoTaskResult
-			err := workflow.ExecuteChildWorkflow(cCtx, RepoTaskWorkflow, RepoTaskInput{
+			err := workflow.ExecuteChildWorkflow(cCtx, resolveChildWorkflow(in.RepoTaskWorkflowName, RepoTaskWorkflow), RepoTaskInput{
 				Order:         order,
 				RepoPath:      repo,
 				EffectiveTier: currentPlan.EffectiveTier,
 				CodemodOnly:   sig.CodemodOnly,
 				Command:       sig.Command,
 				Model:         sig.Model,
+				TaskQueues:    in.TaskQueues,
 			}).Get(ctx, &taskRes)
 			if err != nil {
 				snap.ChildOutcome = "FAILED"
@@ -400,7 +446,7 @@ func MissionWorkflow(ctx workflow.Context, in MissionInput) (MissionResult, erro
 				ParentClosePolicy: enumspb.PARENT_CLOSE_POLICY_REQUEST_CANCEL,
 			})
 			var factoryRes FactoryRunResult
-			err := workflow.ExecuteChildWorkflow(cCtx, FactoryRunWorkflow, FactoryRunInput{
+			err := workflow.ExecuteChildWorkflow(cCtx, resolveChildWorkflow(in.FactoryRunWorkflowName, FactoryRunWorkflow), FactoryRunInput{
 				Order:         order,
 				EffectiveTier: currentPlan.EffectiveTier,
 				Steps:         repoSteps,
@@ -409,6 +455,7 @@ func MissionWorkflow(ctx workflow.Context, in MissionInput) (MissionResult, erro
 				Model:         sig.Model,
 				Concurrency:   sig.Concurrency,
 				TrainMode:     sig.TrainMode,
+				TaskQueues:    in.TaskQueues,
 			}).Get(ctx, &factoryRes)
 			if err != nil {
 				snap.ChildOutcome = "FAILED"
@@ -668,7 +715,7 @@ func MissionWorkflow(ctx workflow.Context, in MissionInput) (MissionResult, erro
 				ParentClosePolicy: enumspb.PARENT_CLOSE_POLICY_REQUEST_CANCEL,
 			})
 			var taskRes RepoTaskResult
-			err := workflow.ExecuteChildWorkflow(cCtx, RepoTaskWorkflow, RepoTaskInput{
+			err := workflow.ExecuteChildWorkflow(cCtx, resolveChildWorkflow(in.RepoTaskWorkflowName, RepoTaskWorkflow), RepoTaskInput{
 				Order:            order,
 				RepoPath:         targetRepo,
 				EffectiveTier:    currentPlan.EffectiveTier,
@@ -679,6 +726,7 @@ func MissionWorkflow(ctx workflow.Context, in MissionInput) (MissionResult, erro
 				ExpectedHeadSHA:  expectedSHA,
 				FixInstructions:  sig.Instructions,
 				FixActor:         sig.Actor,
+				TaskQueues:       in.TaskQueues,
 			}).Get(ctx, &taskRes)
 			if err != nil {
 				snap.ChildOutcome = "FAILED"
@@ -789,8 +837,29 @@ func MissionWorkflow(ctx workflow.Context, in MissionInput) (MissionResult, erro
 		})
 
 		sel.Select(ctx)
+		signalCount++
 		for !isTerminal() && sel.HasPending() {
 			sel.Select(ctx)
+			signalCount++
+		}
+		if canVer != workflow.DefaultVersion && !isTerminal() {
+			threshold := in.ContinueAsNewThreshold
+			if threshold <= 0 {
+				threshold = defaultMissionContinueAsNewThreshold
+			}
+			info := workflow.GetInfo(ctx)
+			hitCustomSignalLimit := in.ContinueAsNewThreshold > 0 && signalCount >= in.ContinueAsNewThreshold
+			if info.GetContinueAsNewSuggested() || info.GetCurrentHistoryLength() >= threshold || hitCustomSignalLimit {
+				nextIn := in
+				nextIn.Carryover = &MissionCarryoverState{
+					Snapshot:     snap,
+					CurrentOrder: currentOrder,
+					CurrentPlan:  currentPlan,
+					ExecAttempt:  execAttempt,
+					SourceCount:  sourceCount,
+				}
+				return MissionResult{}, workflow.NewContinueAsNewError(ctx, MissionWorkflow, nextIn)
+			}
 		}
 	}
 

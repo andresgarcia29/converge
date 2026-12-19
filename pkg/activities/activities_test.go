@@ -11,7 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/divergedev/converge/pkg/auth"
 	"github.com/divergedev/converge/pkg/converge"
+	"github.com/divergedev/converge/pkg/index"
 	"go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/converter"
 	"go.temporal.io/sdk/temporal"
@@ -610,6 +612,41 @@ func TestActivities_ObservabilityCallbacksAndPhaseHeartbeats(t *testing.T) {
 		_, _ = acts.SweepStalePreviews(ctx, JanitorSweepRequest{})
 		if !slices.Equal(sweeps, []string{"orphan_drafts:error", "stale_previews:ok"}) {
 			t.Fatalf("sweeps = %v, want [orphan_drafts:error stale_previews:ok]", sweeps)
+		}
+	})
+
+	t.Run("SweepExpiredContent purges expired Class A rows and respects DryRun", func(t *testing.T) {
+		ctx := t.Context()
+		// Nil RunIndex is a safe no-op.
+		emptyActs := &Activities{}
+		if r, err := emptyActs.SweepExpiredContent(ctx, JanitorSweepRequest{}); err != nil || r.Cleaned != 0 {
+			t.Fatalf("expected nil RunIndex no-op, got %+v err=%v", r, err)
+		}
+
+		store := index.NewMemoryStore()
+		past := time.Now().UTC().Add(-2 * time.Hour)
+		if err := store.UpsertRun(ctx, index.RunRecord{
+			WorkflowID:       "wf-expired-janitor",
+			RunID:            "r-expired",
+			DataRegion:       "eu",
+			Team:             "platform",
+			State:            "COMPLETED",
+			SnapshotJSON:     []byte(`{"prompt":"secret"}`),
+			ContentExpiresAt: &past,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		acts := &Activities{RunIndex: store}
+		if r, err := acts.SweepExpiredContent(ctx, JanitorSweepRequest{DryRun: true}); err != nil || r.Cleaned != 0 {
+			t.Fatalf("expected DryRun no-op, got %+v err=%v", r, err)
+		}
+		r, err := acts.SweepExpiredContent(ctx, JanitorSweepRequest{})
+		if err != nil || r.Cleaned != 1 || r.Scanned != 1 {
+			t.Fatalf("expected 1 purged record, got %+v err=%v", r, err)
+		}
+		got, err := store.GetRun(ctx, auth.ReadScope{GlobalRead: true}, "wf-expired-janitor")
+		if err != nil || !got.ContentRedacted {
+			t.Fatalf("expected ContentRedacted=true after sweep, got %+v err=%v", got, err)
 		}
 	})
 }

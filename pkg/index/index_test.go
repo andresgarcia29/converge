@@ -1127,3 +1127,26 @@ func TestIndexSecurityHardeningConformance(t *testing.T) {
 		})
 	})
 }
+
+func TestPostgresMigrationFilesExistAndOrdered(t *testing.T) {
+	if postgresMigrationsAdvisoryLockID == 0 {
+		t.Fatal("expected non-zero postgresMigrationsAdvisoryLockID")
+	}
+	if len(postgresMigrationFiles) < 2 {
+		t.Fatalf("expected at least 2 postgres migrations, got %v", postgresMigrationFiles)
+	}
+	seen := make(map[string]bool, len(postgresMigrationFiles))
+	for i, mig := range postgresMigrationFiles {
+		if seen[mig] {
+			t.Fatalf("duplicate migration entry %q", mig)
+		}
+		seen[mig] = true
+		if i > 0 && mig <= postgresMigrationFiles[i-1] {
+			t.Fatalf("migrations out of lexical order: %q after %q", mig, postgresMigrationFiles[i-1])
+		}
+		ddl, err := migrationsFS.ReadFile(mig)
+		if err != nil || len(ddl) == 0 {
+			t.Fatalf("expected embedded non-empty migration %q, got len=%d err=%v", mig, len(ddl), err)
+		}
+	}
+}

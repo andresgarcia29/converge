@@ -299,9 +299,12 @@ func (s *Server) CreateMission(ctx context.Context, req *connect.Request[converg
 			Environment:         rec.Environment,
 			TenantID:            rec.TenantID,
 			Visibility:          rec.Visibility,
-			TargetRepos:         rec.TargetRepos,
-			CreatedBy:           p.ID,
-			PlanningBudgetCents: rec.PlanningBudgetCents,
+			TargetRepos:            rec.TargetRepos,
+			CreatedBy:              p.ID,
+			PlanningBudgetCents:    rec.PlanningBudgetCents,
+			RepoTaskWorkflowName:   s.cfg.MissionRepoTaskWorkflowName,
+			FactoryRunWorkflowName: s.cfg.MissionFactoryRunWorkflowName,
+			TaskQueues:             s.cfg.MissionTaskQueues,
 		})
 		if err != nil {
 			return nil, connect.NewError(connect.CodeInternal, err)
