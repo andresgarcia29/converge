@@ -27,6 +27,12 @@ type TemporalClient interface {
 	SignalWorkflow(ctx context.Context, workflowID string, runID string, signalName string, arg interface{}) error
 }
 
+// TemporalUpdater is optionally implemented by TemporalClient backends that support
+// synchronous Temporal Update calls (e.g., *sdkclient.Client).
+type TemporalUpdater interface {
+	UpdateWorkflow(ctx context.Context, options sdkclient.UpdateWorkflowOptions) (sdkclient.WorkflowUpdateHandle, error)
+}
+
 // Client is a typed launcher and control handle for Converge Temporal workflows.
 type Client struct {
 	temporal  TemporalClient
@@ -183,6 +189,52 @@ func (c *Client) AbortTask(ctx context.Context, workflowID, reason, actor string
 	})
 }
 
+// PauseTask sends a lease-free pause signal to a running RepoTaskWorkflow.
+func (c *Client) PauseTask(ctx context.Context, workflowID, reason, actor string) error {
+	if strings.TrimSpace(workflowID) == "" {
+		return errors.New("workflowID is required")
+	}
+	return c.temporal.SignalWorkflow(ctx, workflowID, "", workflows.SignalTaskPause, workflows.PauseSignal{
+		Reason: reason,
+		Actor:  actor,
+	})
+}
+
+// ResumeTask sends a resume signal to a paused RepoTaskWorkflow.
+func (c *Client) ResumeTask(ctx context.Context, workflowID string, sig workflows.ResumeSignal) error {
+	if strings.TrimSpace(workflowID) == "" {
+		return errors.New("workflowID is required")
+	}
+	return c.temporal.SignalWorkflow(ctx, workflowID, "", workflows.SignalTaskResume, sig)
+}
+
+// SteerTask sends a queued or preemptive steering signal to a RepoTaskWorkflow.
+func (c *Client) SteerTask(ctx context.Context, workflowID string, sig workflows.TaskSteerSignal) error {
+	if strings.TrimSpace(workflowID) == "" {
+		return errors.New("workflowID is required")
+	}
+	return c.temporal.SignalWorkflow(ctx, workflowID, "", workflows.SignalTaskSteer, sig)
+}
+
+// ControlRollout sends a pause, resume, or abort signal to a FleetRolloutWorkflow or FactoryRunWorkflow.
+func (c *Client) ControlRollout(ctx context.Context, workflowID, action string, sig workflows.RolloutControlSignal) error {
+	if strings.TrimSpace(workflowID) == "" {
+		return errors.New("workflowID is required")
+	}
+	var signalName string
+	switch strings.ToLower(strings.TrimSpace(action)) {
+	case "pause":
+		signalName = workflows.SignalRolloutPause
+	case "resume":
+		signalName = workflows.SignalRolloutResume
+	case "abort":
+		signalName = workflows.SignalRolloutAbort
+	default:
+		return fmt.Errorf("unsupported rollout control action %q", action)
+	}
+	return c.temporal.SignalWorkflow(ctx, workflowID, "", signalName, sig)
+}
+
 // EnsureRepoLease idempotently ensures RepoWriteLeaseWorkflow is running for repoPath.
 func (c *Client) EnsureRepoLease(ctx context.Context, repoPath, leaseWorkflowID string) error {
 	repo := strings.TrimSpace(repoPath)
@@ -242,4 +294,54 @@ func (c *Client) QueryMissionState(ctx context.Context, workflowID string) (work
 		return workflows.MissionStateSnapshot{}, fmt.Errorf("decode mission state snapshot: %w", err)
 	}
 	return snap, nil
+}
+
+// UpdateTaskControl sends a synchronously validated UpdateTaskControl Update to RepoTaskWorkflow.
+func (c *Client) UpdateTaskControl(ctx context.Context, workflowID string, req workflows.TaskControlUpdateRequest) (workflows.TaskControlUpdateResponse, error) {
+	if strings.TrimSpace(workflowID) == "" {
+		return workflows.TaskControlUpdateResponse{}, errors.New("workflowID is required")
+	}
+	updater, ok := c.temporal.(TemporalUpdater)
+	if !ok || updater == nil {
+		return workflows.TaskControlUpdateResponse{}, errors.New("temporal client does not support UpdateWorkflow")
+	}
+	handle, err := updater.UpdateWorkflow(ctx, sdkclient.UpdateWorkflowOptions{
+		WorkflowID:   workflowID,
+		UpdateName:   workflows.UpdateTaskControl,
+		Args:         []any{req},
+		WaitForStage: sdkclient.WorkflowUpdateStageCompleted,
+	})
+	if err != nil {
+		return workflows.TaskControlUpdateResponse{}, err
+	}
+	var resp workflows.TaskControlUpdateResponse
+	if err := handle.Get(ctx, &resp); err != nil {
+		return workflows.TaskControlUpdateResponse{}, err
+	}
+	return resp, nil
+}
+
+// UpdateMissionControl sends a synchronously validated UpdateMissionControl Update to MissionWorkflow.
+func (c *Client) UpdateMissionControl(ctx context.Context, workflowID string, req workflows.MissionControlUpdateRequest) (workflows.MissionControlUpdateResponse, error) {
+	if strings.TrimSpace(workflowID) == "" {
+		return workflows.MissionControlUpdateResponse{}, errors.New("workflowID is required")
+	}
+	updater, ok := c.temporal.(TemporalUpdater)
+	if !ok || updater == nil {
+		return workflows.MissionControlUpdateResponse{}, errors.New("temporal client does not support UpdateWorkflow")
+	}
+	handle, err := updater.UpdateWorkflow(ctx, sdkclient.UpdateWorkflowOptions{
+		WorkflowID:   workflowID,
+		UpdateName:   workflows.UpdateMissionControl,
+		Args:         []any{req},
+		WaitForStage: sdkclient.WorkflowUpdateStageCompleted,
+	})
+	if err != nil {
+		return workflows.MissionControlUpdateResponse{}, err
+	}
+	var resp workflows.MissionControlUpdateResponse
+	if err := handle.Get(ctx, &resp); err != nil {
+		return workflows.MissionControlUpdateResponse{}, err
+	}
+	return resp, nil
 }

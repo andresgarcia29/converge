@@ -20,12 +20,14 @@ import (
 	"github.com/divergedev/converge/pkg/converge"
 	"github.com/divergedev/converge/pkg/dlp"
 	"github.com/divergedev/converge/pkg/driver"
+	"github.com/divergedev/converge/pkg/egress"
 	"github.com/divergedev/converge/pkg/index"
 	"github.com/divergedev/converge/pkg/ingest"
 	"github.com/divergedev/converge/pkg/planner"
 	"github.com/divergedev/converge/pkg/residency"
 	"github.com/divergedev/converge/pkg/workflows"
 	sdkclient "go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/temporal"
 )
 
 const (
@@ -49,10 +51,59 @@ type ChangeAborter interface {
 	StartAbortChange(ctx context.Context, in workflows.AbortChangeInput) (sdkclient.WorkflowRun, error)
 }
 
+// TaskController is optionally implemented by WorkflowController backends that support
+// live pause, resume, and steering signals on RepoTaskWorkflow.
+type TaskController interface {
+	PauseTask(ctx context.Context, workflowID, reason, actor string) error
+	ResumeTask(ctx context.Context, workflowID string, sig workflows.ResumeSignal) error
+	SteerTask(ctx context.Context, workflowID string, sig workflows.TaskSteerSignal) error
+}
+
+// RolloutController is optionally implemented by WorkflowController backends that support
+// live pause, resume, and abort signals on FleetRolloutWorkflow or FactoryRunWorkflow.
+type RolloutController interface {
+	ControlRollout(ctx context.Context, workflowID, action string, sig workflows.RolloutControlSignal) error
+}
+
+// TaskUpdateController is optionally implemented by WorkflowController backends that support
+// synchronous Temporal Update calls on RepoTaskWorkflow.
+type TaskUpdateController interface {
+	UpdateTaskControl(ctx context.Context, workflowID string, req workflows.TaskControlUpdateRequest) (workflows.TaskControlUpdateResponse, error)
+}
+
+// MissionUpdateController is optionally implemented by MissionController backends that support
+// synchronous Temporal Update calls on MissionWorkflow.
+type MissionUpdateController interface {
+	UpdateMissionControl(ctx context.Context, workflowID string, req workflows.MissionControlUpdateRequest) (workflows.MissionControlUpdateResponse, error)
+}
+
 var (
-	_ WorkflowController = (*convergeclient.Client)(nil)
-	_ ChangeAborter      = (*convergeclient.Client)(nil)
+	_ WorkflowController      = (*convergeclient.Client)(nil)
+	_ ChangeAborter           = (*convergeclient.Client)(nil)
+	_ TaskController          = (*convergeclient.Client)(nil)
+	_ RolloutController       = (*convergeclient.Client)(nil)
+	_ TaskUpdateController    = (*convergeclient.Client)(nil)
+	_ MissionUpdateController = (*convergeclient.Client)(nil)
 )
+
+func mapUpdateError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var appErr *temporal.ApplicationError
+	if errors.As(err, &appErr) {
+		switch appErr.Type() {
+		case workflows.UpdateErrSelfApprovalForbidden:
+			return connect.NewError(connect.CodePermissionDenied, err)
+		case workflows.UpdateErrSpecSHAMismatch,
+			workflows.UpdateErrHeadSHAStale,
+			workflows.UpdateErrAlreadyPaused,
+			workflows.UpdateErrInvalidState:
+			return connect.NewError(connect.CodeFailedPrecondition, err)
+		}
+	}
+	return connect.NewError(connect.CodeInternal, err)
+}
 
 // PreflightError describes a domain preflight rejection with explicit ConnectRPC and HTTP semantics.
 type PreflightError struct {
@@ -106,6 +157,7 @@ type Config struct {
 	MissionRepoTaskWorkflowName   string
 	MissionFactoryRunWorkflowName string
 	MissionTaskQueues             workflows.TaskQueues
+	UseTemporalUpdates            bool
 	ReadBroker          *ingest.ReadBroker
 	SpecPlanner         planner.SpecPlanner
 	MergeExecutor       MergeExecutor
@@ -114,6 +166,10 @@ type Config struct {
 	ChangeCommenter     ChangeCommenter
 	EscalationLadder    *driver.EscalationLadder
 	RunEscalator        RunEscalator
+	RunPauseBrake       converge.BudgetPauser
+	ProgressSigningKey  string
+	ProgressNonceStore  *egress.NonceBudgetStore
+	ProgressNow         func() time.Time
 	PreflightChecks     []TaskPreflightCheck
 	MaxBodyBytes        int64
 }
@@ -178,6 +234,7 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.Handle("/ui/", http.StripPrefix("/ui", s.UIHandler()))
 	mux.Handle("/api/v1/oauth/callback", s.OAuthCallbackHandler())
 	mux.Handle("/api/v1/workorders", s.LegacyWorkOrderHandler())
+	mux.Handle("/internal/v1/sandbox-progress/", s.SandboxProgressHandler())
 }
 
 func (s *Server) withHTTPContext(next http.Handler) http.Handler {

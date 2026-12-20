@@ -150,6 +150,7 @@ type Activities struct {
 	Inspector                DiffInspector
 	Poller                   ChangeStatusPoller
 	CIRetrier                TransientCIRetrier
+	Rebaser                  converge.BranchRebaser
 	Digest                   DigestReporter
 	Auditor                  AuditArchiver
 	LeaseEnsurer             LeaseEnsurer
@@ -235,10 +236,11 @@ func (a *Activities) CountOpenHumanReviews(ctx context.Context, req CountOpenHum
 
 // PrepareWorkspaceRequest prepares signed URLs and baseline default-branch SHA before sandbox execution.
 type PrepareWorkspaceRequest struct {
-	RunID    string `json:"runId"`
-	Attempt  int    `json:"attempt,omitempty"`
-	RepoPath string `json:"repoPath"`
-	BaseSHA  string `json:"baseSha,omitempty"`
+	RunID       string `json:"runId"`
+	Attempt     int    `json:"attempt,omitempty"`
+	DispatchSeq int    `json:"dispatchSeq,omitempty"`
+	RepoPath    string `json:"repoPath"`
+	BaseSHA     string `json:"baseSha,omitempty"`
 }
 
 // PrepareWorkspaceResult returns short-lived signed object URLs and live main HEAD SHA.
@@ -271,6 +273,9 @@ func (a *Activities) PrepareWorkspace(ctx context.Context, req PrepareWorkspaceR
 	if req.Attempt > 1 {
 		artifactRunID = fmt.Sprintf("%s-a%d", req.RunID, req.Attempt)
 	}
+	if req.DispatchSeq > 1 {
+		artifactRunID = fmt.Sprintf("%s-g%d", artifactRunID, req.DispatchSeq)
+	}
 	patchURL, metaURL, err := a.Store.MintArtifactUploadURLs(ctx, artifactRunID)
 	if err != nil {
 		return PrepareWorkspaceResult{}, err
@@ -294,6 +299,18 @@ type TaskBudgetRequest struct {
 func (a *Activities) CreateTaskBudget(ctx context.Context, req TaskBudgetRequest) error {
 	if a.Budget == nil || req.BudgetCentsUSD <= 0 {
 		return nil
+	}
+	return a.Budget.CreateTaskBudget(ctx, req.RunID, req.BudgetCentsUSD)
+}
+
+// RefreshTaskBudget rotates the per-run egress nonce and refreshes budget TTL while
+// preserving cumulative spend when supported by Budget.
+func (a *Activities) RefreshTaskBudget(ctx context.Context, req TaskBudgetRequest) error {
+	if a.Budget == nil || req.BudgetCentsUSD <= 0 {
+		return nil
+	}
+	if refresher, ok := a.Budget.(converge.BudgetRefresher); ok {
+		return refresher.RefreshTaskBudget(ctx, req.RunID, req.BudgetCentsUSD)
 	}
 	return a.Budget.CreateTaskBudget(ctx, req.RunID, req.BudgetCentsUSD)
 }
@@ -467,6 +484,22 @@ func (a *Activities) TryRetryTransientCI(ctx context.Context, req RetryTransient
 		return false, nil
 	}
 	return retrier.RetryTransientCI(ctx, req.RepoPath, req.ChangeID, req.HeadSHA)
+}
+
+// TryCleanRebaseRequest asks a BranchRebaser to rebase a drifted working branch onto main.
+type TryCleanRebaseRequest struct {
+	RepoPath        string `json:"repoPath"`
+	Branch          string `json:"branch"`
+	ExpectedHeadSHA string `json:"expectedHeadSha,omitempty"`
+	TargetMainSHA   string `json:"targetMainSha,omitempty"`
+}
+
+// TryCleanRebase performs a zero-LLM clean rebase against the default branch when Rebaser is configured.
+func (a *Activities) TryCleanRebase(ctx context.Context, req TryCleanRebaseRequest) (converge.RebaseResult, error) {
+	if a.Rebaser == nil {
+		return converge.RebaseResult{Rebased: false, Reason: "rebaser_not_configured"}, nil
+	}
+	return a.Rebaser.TryCleanRebase(ctx, req.RepoPath, req.Branch, req.ExpectedHeadSHA, req.TargetMainSHA)
 }
 
 // GetLiveMergeState fetches live change head, CI source SHA, and default branch HEAD.

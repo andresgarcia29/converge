@@ -20,6 +20,8 @@ var (
 	ErrUnknownNonce = errors.New("unknown or revoked egress nonce")
 	// ErrBudgetExhausted indicates the run's allocated LLM spend ceiling has been reached.
 	ErrBudgetExhausted = errors.New("task LLM budget exhausted")
+	// ErrRunPaused indicates outbound LLM egress is temporarily paused for the run.
+	ErrRunPaused = errors.New("task execution paused")
 	// ErrDisallowedPath indicates a request targeted an unallowlisted API path or attempted traversal.
 	ErrDisallowedPath = errors.New("disallowed egress path")
 )
@@ -30,6 +32,7 @@ type BudgetEntry struct {
 	BudgetCents int       `json:"budgetCents"`
 	SpentCents  int       `json:"spentCents"`
 	Revoked     bool      `json:"revoked"`
+	Paused      bool      `json:"paused,omitempty"`
 	CreatedAt   time.Time `json:"createdAt"`
 }
 
@@ -40,6 +43,7 @@ type NonceBudgetStore struct {
 	byRun      map[string]*BudgetEntry
 	runNonce   map[string]string
 	nonceToRun map[string]string
+	pausedRuns map[string]bool
 	nowFn      func() time.Time
 }
 
@@ -49,8 +53,77 @@ func NewNonceBudgetStore() *NonceBudgetStore {
 		byRun:      make(map[string]*BudgetEntry),
 		runNonce:   make(map[string]string),
 		nonceToRun: make(map[string]string),
+		pausedRuns: make(map[string]bool),
 		nowFn:      func() time.Time { return time.Now().UTC() },
 	}
+}
+
+// SetRunPaused instantaneously pauses or resumes outbound LLM egress for runID.
+// When paused is true, ValidateAndCharge returns ErrRunPaused without charging spend.
+func (s *NonceBudgetStore) SetRunPaused(_ context.Context, runID string, paused bool) error {
+	runID = strings.TrimSpace(runID)
+	if runID == "" {
+		return errors.New("runID is required")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.pausedRuns == nil {
+		s.pausedRuns = make(map[string]bool)
+	}
+	if paused {
+		s.pausedRuns[runID] = true
+		if entry, ok := s.byRun[runID]; ok {
+			entry.Paused = true
+		}
+		return nil
+	}
+	delete(s.pausedRuns, runID)
+	if entry, ok := s.byRun[runID]; ok {
+		entry.Paused = false
+	}
+	return nil
+}
+
+// RefreshTaskBudget satisfies converge.BudgetRefresher by rotating the opaque nonce
+// for runID (invalidating any dying prior-generation pod) while preserving cumulative spend.
+func (s *NonceBudgetStore) RefreshTaskBudget(_ context.Context, runID string, totalLimitCents int) error {
+	if strings.TrimSpace(runID) == "" {
+		return errors.New("runID is required")
+	}
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		return fmt.Errorf("generate nonce: %w", err)
+	}
+	nonce := hex.EncodeToString(raw)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if oldNonce, ok := s.runNonce[runID]; ok {
+		delete(s.nonceToRun, oldNonce)
+	}
+	entry, ok := s.byRun[runID]
+	if !ok {
+		if totalLimitCents <= 0 {
+			return fmt.Errorf("totalLimitCents must be positive, got %d", totalLimitCents)
+		}
+		entry = &BudgetEntry{
+			RunID:       runID,
+			BudgetCents: totalLimitCents,
+			CreatedAt:   s.nowFn(),
+		}
+		s.byRun[runID] = entry
+	} else {
+		entry.Revoked = false
+		entry.Paused = false
+		if totalLimitCents > 0 {
+			entry.BudgetCents = totalLimitCents
+		}
+	}
+	delete(s.pausedRuns, runID)
+	s.runNonce[runID] = nonce
+	s.nonceToRun[nonce] = runID
+	return nil
 }
 
 // CreateTaskBudget satisfies converge.BudgetManager by provisioning a fail-closed budget and opaque nonce.
@@ -66,7 +139,9 @@ func (s *NonceBudgetStore) DeleteTaskBudget(ctx context.Context, runID string) e
 
 	if entry, ok := s.byRun[runID]; ok {
 		entry.Revoked = true
+		entry.Paused = false
 	}
+	delete(s.pausedRuns, runID)
 	if nonce, ok := s.runNonce[runID]; ok {
 		delete(s.nonceToRun, nonce)
 		delete(s.runNonce, runID)
@@ -144,6 +219,9 @@ func (s *NonceBudgetStore) ValidateAndCharge(nonce string, chargeCents int) (Bud
 	entry, ok := s.byRun[runID]
 	if !ok || entry.Revoked {
 		return BudgetEntry{}, ErrUnknownNonce
+	}
+	if entry.Paused || s.pausedRuns[runID] {
+		return *entry, ErrRunPaused
 	}
 	if entry.SpentCents+chargeCents > entry.BudgetCents {
 		return *entry, ErrBudgetExhausted
@@ -265,6 +343,10 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		case errors.Is(err, ErrUnknownNonce):
 			p.recordStatus("401")
 			http.Error(w, err.Error(), http.StatusUnauthorized)
+		case errors.Is(err, ErrRunPaused):
+			w.Header().Set("Retry-After", "5")
+			p.recordStatus("429")
+			http.Error(w, err.Error(), http.StatusTooManyRequests)
 		case errors.Is(err, ErrBudgetExhausted):
 			p.recordStatus("402")
 			http.Error(w, err.Error(), http.StatusPaymentRequired)

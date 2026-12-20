@@ -645,6 +645,24 @@ func TestAgentTaskName_AttemptIsolationAndMaxLength(t *testing.T) {
 	if len(gotBoundary) > 63 || !strings.HasSuffix(gotBoundary, "-a2") || strings.Contains(gotBoundary, "--") {
 		t.Fatalf("unexpected hyphen-boundary attempt 2 name: len=%d %q", len(gotBoundary), gotBoundary)
 	}
+
+	// DispatchSeq generation isolation preserves legacy names for seq <= 1 and appends -g<seq> for seq > 1.
+	if got := agentTaskNameForDispatch("Run_ABC/123", 1, 0); got != "converge-run-abc-123" {
+		t.Fatalf("seq 0 name = %q, want converge-run-abc-123", got)
+	}
+	if got := agentTaskNameForDispatch("Run_ABC/123", 1, 1); got != "converge-run-abc-123" {
+		t.Fatalf("seq 1 name = %q, want converge-run-abc-123", got)
+	}
+	if got := agentTaskNameForDispatch("Run_ABC/123", 1, 2); got != "converge-run-abc-123-g2" {
+		t.Fatalf("attempt 1 seq 2 name = %q, want converge-run-abc-123-g2", got)
+	}
+	if got := agentTaskNameForDispatch("Run_ABC/123", 2, 3); got != "converge-run-abc-123-a2-g3" {
+		t.Fatalf("attempt 2 seq 3 name = %q, want converge-run-abc-123-a2-g3", got)
+	}
+	longGen := agentTaskNameForDispatch(longID, 2, 3)
+	if len(longGen) != 63 || !strings.HasSuffix(longGen, "-a2-g3") {
+		t.Fatalf("expected long gen name len=63 with -a2-g3 suffix, got len=%d (%q)", len(longGen), longGen)
+	}
 }
 
 func TestDivergeAgentTaskExecutor_SequentialAttemptsIsolateCRAndKeepRunID(t *testing.T) {
@@ -870,5 +888,140 @@ func TestDivergeAgentTaskExecutor_RequirePatchSHA256MissingReturnsError(t *testi
 	})
 	if err == nil || !strings.Contains(err.Error(), "completed without status.artifacts.patchSha256") {
 		t.Fatalf("expected missing patchSha256 error, got %v", err)
+	}
+}
+
+func TestDivergeAgentTaskExecutor_ProgressSinkURLEnvInjection(t *testing.T) {
+	exec, err := NewDivergeAgentTaskExecutor(DivergeAgentTaskConfig{
+		APIServerURL:        "https://k8s.example.invalid",
+		ProgressSinkBaseURL: "https://converge.example.invalid/",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Base URL fallback appends /internal/v1/sandbox-progress/<escaped RunID>.
+	crDefault := exec.buildManifest("converge-prog-1", converge.SandboxRequest{
+		RunID:   "prog/run 1",
+		Command: "go test ./...",
+	})
+	envDefault := map[string]string{}
+	for _, ev := range crDefault.Spec.Sandbox.Env {
+		envDefault[ev.Name] = ev.Value
+	}
+	wantDefault := "https://converge.example.invalid/internal/v1/sandbox-progress/prog%2Frun%201"
+	if envDefault["CONVERGE_PROGRESS_SINK_URL"] != wantDefault {
+		t.Fatalf("CONVERGE_PROGRESS_SINK_URL = %q, want %q", envDefault["CONVERGE_PROGRESS_SINK_URL"], wantDefault)
+	}
+
+	// Explicit per-request ProgressSinkURL overrides base URL.
+	explicit := "https://override.example.invalid/custom/sink/prog-2"
+	crOverride := exec.buildManifest("converge-prog-2", converge.SandboxRequest{
+		RunID:           "prog-2",
+		ProgressSinkURL: explicit,
+		Command:         "go test ./...",
+	})
+	envOverride := map[string]string{}
+	for _, ev := range crOverride.Spec.Sandbox.Env {
+		envOverride[ev.Name] = ev.Value
+	}
+	if envOverride["CONVERGE_PROGRESS_SINK_URL"] != explicit {
+		t.Fatalf("override CONVERGE_PROGRESS_SINK_URL = %q, want %q", envOverride["CONVERGE_PROGRESS_SINK_URL"], explicit)
+	}
+
+	// Empty base and request omit CONVERGE_PROGRESS_SINK_URL.
+	execEmpty, err := NewDivergeAgentTaskExecutor(DivergeAgentTaskConfig{
+		APIServerURL: "https://k8s.example.invalid",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	crEmpty := execEmpty.buildManifest("converge-prog-3", converge.SandboxRequest{RunID: "prog-3", Command: "test"})
+	for _, ev := range crEmpty.Spec.Sandbox.Env {
+		if ev.Name == "CONVERGE_PROGRESS_SINK_URL" {
+			t.Fatalf("expected CONVERGE_PROGRESS_SINK_URL omitted when unconfigured, got %q", ev.Value)
+		}
+	}
+}
+
+func TestDivergeAgentTaskExecutor_PreverifyAndPriorityClass(t *testing.T) {
+	exec, err := NewDivergeAgentTaskExecutor(DivergeAgentTaskConfig{
+		APIServerURL: "https://k8s.example.invalid",
+		PriorityClasses: map[converge.Priority]string{
+			converge.PriorityP0Security: "converge-p0-preempt",
+			converge.PriorityP2Product:  "converge-p2-standard",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cr, err := exec.buildManifestChecked("converge-pv-1", converge.SandboxRequest{
+		RunID:                   "pv-1",
+		Command:                 "fix test",
+		PreverifyCmd:            "go test -short ./... && golangci-lint run",
+		PreverifyMaxIterations:  5,   // capped to 2
+		PreverifyTimeoutSeconds: 600, // capped to 180
+		Priority:                converge.PriorityP0Security,
+	})
+	if err != nil {
+		t.Fatalf("valid hermetic preverify rejected: %v", err)
+	}
+	if cr.Spec.Sandbox.PriorityClassName != "converge-p0-preempt" {
+		t.Fatalf("PriorityClassName = %q, want converge-p0-preempt", cr.Spec.Sandbox.PriorityClassName)
+	}
+	if cr.Spec.MaxIterations != 2 {
+		t.Fatalf("MaxIterations = %d, want 2", cr.Spec.MaxIterations)
+	}
+	envMap := map[string]string{}
+	for _, ev := range cr.Spec.Sandbox.Env {
+		envMap[ev.Name] = ev.Value
+	}
+	if envMap["DIVERGE_VERIFY_CMD"] != "go test -short ./... && golangci-lint run" {
+		t.Fatalf("unexpected DIVERGE_VERIFY_CMD: %q", envMap["DIVERGE_VERIFY_CMD"])
+	}
+	if envMap["DIVERGE_VERIFY_TIMEOUT_SECONDS"] != "180" {
+		t.Fatalf("unexpected DIVERGE_VERIFY_TIMEOUT_SECONDS: %q", envMap["DIVERGE_VERIFY_TIMEOUT_SECONDS"])
+	}
+
+	// CodemodOnly omits preverify env vars even when PreverifyCmd is passed.
+	cmCR, err := exec.buildManifestChecked("converge-cm-1", converge.SandboxRequest{
+		RunID:        "cm-1",
+		CodemodOnly:  true,
+		PreverifyCmd: "go test -short ./...",
+		Priority:     converge.PriorityP2Product,
+	})
+	if err != nil {
+		t.Fatalf("codemod manifest failed: %v", err)
+	}
+	if cmCR.Spec.MaxIterations != 1 || cmCR.Spec.Sandbox.PriorityClassName != "converge-p2-standard" {
+		t.Fatalf("unexpected codemod manifest: maxIter=%d pc=%q", cmCR.Spec.MaxIterations, cmCR.Spec.Sandbox.PriorityClassName)
+	}
+	for _, ev := range cmCR.Spec.Sandbox.Env {
+		if ev.Name == "DIVERGE_VERIFY_CMD" {
+			t.Fatal("codemod sandbox must not inject DIVERGE_VERIFY_CMD")
+		}
+	}
+
+	// Non-hermetic / shell-injection commands must fail Execute before touching Kubernetes API.
+	for _, badCmd := range []string{
+		"curl https://evil.example",
+		"wget https://evil.example",
+		"go test ./...; id",
+		"go test ./... | cat",
+		"go test $(whoami)",
+		"go test `whoami`",
+		"go test > /tmp/out",
+		"docker ps",
+		"psql -c 'SELECT 1'",
+		"temporal workflow list",
+		"sh -c 'echo hi'",
+	} {
+		if _, err := exec.Execute(t.Context(), converge.SandboxRequest{
+			RunID:        "pv-bad",
+			PreverifyCmd: badCmd,
+		}); err == nil {
+			t.Fatalf("expected non-hermetic preverify cmd %q rejected by Execute", badCmd)
+		}
 	}
 }

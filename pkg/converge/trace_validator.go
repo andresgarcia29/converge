@@ -40,17 +40,24 @@ type transitionRule struct {
 var controlPlaneRules = map[string]transitionRule{
 	"StartBuild":              {from: []string{"INIT"}, to: "BUILDING"},
 	"RetryBuild":              {from: []string{"VERIFYING", "PUBLISHED"}, to: "BUILDING"},
+	"PreemptSteer":            {from: []string{"BUILDING", "VERIFYING", "PUBLISHED"}, to: "BUILDING"},
 	"FinishBuildAndTriggerCI": {from: []string{"BUILDING"}, to: "VERIFYING"},
 	"BeginPublishMR":          {from: []string{"VERIFYING", "PUBLISHED"}, to: "PUBLISHING"},
 	"CommitPublishMR":         {from: []string{"PUBLISHING"}, to: "PUBLISHED"},
+	"BeginCleanRebase":        {from: []string{"MERGING"}, to: "PUBLISHING"},
+	"CommitCleanRebase":       {from: []string{"PUBLISHING"}, to: "PUBLISHED"},
+	"AutoEscalateStuckLoop":   {from: []string{"PUBLISHED"}, to: "PUBLISHED"},
 	"RecordReview":            {from: []string{"PUBLISHED"}, to: "PUBLISHED"},
+	"PauseRun":                {from: []string{"INIT", "BUILDING", "VERIFYING", "PUBLISHED"}, to: "PAUSED"},
+	"ResumeRun":               {from: []string{"PAUSED"}, to: ""},
+	"PauseTimeoutCancel":      {from: []string{"PAUSED"}, to: "CANCELLED"},
 	"BeginAutoMerge":          {from: []string{"PUBLISHED"}, to: "MERGING"},
 	"CommitAutoMerge":         {from: []string{"MERGING"}, to: "MERGED"},
 	"LeaseExpires":            {from: []string{"MERGING"}, to: "ZOMBIE_MERGING"},
 	"ZombieCommitAutoMerge":   {from: []string{"ZOMBIE_MERGING"}, to: "MERGED"},
-	"AbortStaleMerge":         {from: []string{"MERGING", "ZOMBIE_MERGING", "PUBLISHED"}, to: "ESCALATED"},
-	"EscalateDraft":           {from: []string{"INIT", "BUILDING", "VERIFYING", "PUBLISHING", "PUBLISHED", "MERGING"}, to: "ESCALATED"},
-	"CancelRun":               {from: []string{"INIT", "BUILDING", "VERIFYING", "PUBLISHING", "PUBLISHED"}, to: "CANCELLED"},
+	"AbortStaleMerge":         {from: []string{"MERGING", "ZOMBIE_MERGING", "PUBLISHED", "PUBLISHING"}, to: "ESCALATED"},
+	"EscalateDraft":           {from: []string{"INIT", "BUILDING", "VERIFYING", "PUBLISHING", "PUBLISHED", "PAUSED", "MERGING"}, to: "ESCALATED"},
+	"CancelRun":               {from: []string{"INIT", "BUILDING", "VERIFYING", "PUBLISHING", "PUBLISHED", "PAUSED", "MERGING", "ZOMBIE_MERGING"}, to: "CANCELLED"},
 	"CancelBlockedDownstream": {from: []string{"INIT"}, to: "CANCELLED"},
 	"HumanMergeEscalated":     {from: []string{"ESCALATED"}, to: "MERGED"},
 }
@@ -63,6 +70,7 @@ func ValidateControlPlaneTrace(events []TraceEvent) error {
 	}
 
 	state := "INIT"
+	pausedFrom := ""
 	var publishEpoch uint64
 	var mergeEpoch uint64
 	reviewRecorded := false
@@ -76,20 +84,47 @@ func ValidateControlPlaneTrace(events []TraceEvent) error {
 		if !ok {
 			return fmt.Errorf("event %d: unknown action %q", i, ev.Action)
 		}
-		if ev.State != rule.to {
-			return fmt.Errorf("event %d (%s): expected state %s, got %s", i, ev.Action, rule.to, ev.State)
-		}
 		if !containsState(rule.from, state) {
 			return fmt.Errorf("event %d (%s): illegal transition from %s (allowed: %s)", i, ev.Action, state, strings.Join(rule.from, ", "))
 		}
+		wantState := rule.to
+		if ev.Action == "ResumeRun" {
+			if pausedFrom == "" {
+				return fmt.Errorf("event %d (%s): ResumeRun without prior PauseRun", i, ev.Action)
+			}
+			wantState = pausedFrom
+		}
+		if ev.State != wantState {
+			return fmt.Errorf("event %d (%s): expected state %s, got %s", i, ev.Action, wantState, ev.State)
+		}
 
 		switch ev.Action {
+		case "PauseRun":
+			if ev.Epoch != 0 {
+				return fmt.Errorf("event %d (%s): cannot pause while holding lease epoch %d", i, ev.Action, ev.Epoch)
+			}
+			pausedFrom = state
+		case "ResumeRun":
+			pausedFrom = ""
+		case "PauseTimeoutCancel":
+			pausedFrom = ""
 		case "BeginPublishMR":
 			if ev.Epoch == 0 {
 				return fmt.Errorf("event %d (%s): lease epoch must be > 0", i, ev.Action)
 			}
 			publishEpoch = ev.Epoch
 		case "CommitPublishMR":
+			if ev.Epoch == 0 || ev.Epoch != publishEpoch {
+				return fmt.Errorf("event %d (%s): epoch mismatch (got %d, want %d)", i, ev.Action, ev.Epoch, publishEpoch)
+			}
+		case "BeginCleanRebase":
+			if ev.Epoch == 0 {
+				return fmt.Errorf("event %d (%s): lease epoch must be > 0", i, ev.Action)
+			}
+			publishEpoch = ev.Epoch
+			mergeEpoch = 0
+			reviewRecorded = false
+		case "CommitCleanRebase":
 			if ev.Epoch == 0 || ev.Epoch != publishEpoch {
 				return fmt.Errorf("event %d (%s): epoch mismatch (got %d, want %d)", i, ev.Action, ev.Epoch, publishEpoch)
 			}
@@ -121,13 +156,15 @@ func ValidateControlPlaneTrace(events []TraceEvent) error {
 			if mergeEpoch != 0 && ev.Epoch != 0 && ev.Epoch != mergeEpoch {
 				return fmt.Errorf("event %d (%s): epoch mismatch (got %d, want %d)", i, ev.Action, ev.Epoch, mergeEpoch)
 			}
-		case "RetryBuild":
+		case "RetryBuild", "PreemptSteer":
 			publishEpoch = 0
 			mergeEpoch = 0
 			reviewRecorded = false
+		case "CancelRun", "EscalateDraft":
+			pausedFrom = ""
 		}
 
-		state = rule.to
+		state = wantState
 	}
 
 	return nil
