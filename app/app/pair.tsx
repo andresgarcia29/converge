@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   Platform,
   Pressable,
@@ -12,6 +12,7 @@ import { useRouter } from 'expo-router';
 import { useQueryClient } from '@tanstack/react-query';
 import { authAdapter } from '@/src/api/auth';
 import { discoverCellConfig, isLoopbackHost, parsePairingInput } from '@/src/api/pairing';
+import { QrScannerPanel } from '@/src/components/QrScannerPanel';
 import { useSessionStore } from '@/src/stores/session-store';
 import { regionBadgeColors, useTheme } from '@/src/theme/tokens';
 
@@ -30,8 +31,14 @@ export default function PairScreen() {
   const [devToken, setDevToken] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [scanning, setScanning] = useState(false);
+  const inFlightRef = useRef(false);
 
   const handlePair = async (raw: string) => {
+    if (inFlightRef.current) {
+      return;
+    }
+    inFlightRef.current = true;
     setError(null);
     setBusy(true);
     try {
@@ -40,14 +47,15 @@ export default function PairScreen() {
       if (__DEV__ && devToken.trim() && isLoopbackHost(new URL(cell.apiBaseUrl).hostname)) {
         cell.devBypassToken = devToken.trim();
       }
-      addOrUpdateCell(cell, qc, true);
       if (Platform.OS !== 'web' && !cell.devBypassToken) {
         await authAdapter.signIn(cell);
       }
+      addOrUpdateCell(cell, qc, true);
       router.replace('/(tabs)/inbox');
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
+      inFlightRef.current = false;
       setBusy(false);
     }
   };
@@ -59,6 +67,34 @@ export default function PairScreen() {
         Paste the zero-secret pairing JSON or cell API URL from Studio. Authentication uses OIDC PKCE with
         Universal Links / App Links.
       </Text>
+
+      {Platform.OS !== 'web' ? (
+        scanning ? (
+          <QrScannerPanel
+            onCancel={() => setScanning(false)}
+            onScanned={(data) => {
+              setScanning(false);
+              setInput(data);
+              void handlePair(data);
+            }}
+          />
+        ) : (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Scan QR code to pair cell"
+            disabled={busy}
+            onPress={() => setScanning(true)}
+            style={[
+              styles.secondaryBtn,
+              { borderColor: busy ? theme.border : theme.primary, alignSelf: 'flex-start', opacity: busy ? 0.5 : 1 },
+            ]}
+          >
+            <Text style={{ color: busy ? theme.textMuted : theme.primary, fontWeight: '700', fontSize: 13 }}>
+              Scan QR Code
+            </Text>
+          </Pressable>
+        )
+      ) : null}
 
       <TextInput
         value={input}
