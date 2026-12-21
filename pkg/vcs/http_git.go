@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -214,9 +215,21 @@ type GitLabCommitPusher struct {
 	authorName       string
 	authorEmail      string
 	branchNormalizer func(string) string
+	patchFetcher     inspector.PatchFetcher
 }
 
-var _ inspector.BranchPusher = (*GitLabCommitPusher)(nil)
+var (
+	_ inspector.BranchPusher   = (*GitLabCommitPusher)(nil)
+	_ converge.BranchReplacer = (*GitLabCommitPusher)(nil)
+)
+
+// WithPatchFetcher attaches an out-of-band PatchFetcher used by ReplaceBranchWithLease.
+func (p *GitLabCommitPusher) WithPatchFetcher(f inspector.PatchFetcher) *GitLabCommitPusher {
+	if p != nil {
+		p.patchFetcher = f
+	}
+	return p
+}
 
 // NewGitLabCommitPusher constructs a pure-HTTP GitLab BranchPusher.
 func NewGitLabCommitPusher(cfg GitLabConfig) (*GitLabCommitPusher, error) {
@@ -251,6 +264,17 @@ type gitlabCommitAction struct {
 // ApplyAndPush parses req.Patch, fetches affected files at req.BaseSHA, and creates or
 // appends onto req.WorkingBranch via POST /api/v4/projects/:id/repository/commits.
 func (p *GitLabCommitPusher) ApplyAndPush(ctx context.Context, req inspector.ApplyAndPushRequest) (string, error) {
+	sha, _, err := p.applyAndPush(ctx, req)
+	return sha, err
+}
+
+// ApplyAndPushCumulative applies req.ParentPatch + req.Patch onto req.BaseSHA, pushes to
+// req.WorkingBranch, and returns the synthesized cumulative unified diff relative to req.BaseSHA.
+func (p *GitLabCommitPusher) ApplyAndPushCumulative(ctx context.Context, req inspector.ApplyAndPushRequest) (string, []byte, error) {
+	return p.applyAndPush(ctx, req)
+}
+
+func (p *GitLabCommitPusher) applyAndPush(ctx context.Context, req inspector.ApplyAndPushRequest) (string, []byte, error) {
 	repo := strings.Trim(strings.TrimSpace(req.RepoPath), "/")
 	rawBranch := req.WorkingBranch
 	if p.branchNormalizer != nil {
@@ -258,32 +282,194 @@ func (p *GitLabCommitPusher) ApplyAndPush(ctx context.Context, req inspector.App
 	}
 	branch := strings.TrimPrefix(strings.TrimSpace(rawBranch), "refs/heads/")
 	if repo == "" || branch == "" {
-		return "", errors.New("repoPath and workingBranch are required")
+		return "", nil, errors.New("repoPath and workingBranch are required")
 	}
 
 	exists, branchHeadSHA, err := p.branchExists(ctx, repo, branch)
 	if err != nil {
-		return "", fmt.Errorf("check branch %s: %w", branch, err)
+		return "", nil, fmt.Errorf("check branch %s: %w", branch, err)
+	}
+	if exists && req.ReplaceBranch {
+		if strings.TrimSpace(req.ExpectedHeadSHA) == "" {
+			return "", nil, errors.New("expectedHeadSHA is required when ReplaceBranch is true")
+		}
+		if !strings.HasPrefix(branch, "converge/") && !strings.HasPrefix(branch, "factory/") {
+			return "", nil, fmt.Errorf("refusing to replace non-bot branch %q", branch)
+		}
 	}
 	if exists && strings.TrimSpace(req.ExpectedHeadSHA) != "" && branchHeadSHA != strings.TrimSpace(req.ExpectedHeadSHA) {
-		return "", fmt.Errorf("%w: got %s, expected %s", ErrHumanCommitDetected, branchHeadSHA, req.ExpectedHeadSHA)
+		return "", nil, fmt.Errorf("%w: got %s, expected %s", ErrHumanCommitDetected, branchHeadSHA, req.ExpectedHeadSHA)
 	}
 	baseRef := strings.TrimSpace(req.BaseSHA)
 	if !exists && baseRef == "" {
-		return "", errors.New("baseSHA is required when creating a new working branch")
+		return "", nil, errors.New("baseSHA is required when creating a new working branch")
 	}
 	if baseRef == "" && exists {
 		baseRef = branchHeadSHA
 	}
 
-	filePatches, err := parseUnifiedDiff(req.Patch)
-	if err != nil {
-		return "", fmt.Errorf("parse unified diff: %w", err)
-	}
-	if len(filePatches) == 0 {
-		return "", errors.New("patch produced zero file actions")
+	var (
+		actions    []gitlabCommitAction
+		cumulative []byte
+		err2       error
+	)
+	if len(bytes.TrimSpace(req.ParentPatch)) > 0 {
+		actions, cumulative, err2 = buildComposedGitLabActions(ctx, p.fetchRawFile, repo, baseRef, req.ParentPatch, req.Patch)
+		if err2 != nil {
+			return "", nil, err2
+		}
+	} else {
+		filePatches, err := parseUnifiedDiff(req.Patch)
+		if err != nil {
+			return "", nil, fmt.Errorf("parse unified diff: %w", err)
+		}
+		if len(filePatches) == 0 {
+			return "", nil, errors.New("patch produced zero file actions")
+		}
+		actions = make([]gitlabCommitAction, 0, len(filePatches))
+		for _, fp := range filePatches {
+			switch {
+			case fp.oldPath == "" && fp.newPath != "":
+				content, err := applyHunks("", fp.hunks)
+				if err != nil {
+					return "", nil, fmt.Errorf("create %s: %w", fp.newPath, err)
+				}
+				actions = append(actions, gitlabCommitAction{
+					Action:          "create",
+					FilePath:        fp.newPath,
+					Content:         content,
+					ExecuteFileMode: fp.executeFileMode,
+				})
+			case fp.newPath == "" && fp.oldPath != "":
+				actions = append(actions, gitlabCommitAction{
+					Action:   "delete",
+					FilePath: fp.oldPath,
+				})
+			case fp.oldPath != "" && fp.newPath != "" && fp.oldPath != fp.newPath && len(fp.hunks) == 0:
+				actions = append(actions, gitlabCommitAction{
+					Action:          "move",
+					PreviousPath:    fp.oldPath,
+					FilePath:        fp.newPath,
+					ExecuteFileMode: fp.executeFileMode,
+				})
+			case fp.oldPath != "" && fp.newPath != "":
+				raw, err := p.fetchRawFile(ctx, repo, fp.oldPath, baseRef)
+				if err != nil {
+					return "", nil, fmt.Errorf("fetch base file %s@%s: %w", fp.oldPath, baseRef, err)
+				}
+				content, err := applyHunks(raw, fp.hunks)
+				if err != nil {
+					return "", nil, fmt.Errorf("apply patch to %s: %w", fp.newPath, err)
+				}
+				if fp.oldPath != fp.newPath {
+					actions = append(actions, gitlabCommitAction{
+						Action:          "move",
+						PreviousPath:    fp.oldPath,
+						FilePath:        fp.newPath,
+						Content:         content,
+						ExecuteFileMode: fp.executeFileMode,
+					})
+				} else {
+					actions = append(actions, gitlabCommitAction{
+						Action:          "update",
+						FilePath:        fp.newPath,
+						Content:         content,
+						ExecuteFileMode: fp.executeFileMode,
+					})
+				}
+			}
+		}
 	}
 
+	payload := map[string]interface{}{
+		"branch":         branch,
+		"commit_message": req.CommitTitle,
+		"author_name":    p.authorName,
+		"author_email":   p.authorEmail,
+		"actions":        actions,
+	}
+	if !exists {
+		payload["start_sha"] = baseRef
+	} else if req.ReplaceBranch {
+		payload["start_sha"] = baseRef
+		payload["force"] = true
+	}
+
+	endpoint := p.provider.projectAPI(repo, "/repository/commits")
+	var out struct {
+		ID string `json:"id"`
+	}
+	if err := doJSONRequest(ctx, p.provider.client, "gitlab", http.MethodPost, endpoint, p.provider.headers(), payload, &out); err != nil {
+		return "", nil, err
+	}
+	if strings.TrimSpace(out.ID) == "" {
+		return "", nil, errors.New("gitlab commit response missing id")
+	}
+	return out.ID, cumulative, nil
+}
+
+// ReplaceBranchWithLease replaces an existing bot-owned branch tip via GitLab REST API
+// (zero git CLI, distroless-safe) guarded by expectedHeadSHA, SHA-256 verification, and
+// PatchInspector safety rules.
+func (p *GitLabCommitPusher) ReplaceBranchWithLease(
+	ctx context.Context,
+	repoPath, branch, expectedHeadSHA, baseSHA string,
+	patchURI, patchSHA256 string,
+) (string, error) {
+	if p == nil || p.patchFetcher == nil {
+		return "", errors.New("gitlab commit pusher requires PatchFetcher for ReplaceBranchWithLease")
+	}
+	repo := strings.Trim(strings.TrimSpace(repoPath), "/")
+	rawBranch := branch
+	if p.branchNormalizer != nil {
+		rawBranch = p.branchNormalizer(rawBranch)
+	}
+	normBranch := strings.TrimPrefix(strings.TrimSpace(rawBranch), "refs/heads/")
+	expected := strings.TrimSpace(expectedHeadSHA)
+	baseRef := strings.TrimSpace(baseSHA)
+	if repo == "" || normBranch == "" || expected == "" || baseRef == "" {
+		return "", errors.New("repoPath, branch, expectedHeadSHA, and baseSHA are required")
+	}
+	if !strings.HasPrefix(normBranch, "converge/") && !strings.HasPrefix(normBranch, "factory/") {
+		return "", fmt.Errorf("refusing to replace non-bot branch %q", normBranch)
+	}
+	if strings.TrimSpace(patchURI) == "" {
+		return "", errors.New("patchURI is required")
+	}
+
+	exists, liveHeadSHA, err := p.branchExists(ctx, repo, normBranch)
+	if err != nil {
+		return "", fmt.Errorf("check branch %s: %w", normBranch, err)
+	}
+	if !exists {
+		return "", fmt.Errorf("bot branch %q does not exist", normBranch)
+	}
+	if liveHeadSHA != expected {
+		return "", fmt.Errorf("%w: got %s, expected %s", ErrHumanCommitDetected, liveHeadSHA, expected)
+	}
+
+	patch, err := p.patchFetcher.FetchPatch(ctx, strings.TrimSpace(patchURI), 10*1024*1024)
+	if err != nil {
+		return "", fmt.Errorf("fetch replacement patch: %w", err)
+	}
+	if err := inspector.VerifyPatchSHA256(patch, patchSHA256, true); err != nil {
+		return "", err
+	}
+	files := inspector.ExtractChangedFiles(patch)
+	if hits := converge.CheckProtectedPaths(files, nil); len(hits) > 0 {
+		return "", fmt.Errorf("replacement patch touches protected paths: %s", strings.Join(hits, ", "))
+	}
+	if hits := converge.CheckDiffContent(patch, inspector.DefaultDiffContentRules()); len(hits) > 0 {
+		return "", fmt.Errorf("replacement patch violates diff guard rules: %d hit(s)", len(hits))
+	}
+
+	filePatches, err := parseUnifiedDiff(patch)
+	if err != nil {
+		return "", fmt.Errorf("parse replacement diff: %w", err)
+	}
+	if len(filePatches) == 0 {
+		return "", errors.New("replacement patch produced zero file actions")
+	}
 	actions := make([]gitlabCommitAction, 0, len(filePatches))
 	for _, fp := range filePatches {
 		switch {
@@ -299,17 +485,7 @@ func (p *GitLabCommitPusher) ApplyAndPush(ctx context.Context, req inspector.App
 				ExecuteFileMode: fp.executeFileMode,
 			})
 		case fp.newPath == "" && fp.oldPath != "":
-			actions = append(actions, gitlabCommitAction{
-				Action:   "delete",
-				FilePath: fp.oldPath,
-			})
-		case fp.oldPath != "" && fp.newPath != "" && fp.oldPath != fp.newPath && len(fp.hunks) == 0:
-			actions = append(actions, gitlabCommitAction{
-				Action:          "move",
-				PreviousPath:    fp.oldPath,
-				FilePath:        fp.newPath,
-				ExecuteFileMode: fp.executeFileMode,
-			})
+			actions = append(actions, gitlabCommitAction{Action: "delete", FilePath: fp.oldPath})
 		case fp.oldPath != "" && fp.newPath != "":
 			raw, err := p.fetchRawFile(ctx, repo, fp.oldPath, baseRef)
 			if err != nil {
@@ -317,38 +493,33 @@ func (p *GitLabCommitPusher) ApplyAndPush(ctx context.Context, req inspector.App
 			}
 			content, err := applyHunks(raw, fp.hunks)
 			if err != nil {
-				return "", fmt.Errorf("apply patch to %s: %w", fp.newPath, err)
+				return "", fmt.Errorf("apply replacement patch to %s: %w", fp.newPath, err)
 			}
+			action := "update"
+			prev := ""
 			if fp.oldPath != fp.newPath {
-				actions = append(actions, gitlabCommitAction{
-					Action:          "move",
-					PreviousPath:    fp.oldPath,
-					FilePath:        fp.newPath,
-					Content:         content,
-					ExecuteFileMode: fp.executeFileMode,
-				})
-			} else {
-				actions = append(actions, gitlabCommitAction{
-					Action:          "update",
-					FilePath:        fp.newPath,
-					Content:         content,
-					ExecuteFileMode: fp.executeFileMode,
-				})
+				action = "move"
+				prev = fp.oldPath
 			}
+			actions = append(actions, gitlabCommitAction{
+				Action:          action,
+				FilePath:        fp.newPath,
+				PreviousPath:    prev,
+				Content:         content,
+				ExecuteFileMode: fp.executeFileMode,
+			})
 		}
 	}
 
 	payload := map[string]interface{}{
-		"branch":         branch,
-		"commit_message": req.CommitTitle,
+		"branch":         normBranch,
+		"start_sha":      baseRef,
+		"force":          true,
+		"commit_message": "Promote archived candidate cell",
 		"author_name":    p.authorName,
 		"author_email":   p.authorEmail,
 		"actions":        actions,
 	}
-	if !exists {
-		payload["start_sha"] = baseRef
-	}
-
 	endpoint := p.provider.projectAPI(repo, "/repository/commits")
 	var out struct {
 		ID string `json:"id"`
@@ -432,22 +603,44 @@ type githubTreeEntry struct {
 
 // ApplyAndPush applies req.Patch via GitHub's Git Data API and creates or updates req.WorkingBranch.
 func (p *GitHubCommitPusher) ApplyAndPush(ctx context.Context, req inspector.ApplyAndPushRequest) (string, error) {
+	sha, _, err := p.applyAndPush(ctx, req)
+	return sha, err
+}
+
+// ApplyAndPushCumulative applies req.ParentPatch + req.Patch via GitHub's Git Data API
+// and returns the synthesized cumulative unified diff relative to req.BaseSHA.
+func (p *GitHubCommitPusher) ApplyAndPushCumulative(ctx context.Context, req inspector.ApplyAndPushRequest) (string, []byte, error) {
+	return p.applyAndPush(ctx, req)
+}
+
+func (p *GitHubCommitPusher) applyAndPush(ctx context.Context, req inspector.ApplyAndPushRequest) (string, []byte, error) {
 	repo := strings.Trim(strings.TrimSpace(req.RepoPath), "/")
 	branch := strings.TrimPrefix(strings.TrimSpace(req.WorkingBranch), "refs/heads/")
 	if repo == "" || branch == "" {
-		return "", errors.New("repoPath and workingBranch are required")
+		return "", nil, errors.New("repoPath and workingBranch are required")
 	}
 
 	exists, branchHeadSHA, err := p.branchExists(ctx, repo, branch)
 	if err != nil {
-		return "", fmt.Errorf("check branch %s: %w", branch, err)
+		return "", nil, fmt.Errorf("check branch %s: %w", branch, err)
+	}
+	if exists && req.ReplaceBranch {
+		if strings.TrimSpace(req.ExpectedHeadSHA) == "" {
+			return "", nil, errors.New("expectedHeadSHA is required when ReplaceBranch is true")
+		}
+		if !strings.HasPrefix(branch, "converge/") && !strings.HasPrefix(branch, "factory/") {
+			return "", nil, fmt.Errorf("refusing to replace non-bot branch %q", branch)
+		}
+		if branchHeadSHA != strings.TrimSpace(req.ExpectedHeadSHA) {
+			return "", nil, fmt.Errorf("%w: got %s, expected %s", ErrHumanCommitDetected, branchHeadSHA, req.ExpectedHeadSHA)
+		}
 	}
 	parentSHA := strings.TrimSpace(req.BaseSHA)
-	if exists && branchHeadSHA != "" {
+	if exists && branchHeadSHA != "" && !req.ReplaceBranch {
 		parentSHA = branchHeadSHA
 	}
 	if parentSHA == "" {
-		return "", errors.New("baseSHA is required when creating a new working branch")
+		return "", nil, errors.New("baseSHA is required when creating a new working branch")
 	}
 
 	var parentCommit struct {
@@ -457,56 +650,81 @@ func (p *GitHubCommitPusher) ApplyAndPush(ctx context.Context, req inspector.App
 	}
 	commitURL := p.provider.repoAPI(repo, "/git/commits/"+url.PathEscape(parentSHA))
 	if err := doJSONRequest(ctx, p.provider.client, "github", http.MethodGet, commitURL, p.provider.headers(), nil, &parentCommit); err != nil {
-		return "", fmt.Errorf("get parent commit %s: %w", parentSHA, err)
+		return "", nil, fmt.Errorf("get parent commit %s: %w", parentSHA, err)
 	}
 
-	filePatches, err := parseUnifiedDiff(req.Patch)
-	if err != nil {
-		return "", fmt.Errorf("parse unified diff: %w", err)
-	}
-	if len(filePatches) == 0 {
-		return "", errors.New("patch produced zero file actions")
-	}
-
-	entries := make([]githubTreeEntry, 0, len(filePatches))
-	for _, fp := range filePatches {
-		mode := "100644"
-		if fp.executeFileMode != nil && *fp.executeFileMode {
-			mode = "100755"
+	var cumulative []byte
+	entries := make([]githubTreeEntry, 0)
+	if len(bytes.TrimSpace(req.ParentPatch)) > 0 {
+		composed, err := composeFileStates(ctx, p.fetchRawFile, repo, parentSHA, req.ParentPatch, req.Patch)
+		if err != nil {
+			return "", nil, err
+		}
+		cumulative = synthesizeCumulativeDiff(composed)
+		for _, pathKey := range composed.sortedPaths() {
+			state := composed.final[pathKey]
+			if !state.exists {
+				entries = append(entries, githubTreeEntry{Path: pathKey, Mode: "100644", Type: "blob", SHA: nil})
+				continue
+			}
+			mode := "100644"
+			if state.exec != nil && *state.exec {
+				mode = "100755"
+			}
+			blobSHA, err := p.createBlob(ctx, repo, state.content)
+			if err != nil {
+				return "", nil, err
+			}
+			entries = append(entries, githubTreeEntry{Path: pathKey, Mode: mode, Type: "blob", SHA: &blobSHA})
+		}
+	} else {
+		filePatches, err := parseUnifiedDiff(req.Patch)
+		if err != nil {
+			return "", nil, fmt.Errorf("parse unified diff: %w", err)
+		}
+		if len(filePatches) == 0 {
+			return "", nil, errors.New("patch produced zero file actions")
 		}
 
-		switch {
-		case fp.oldPath == "" && fp.newPath != "":
-			content, err := applyHunks("", fp.hunks)
-			if err != nil {
-				return "", fmt.Errorf("create %s: %w", fp.newPath, err)
+		for _, fp := range filePatches {
+			mode := "100644"
+			if fp.executeFileMode != nil && *fp.executeFileMode {
+				mode = "100755"
 			}
-			blobSHA, err := p.createBlob(ctx, repo, content)
-			if err != nil {
-				return "", err
-			}
-			entries = append(entries, githubTreeEntry{Path: fp.newPath, Mode: mode, Type: "blob", SHA: &blobSHA})
-		case fp.newPath == "" && fp.oldPath != "":
-			entries = append(entries, githubTreeEntry{Path: fp.oldPath, Mode: "100644", Type: "blob", SHA: nil})
-		case fp.oldPath != "" && fp.newPath != "":
-			raw, err := p.fetchRawFile(ctx, repo, fp.oldPath, parentSHA)
-			if err != nil {
-				return "", fmt.Errorf("fetch base file %s@%s: %w", fp.oldPath, parentSHA, err)
-			}
-			content := raw
-			if len(fp.hunks) > 0 {
-				content, err = applyHunks(raw, fp.hunks)
+
+			switch {
+			case fp.oldPath == "" && fp.newPath != "":
+				content, err := applyHunks("", fp.hunks)
 				if err != nil {
-					return "", fmt.Errorf("apply patch to %s: %w", fp.newPath, err)
+					return "", nil, fmt.Errorf("create %s: %w", fp.newPath, err)
 				}
-			}
-			blobSHA, err := p.createBlob(ctx, repo, content)
-			if err != nil {
-				return "", err
-			}
-			entries = append(entries, githubTreeEntry{Path: fp.newPath, Mode: mode, Type: "blob", SHA: &blobSHA})
-			if fp.oldPath != fp.newPath {
+				blobSHA, err := p.createBlob(ctx, repo, content)
+				if err != nil {
+					return "", nil, err
+				}
+				entries = append(entries, githubTreeEntry{Path: fp.newPath, Mode: mode, Type: "blob", SHA: &blobSHA})
+			case fp.newPath == "" && fp.oldPath != "":
 				entries = append(entries, githubTreeEntry{Path: fp.oldPath, Mode: "100644", Type: "blob", SHA: nil})
+			case fp.oldPath != "" && fp.newPath != "":
+				raw, err := p.fetchRawFile(ctx, repo, fp.oldPath, parentSHA)
+				if err != nil {
+					return "", nil, fmt.Errorf("fetch base file %s@%s: %w", fp.oldPath, parentSHA, err)
+				}
+				content := raw
+				if len(fp.hunks) > 0 {
+					content, err = applyHunks(raw, fp.hunks)
+					if err != nil {
+						return "", nil, fmt.Errorf("apply patch to %s: %w", fp.newPath, err)
+					}
+				}
+				blobSHA, err := p.createBlob(ctx, repo, content)
+				if err != nil {
+					return "", nil, err
+				}
+				entries = append(entries, githubTreeEntry{Path: fp.newPath, Mode: mode, Type: "blob", SHA: &blobSHA})
+				if fp.oldPath != fp.newPath {
+					entries = append(entries, githubTreeEntry{Path: fp.oldPath, Mode: "100644", Type: "blob", SHA: nil})
+				}
 			}
 		}
 	}
@@ -518,7 +736,7 @@ func (p *GitHubCommitPusher) ApplyAndPush(ctx context.Context, req inspector.App
 		"base_tree": parentCommit.Tree.SHA,
 		"tree":      entries,
 	}, &treeResp); err != nil {
-		return "", fmt.Errorf("create git tree: %w", err)
+		return "", nil, fmt.Errorf("create git tree: %w", err)
 	}
 
 	var newCommit struct {
@@ -529,27 +747,27 @@ func (p *GitHubCommitPusher) ApplyAndPush(ctx context.Context, req inspector.App
 		"tree":    treeResp.SHA,
 		"parents": []string{parentSHA},
 	}, &newCommit); err != nil {
-		return "", fmt.Errorf("create git commit: %w", err)
+		return "", nil, fmt.Errorf("create git commit: %w", err)
 	}
 
 	if exists {
 		refURL := p.provider.repoAPI(repo, "/git/refs/heads/"+escapeRefPath(branch))
 		if err := doJSONRequest(ctx, p.provider.client, "github", http.MethodPatch, refURL, p.provider.headers(), map[string]interface{}{
 			"sha":   newCommit.SHA,
-			"force": false,
+			"force": req.ReplaceBranch,
 		}, nil); err != nil {
-			return "", fmt.Errorf("update git ref %s: %w", branch, err)
+			return "", nil, fmt.Errorf("update git ref %s: %w", branch, err)
 		}
 	} else {
 		if err := doJSONRequest(ctx, p.provider.client, "github", http.MethodPost, p.provider.repoAPI(repo, "/git/refs"), p.provider.headers(), map[string]interface{}{
 			"ref": "refs/heads/" + branch,
 			"sha": newCommit.SHA,
 		}, nil); err != nil {
-			return "", fmt.Errorf("create git ref %s: %w", branch, err)
+			return "", nil, fmt.Errorf("create git ref %s: %w", branch, err)
 		}
 	}
 
-	return newCommit.SHA, nil
+	return newCommit.SHA, cumulative, nil
 }
 
 func (p *GitHubCommitPusher) branchExists(ctx context.Context, repo, branch string) (bool, string, error) {
@@ -1057,4 +1275,209 @@ func (c *HTTPGitClient) TryCleanRebase(ctx context.Context, repoPath, branch, ex
 		NewMainSHA: newMain,
 		Reason:     "rebased",
 	}, nil
+}
+
+type composedFileState struct {
+	exists  bool
+	content string
+	exec    *bool
+}
+
+type composedPatchState struct {
+	base  map[string]composedFileState
+	final map[string]composedFileState
+}
+
+func (c *composedPatchState) sortedPaths() []string {
+	keys := make([]string, 0, len(c.final))
+	for k := range c.final {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func composeFileStates(
+	ctx context.Context,
+	fetchRaw func(ctx context.Context, repo, filePath, ref string) (string, error),
+	repo, baseRef string,
+	parentPatch, childPatch []byte,
+) (*composedPatchState, error) {
+	st := &composedPatchState{
+		base:  make(map[string]composedFileState),
+		final: make(map[string]composedFileState),
+	}
+	ensureLoaded := func(p string) (composedFileState, error) {
+		if cur, ok := st.final[p]; ok {
+			return cur, nil
+		}
+		raw, err := fetchRaw(ctx, repo, p, baseRef)
+		if err != nil {
+			return composedFileState{}, fmt.Errorf("fetch base file %s@%s: %w", p, baseRef, err)
+		}
+		b := composedFileState{exists: true, content: raw}
+		st.base[p] = b
+		st.final[p] = b
+		return b, nil
+	}
+	applyOne := func(patchBytes []byte) error {
+		if len(bytes.TrimSpace(patchBytes)) == 0 {
+			return nil
+		}
+		fps, err := parseUnifiedDiff(patchBytes)
+		if err != nil {
+			return fmt.Errorf("parse unified diff: %w", err)
+		}
+		for _, fp := range fps {
+			switch {
+			case fp.oldPath == "" && fp.newPath != "":
+				content, err := applyHunks("", fp.hunks)
+				if err != nil {
+					return fmt.Errorf("create %s: %w", fp.newPath, err)
+				}
+				if _, ok := st.base[fp.newPath]; !ok {
+					st.base[fp.newPath] = composedFileState{exists: false}
+				}
+				st.final[fp.newPath] = composedFileState{exists: true, content: content, exec: fp.executeFileMode}
+			case fp.newPath == "" && fp.oldPath != "":
+				if _, err := ensureLoaded(fp.oldPath); err != nil {
+					return err
+				}
+				st.final[fp.oldPath] = composedFileState{exists: false}
+			case fp.oldPath != "" && fp.newPath != "":
+				prev, err := ensureLoaded(fp.oldPath)
+				if err != nil {
+					return err
+				}
+				content := prev.content
+				if len(fp.hunks) > 0 {
+					content, err = applyHunks(prev.content, fp.hunks)
+					if err != nil {
+						return fmt.Errorf("apply patch to %s: %w", fp.newPath, err)
+					}
+				}
+				execMode := prev.exec
+				if fp.executeFileMode != nil {
+					execMode = fp.executeFileMode
+				}
+				if fp.oldPath != fp.newPath {
+					st.final[fp.oldPath] = composedFileState{exists: false}
+					if _, ok := st.base[fp.newPath]; !ok {
+						st.base[fp.newPath] = composedFileState{exists: false}
+					}
+				}
+				st.final[fp.newPath] = composedFileState{exists: true, content: content, exec: execMode}
+			}
+		}
+		return nil
+	}
+	if err := applyOne(parentPatch); err != nil {
+		return nil, fmt.Errorf("compose parent patch: %w", err)
+	}
+	if err := applyOne(childPatch); err != nil {
+		return nil, fmt.Errorf("compose child patch: %w", err)
+	}
+	return st, nil
+}
+
+func buildComposedGitLabActions(
+	ctx context.Context,
+	fetchRaw func(ctx context.Context, repo, filePath, ref string) (string, error),
+	repo, baseRef string,
+	parentPatch, childPatch []byte,
+) ([]gitlabCommitAction, []byte, error) {
+	st, err := composeFileStates(ctx, fetchRaw, repo, baseRef, parentPatch, childPatch)
+	if err != nil {
+		return nil, nil, err
+	}
+	paths := st.sortedPaths()
+	actions := make([]gitlabCommitAction, 0, len(paths))
+	for _, p := range paths {
+		b := st.base[p]
+		f := st.final[p]
+		if !b.exists && !f.exists {
+			continue
+		}
+		if b.exists && f.exists && b.content == f.content && f.exec == nil {
+			continue
+		}
+		switch {
+		case !b.exists && f.exists:
+			actions = append(actions, gitlabCommitAction{
+				Action:          "create",
+				FilePath:        p,
+				Content:         f.content,
+				ExecuteFileMode: f.exec,
+			})
+		case b.exists && !f.exists:
+			actions = append(actions, gitlabCommitAction{
+				Action:   "delete",
+				FilePath: p,
+			})
+		default:
+			actions = append(actions, gitlabCommitAction{
+				Action:          "update",
+				FilePath:        p,
+				Content:         f.content,
+				ExecuteFileMode: f.exec,
+			})
+		}
+	}
+	if len(actions) == 0 {
+		return nil, nil, errors.New("composed patch produced zero file actions")
+	}
+	return actions, synthesizeCumulativeDiff(st), nil
+}
+
+func synthesizeCumulativeDiff(st *composedPatchState) []byte {
+	var buf strings.Builder
+	for _, p := range st.sortedPaths() {
+		b := st.base[p]
+		f := st.final[p]
+		if !b.exists && !f.exists {
+			continue
+		}
+		if b.exists && f.exists && b.content == f.content && f.exec == nil {
+			continue
+		}
+		fmt.Fprintf(&buf, "diff --git a/%s b/%s\n", p, p)
+		mode := "100644"
+		if f.exec != nil && *f.exec {
+			mode = "100755"
+		}
+		splitLines := func(s string) []string {
+			if s == "" {
+				return nil
+			}
+			return strings.Split(strings.TrimSuffix(s, "\n"), "\n")
+		}
+		oldLines := splitLines(b.content)
+		newLines := splitLines(f.content)
+		switch {
+		case !b.exists && f.exists:
+			fmt.Fprintf(&buf, "new file mode %s\n", mode)
+			buf.WriteString("--- /dev/null\n")
+			fmt.Fprintf(&buf, "+++ b/%s\n", p)
+			fmt.Fprintf(&buf, "@@ -0,0 +1,%d @@\n", len(newLines))
+		case b.exists && !f.exists:
+			fmt.Fprintf(&buf, "deleted file mode 100644\n")
+			fmt.Fprintf(&buf, "--- a/%s\n", p)
+			buf.WriteString("+++ /dev/null\n")
+			fmt.Fprintf(&buf, "@@ -1,%d +0,0 @@\n", len(oldLines))
+		default:
+			if f.exec != nil {
+				fmt.Fprintf(&buf, "new mode %s\n", mode)
+			}
+			fmt.Fprintf(&buf, "--- a/%s\n", p)
+			fmt.Fprintf(&buf, "+++ b/%s\n", p)
+			fmt.Fprintf(&buf, "@@ -1,%d +1,%d @@\n", len(oldLines), len(newLines))
+		}
+		for _, l := range oldLines {
+			fmt.Fprintf(&buf, "-%s\n", l)
+		}
+		for _, l := range newLines {
+			fmt.Fprintf(&buf, "+%s\n", l)
+		}
+	}
+	return []byte(buf.String())
 }

@@ -198,6 +198,8 @@ func TestNormalizeAuditReason_LiveControlCodes(t *testing.T) {
 		"operator_pause",
 		"operator_resume",
 		"operator_steer",
+		"archive_fork_steer",
+		"operator_promote_cell",
 		"preempt_steer",
 		"pause_timeout",
 		"rollout_paused",

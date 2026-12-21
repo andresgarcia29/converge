@@ -1,6 +1,9 @@
 package workflows
 
-import "github.com/divergedev/converge/pkg/converge"
+import (
+	"github.com/divergedev/converge/pkg/converge"
+	"github.com/divergedev/converge/pkg/repair"
+)
 
 const (
 	// SignalAcquireLease requests an exclusive short-lived repository write lease.
@@ -24,6 +27,8 @@ const (
 	SignalTaskResume = "converge.task.resume"
 	// SignalTaskSteer queues or preemptively injects operator steering instructions into RepoTaskWorkflow.
 	SignalTaskSteer = "converge.task.steer"
+	// SignalTaskPromoteCell promotes an archived candidate cell under the exclusive PUBLISHING lease.
+	SignalTaskPromoteCell = "converge.task.promote_cell"
 	// QueryTaskState returns a read-only state snapshot matching FactoryControlPlane.tla.
 	QueryTaskState = "converge.task.state"
 
@@ -47,6 +52,8 @@ const (
 	UpdateErrSelfApprovalForbidden = "SELF_APPROVAL_FORBIDDEN"
 	UpdateErrInvalidState          = "INVALID_STATE"
 	UpdateErrAlreadyPaused         = "ALREADY_PAUSED"
+	UpdateErrStaleBase             = "STALE_BASE"
+	UpdateErrCellNotFound          = "CELL_NOT_FOUND"
 )
 
 // LeaseAcquireSignal requests the short-lived per-repo mutation lock.
@@ -119,6 +126,14 @@ type TaskSteerSignal struct {
 	Actor              string `json:"actor,omitempty"`
 	PreemptCurrent     bool   `json:"preemptCurrent,omitempty"`
 	PreserveCheckpoint bool   `json:"preserveCheckpoint,omitempty"`
+	ForkFromCell       string `json:"forkFromCell,omitempty"` // "" | "root" | <cellId>
+}
+
+// PromoteCellSignal requests lease-guarded promotion of an archived candidate cell.
+type PromoteCellSignal struct {
+	CellID          string `json:"cellId"`
+	ExpectedHeadSHA string `json:"expectedHeadSha,omitempty"`
+	Actor           string `json:"actor,omitempty"`
 }
 
 // RolloutControlSignal pauses, resumes, or aborts a FleetRolloutWorkflow or FactoryRunWorkflow.
@@ -143,8 +158,9 @@ type TaskStateSnapshot struct {
 	Environment string `json:"environment,omitempty"`
 	TenantID    string `json:"tenantId,omitempty"`
 	Visibility  string `json:"visibility,omitempty"`
-	PausedFrom  string `json:"pausedFrom,omitempty"`
-	PauseReason string `json:"pauseReason,omitempty"`
+	PausedFrom   string               `json:"pausedFrom,omitempty"`
+	PauseReason  string               `json:"pauseReason,omitempty"`
+	ArchiveCells []repair.AttemptCell `json:"archiveCells,omitempty"`
 }
 
 // RolloutStateSnapshot tracks wave/level progress for FleetRolloutWorkflow and FactoryRunWorkflow.
@@ -163,13 +179,15 @@ type RolloutStateSnapshot struct {
 
 // TaskControlUpdateRequest carries a synchronously validated control command for RepoTaskWorkflow.
 type TaskControlUpdateRequest struct {
-	Action             string `json:"action"` // pause | resume | steer | abort
+	Action             string `json:"action"` // pause | resume | steer | abort | promote_cell
 	Reason             string `json:"reason,omitempty"`
 	Actor              string `json:"actor,omitempty"`
 	Instructions       string `json:"instructions,omitempty"`
 	PreemptCurrent     bool   `json:"preemptCurrent,omitempty"`
 	PreserveCheckpoint bool   `json:"preserveCheckpoint,omitempty"`
 	ExpectedHeadSHA    string `json:"expectedHeadSha,omitempty"`
+	ForkFromCell       string `json:"forkFromCell,omitempty"` // "" | "root" | <cellId>
+	CellID             string `json:"cellId,omitempty"`
 }
 
 // TaskControlUpdateResponse reports accepted execution metadata from UpdateTaskControl.

@@ -33,15 +33,18 @@ type ControlFlagsProvider interface {
 // DiffInspectAndPushRequest asks an out-of-band inspector to validate an untrusted patch
 // and push only verified commits to a working branch.
 type DiffInspectAndPushRequest struct {
-	RunID               string `json:"runId"`
-	RepoPath            string `json:"repoPath"`
-	BaseSHA             string `json:"baseSha"`
-	ExpectedHeadSHA     string `json:"expectedHeadSha,omitempty"`
-	WorkingBranch       string `json:"workingBranch"`
-	PatchURI            string `json:"patchUri"`
-	ExpectedPatchSHA256 string `json:"expectedPatchSha256,omitempty"`
-	MetaURI             string `json:"metaUri"`
-	CommitTitle         string `json:"commitTitle"`
+	RunID                       string `json:"runId"`
+	RepoPath                    string `json:"repoPath"`
+	BaseSHA                     string `json:"baseSha"`
+	ExpectedHeadSHA             string `json:"expectedHeadSha,omitempty"`
+	WorkingBranch               string `json:"workingBranch"`
+	PatchURI                    string `json:"patchUri"`
+	ExpectedPatchSHA256         string `json:"expectedPatchSha256,omitempty"`
+	ParentPatchURI              string `json:"parentPatchUri,omitempty"`
+	ExpectedParentPatchSHA256   string `json:"expectedParentPatchSha256,omitempty"`
+	ReplaceBranch               bool   `json:"replaceBranch,omitempty"`
+	MetaURI                     string `json:"metaUri"`
+	CommitTitle                 string `json:"commitTitle"`
 }
 
 // DiffInspectAndPushResult returns bounded verification facts (never raw patch bytes).
@@ -52,6 +55,8 @@ type DiffInspectAndPushResult struct {
 	DiffRuleHits          []string `json:"diffRuleHits,omitempty"`
 	ChangedFilesCount     int      `json:"changedFilesCount"`
 	EmptyDiff             bool     `json:"emptyDiff"`
+	EffectivePatchURI     string   `json:"effectivePatchUri,omitempty"`
+	EffectivePatchSHA256  string   `json:"effectivePatchSha256,omitempty"`
 }
 
 // DiffInspector performs out-of-band patch downloading, guard checks, and VCS branch pushing.
@@ -159,6 +164,7 @@ type Activities struct {
 	LeaseEnsurer             LeaseEnsurer
 	BodyUpdater              ChangeBodyUpdater
 	ProofCollector           ProofCollector
+	BranchReplacer           converge.BranchReplacer
 	TraceSink                converge.TraceSink
 	CodeGraph                converge.CodeGraph
 	Janitor                  JanitorSweeper
@@ -240,11 +246,13 @@ func (a *Activities) CountOpenHumanReviews(ctx context.Context, req CountOpenHum
 
 // PrepareWorkspaceRequest prepares signed URLs and baseline default-branch SHA before sandbox execution.
 type PrepareWorkspaceRequest struct {
-	RunID       string `json:"runId"`
-	Attempt     int    `json:"attempt,omitempty"`
-	DispatchSeq int    `json:"dispatchSeq,omitempty"`
-	RepoPath    string `json:"repoPath"`
-	BaseSHA     string `json:"baseSha,omitempty"`
+	RunID             string `json:"runId"`
+	Attempt           int    `json:"attempt,omitempty"`
+	DispatchSeq       int    `json:"dispatchSeq,omitempty"`
+	RepoPath          string `json:"repoPath"`
+	BaseSHA           string `json:"baseSha,omitempty"`
+	ParentPatchURI    string `json:"parentPatchUri,omitempty"`
+	ParentPatchSHA256 string `json:"parentPatchSha256,omitempty"`
 }
 
 // PrepareWorkspaceResult returns short-lived signed object URLs and live main HEAD SHA.
@@ -272,7 +280,16 @@ func (a *Activities) PrepareWorkspace(ctx context.Context, req PrepareWorkspaceR
 	if baseSHA == "" {
 		baseSHA = mainSHA
 	}
-	tarballURL, err := a.Store.MintTarballDownloadURL(ctx, req.RunID, req.RepoPath, baseSHA)
+	var tarballURL string
+	if parentURI := strings.TrimSpace(req.ParentPatchURI); parentURI != "" {
+		stager, ok := a.Store.(converge.ParentPatchStager)
+		if !ok {
+			return PrepareWorkspaceResult{}, temporal.NewNonRetryableApplicationError("object store does not implement ParentPatchStager", "ERR_UNSUPPORTED", nil)
+		}
+		tarballURL, err = stager.MintPatchedTarballDownloadURL(ctx, req.RunID, req.RepoPath, baseSHA, parentURI, req.ParentPatchSHA256)
+	} else {
+		tarballURL, err = a.Store.MintTarballDownloadURL(ctx, req.RunID, req.RepoPath, baseSHA)
+	}
 	if err != nil {
 		return PrepareWorkspaceResult{}, err
 	}
@@ -388,7 +405,7 @@ func (a *Activities) ExecuteSandbox(ctx context.Context, req converge.SandboxReq
 	<-hbDone
 	finalErr := err
 	if finalErr == nil && res.ExitCode != 0 {
-		finalErr = fmt.Errorf("sandbox exited with code %d", res.ExitCode)
+		finalErr = temporal.NewApplicationError(fmt.Sprintf("sandbox exited with code %d", res.ExitCode), "ERR_SANDBOX_EXIT", nil)
 	}
 	if a.OnSandboxComplete != nil {
 		a.OnSandboxComplete(res, finalErr)
@@ -788,4 +805,30 @@ func sanitizeMilestoneURL(raw string) string {
 	u.RawQuery = ""
 	u.Fragment = ""
 	return u.String()
+}
+
+// ReplaceBranchWithLeaseRequest asks a BranchReplacer to atomically replace a bot-owned
+// branch tip under an exclusive PUBLISHING lease when promoting an archived candidate cell.
+type ReplaceBranchWithLeaseRequest struct {
+	RepoPath        string `json:"repoPath"`
+	Branch          string `json:"branch"`
+	ExpectedHeadSHA string `json:"expectedHeadSha"`
+	BaseSHA         string `json:"baseSha"`
+	PatchURI        string `json:"patchUri"`
+	PatchSHA256     string `json:"patchSha256"`
+}
+
+// ReplaceBranchWithLease delegates to a.BranchReplacer or a.VCS.(converge.BranchReplacer),
+// failing closed with non-retryable ERR_UNSUPPORTED if neither is configured.
+func (a *Activities) ReplaceBranchWithLease(ctx context.Context, req ReplaceBranchWithLeaseRequest) (string, error) {
+	replacer := a.BranchReplacer
+	if replacer == nil {
+		if r, ok := a.VCS.(converge.BranchReplacer); ok {
+			replacer = r
+		}
+	}
+	if replacer == nil {
+		return "", temporal.NewNonRetryableApplicationError("branch replacer not configured", "ERR_UNSUPPORTED", nil)
+	}
+	return replacer.ReplaceBranchWithLease(ctx, req.RepoPath, req.Branch, req.ExpectedHeadSHA, req.BaseSHA, req.PatchURI, req.PatchSHA256)
 }
