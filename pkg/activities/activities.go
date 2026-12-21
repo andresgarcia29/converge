@@ -115,6 +115,9 @@ type AuditRecord struct {
 	DataRegion          string               `json:"dataRegion,omitempty"`
 	AuthMode            string               `json:"authMode,omitempty"`
 	Actor               string               `json:"actor,omitempty"`
+	GraphSHA256         string               `json:"graphSha256,omitempty"`
+	GraphGeneratedAt    time.Time            `json:"graphGeneratedAt,omitempty"`
+	GraphStale          bool                 `json:"graphStale,omitempty"`
 }
 
 // AuditArchiver writes immutable zero-snippet provenance records.
@@ -157,6 +160,7 @@ type Activities struct {
 	BodyUpdater              ChangeBodyUpdater
 	ProofCollector           ProofCollector
 	TraceSink                converge.TraceSink
+	CodeGraph                converge.CodeGraph
 	Janitor                  JanitorSweeper
 	AuditManifestEmitter     AuditManifestEmitter
 	Residency                *residency.Config
@@ -245,11 +249,14 @@ type PrepareWorkspaceRequest struct {
 
 // PrepareWorkspaceResult returns short-lived signed object URLs and live main HEAD SHA.
 type PrepareWorkspaceResult struct {
-	MainBaseSHA    string `json:"mainBaseSha"`
-	BaseSHA        string `json:"baseSha"`
-	TarballURL     string `json:"tarballUrl"`
-	UploadPatchURL string `json:"uploadPatchUrl"`
-	UploadMetaURL  string `json:"uploadMetaUrl"`
+	MainBaseSHA      string    `json:"mainBaseSha"`
+	BaseSHA          string    `json:"baseSha"`
+	TarballURL       string    `json:"tarballUrl"`
+	UploadPatchURL   string    `json:"uploadPatchUrl"`
+	UploadMetaURL    string    `json:"uploadMetaUrl"`
+	GraphSHA256      string    `json:"graphSha256,omitempty"`
+	GraphGeneratedAt time.Time `json:"graphGeneratedAt,omitempty"`
+	GraphStale       bool      `json:"graphStale,omitempty"`
 }
 
 // PrepareWorkspace resolves live default-branch HEAD and mints signed tarball/artifact URLs.
@@ -280,13 +287,29 @@ func (a *Activities) PrepareWorkspace(ctx context.Context, req PrepareWorkspaceR
 	if err != nil {
 		return PrepareWorkspaceResult{}, err
 	}
-	return PrepareWorkspaceResult{
+	res := PrepareWorkspaceResult{
 		MainBaseSHA:    mainSHA,
 		BaseSHA:        baseSHA,
 		TarballURL:     tarballURL,
 		UploadPatchURL: patchURL,
 		UploadMetaURL:  metaURL,
-	}, nil
+	}
+	if a.CodeGraph != nil {
+		if qRes, qErr := a.CodeGraph.Query(ctx, converge.GraphQuery{
+			Kind:  converge.GraphQuerySummary,
+			Repo:  req.RepoPath,
+			Limit: 1,
+		}); qErr == nil && len(qRes.Provenance) > 0 {
+			res.GraphSHA256 = strings.TrimSpace(qRes.Provenance["sha256"])
+			if rawTS := strings.TrimSpace(qRes.Provenance["generated_at"]); rawTS != "" {
+				if parsed, parseErr := time.Parse(time.RFC3339, rawTS); parseErr == nil {
+					res.GraphGeneratedAt = parsed.UTC()
+				}
+			}
+			res.GraphStale = strings.EqualFold(strings.TrimSpace(qRes.Provenance["stale"]), "true")
+		}
+	}
+	return res, nil
 }
 
 // TaskBudgetRequest identifies a per-run LLM budget to create or remove.
