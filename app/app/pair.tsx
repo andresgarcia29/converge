@@ -13,6 +13,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { authAdapter } from '@/src/api/auth';
 import { discoverCellConfig, isLoopbackHost, parsePairingInput } from '@/src/api/pairing';
 import { QrScannerPanel } from '@/src/components/QrScannerPanel';
+import { unregisterPushDeviceForCell } from '@/src/notifications/use-push-notifications';
 import { useSessionStore } from '@/src/stores/session-store';
 import { regionBadgeColors, useTheme } from '@/src/theme/tokens';
 import type { CellConfig } from '@/src/types/cell';
@@ -47,6 +48,17 @@ export default function PairScreen() {
     try {
       const payload = parsePairingInput(raw, { isDev: __DEV__ });
       const cell = await discoverCellConfig(payload, globalThis.fetch, { isDev: __DEV__ });
+      const normRegion = cell.cellRegion.trim().toLowerCase();
+      const conflict = useSessionStore
+        .getState()
+        .pairedCells.find(
+          (c) => c.apiBaseUrl !== cell.apiBaseUrl && c.cellRegion.trim().toLowerCase() === normRegion,
+        );
+      if (conflict) {
+        throw new Error(
+          `Region "${normRegion}" is already paired to ${conflict.apiBaseUrl}. Remove that cell before pairing a different origin for the same region.`,
+        );
+      }
       if (__DEV__ && devToken.trim() && isLoopbackHost(new URL(cell.apiBaseUrl).hostname)) {
         cell.devBypassToken = devToken.trim();
       }
@@ -287,6 +299,7 @@ export default function PairScreen() {
                   accessibilityRole="button"
                   accessibilityLabel={`Remove ${cell.displayName}`}
                   onPress={async () => {
+                    await unregisterPushDeviceForCell(cell).catch(() => {});
                     await authAdapter.signOut(cell);
                     removeCell(cell.apiBaseUrl, qc);
                   }}
