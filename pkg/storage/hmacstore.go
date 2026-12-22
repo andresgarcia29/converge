@@ -140,13 +140,22 @@ func (s *SignedLocalStore) MintArtifactUploadURLs(ctx context.Context, runID str
 	return patchURL, metaURL, nil
 }
 
+// MintCheckpointUploadURL returns a short-lived signed PUT URL for wip.patch checkpoint uploads.
+func (s *SignedLocalStore) MintCheckpointUploadURL(_ context.Context, runID string) (string, error) {
+	rID, err := safeSegment(runID)
+	if err != nil {
+		return "", fmt.Errorf("invalid runID: %w", err)
+	}
+	return s.signURL(http.MethodPut, fmt.Sprintf("/artifacts/%s/wip.patch", rID))
+}
+
 // MintArtifactDownloadURL returns a short-lived signed GET URL for an uploaded artifact.
 func (s *SignedLocalStore) MintArtifactDownloadURL(runID, name string) (string, error) {
 	rID, err := safeSegment(runID)
 	if err != nil {
 		return "", fmt.Errorf("invalid runID: %w", err)
 	}
-	if name != "patch.diff" && name != "meta.json" {
+	if name != "patch.diff" && name != "meta.json" && name != "wip.patch" && name != "patch-cumulative.diff" {
 		return "", fmt.Errorf("unsupported artifact name %q", name)
 	}
 	return s.signURL(http.MethodGet, fmt.Sprintf("/artifacts/%s/%s", rID, name))
@@ -296,7 +305,7 @@ func (s *SignedLocalStore) resolveDiskPath(cleanPath, method string) (diskPath s
 			return "", "", nil
 		}
 	case "artifacts":
-		if file != "patch.diff" && file != "meta.json" {
+		if file != "patch.diff" && file != "meta.json" && file != "wip.patch" && file != "patch-cumulative.diff" {
 			return "", "", errors.New("unsupported artifact object")
 		}
 		if method != http.MethodGet && method != http.MethodPut {
