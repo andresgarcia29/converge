@@ -182,6 +182,11 @@ type Config struct {
 	ProgressNonceStore  *egress.NonceBudgetStore
 	ProgressNow         func() time.Time
 	PreflightChecks     []TaskPreflightCheck
+	ModelLister         ModelLister
+	DefaultModel        string
+	// DefaultBudgetCentsUSD caps model-backed orders submitted without a budget.
+	// Fleet and factory orders apply it to each repository. Zero leaves them uncapped.
+	DefaultBudgetCentsUSD int
 	DLPInspector        dlp.Inspector
 	MaxBodyBytes        int64
 }
@@ -661,6 +666,7 @@ func (s *Server) SubmitWorkOrder(ctx context.Context, req *connect.Request[conve
 	switch spec := req.Msg.Spec.(type) {
 	case *convergev1.SubmitWorkOrderRequest_Task:
 		in := RepoTaskInputFromProto(spec.Task)
+		s.applyDefaultBudget(&in.Order, in.CodemodOnly)
 		tier := in.EffectiveTier
 		if tier == converge.AutonomyTierUnspecified {
 			tier = in.Order.Tier
@@ -691,6 +697,7 @@ func (s *Server) SubmitWorkOrder(ctx context.Context, req *connect.Request[conve
 
 	case *convergev1.SubmitWorkOrderRequest_Fleet:
 		in := FleetRolloutInputFromProto(spec.Fleet)
+		s.applyDefaultBudget(&in.Order, in.CodemodOnly)
 		if fail := s.authorize(ctx, auth.AuthzRequest{
 			Principal:      p,
 			Action:         auth.ActionFleetRollout,
@@ -714,6 +721,7 @@ func (s *Server) SubmitWorkOrder(ctx context.Context, req *connect.Request[conve
 
 	case *convergev1.SubmitWorkOrderRequest_Factory:
 		in := FactoryRunInputFromProto(spec.Factory)
+		s.applyDefaultBudget(&in.Order, in.CodemodOnly)
 		tier := in.EffectiveTier
 		if tier == converge.AutonomyTierUnspecified {
 			tier = in.Order.Tier
@@ -975,6 +983,7 @@ func (s *Server) LegacyWorkOrderHandler() http.Handler {
 			return
 		}
 
+		s.applySubmitDefaults(&req)
 		order, err := extractWorkOrder(req)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
