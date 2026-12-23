@@ -6,6 +6,8 @@ import { MissionState } from '@/src/gen/converge/v1/mission_pb';
 const mockRefetch = jest.fn(async () => ({}));
 const mockClearLiveSummary = jest.fn();
 const mockApproveMutateAsync = jest.fn(async () => ({}));
+const mockAttachMutateAsync = jest.fn(async () => ({}));
+const mockUseCallerIdentity = jest.fn();
 
 const mockUseMissionDetail = jest.fn();
 const mockUseMissionStream = jest.fn();
@@ -19,25 +21,13 @@ jest.mock('expo-router', () => ({
 
 jest.mock('@/src/api/queries', () => ({
   formatTimestamp: () => '2026-12-20T00:00:00Z',
-  useCallerIdentity: () => ({
-    data: {
-      id: 'user-1',
-      capabilities: {
-        canApprovePlan: true,
-        canSteerTask: true,
-        canFleetRollout: true,
-        canMergeChange: true,
-        canProposeRule: true,
-        elevationHints: {},
-      },
-    },
-  }),
+  useCallerIdentity: () => mockUseCallerIdentity(),
   useMissionDetail: (...args: unknown[]) => mockUseMissionDetail(...args),
   useMissionStream: (...args: unknown[]) => mockUseMissionStream(...args),
   useApprovePlan: () => ({ mutateAsync: mockApproveMutateAsync, isPending: false }),
   useSendMissionChat: noopMutation,
   useAnswerClarification: noopMutation,
-  useAttachMissionSource: noopMutation,
+  useAttachMissionSource: () => ({ mutateAsync: mockAttachMutateAsync, isPending: false }),
   useMarkMissionReady: noopMutation,
   usePreviewWorkOrder: noopMutation,
   useRevisePlan: noopMutation,
@@ -77,6 +67,20 @@ function makeDetail(state: MissionState, sha: string) {
 describe('MissionWorkspace plan approval SHA binding & drift guards', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockUseCallerIdentity.mockReturnValue({
+      data: {
+        id: 'user-1',
+        diagnosticEnclaveUrl: 'https://diag-enclave.regional.example.internal',
+        capabilities: {
+          canApprovePlan: true,
+          canSteerTask: true,
+          canFleetRollout: true,
+          canMergeChange: true,
+          canProposeRule: true,
+          elevationHints: {},
+        },
+      },
+    });
     mockUseMissionStream.mockReturnValue({
       liveMessages: [],
       liveSummary: null,
@@ -141,5 +145,52 @@ describe('MissionWorkspace plan approval SHA binding & drift guards', () => {
 
     await fireEvent.press(getByLabelText('Approve: Approve Plan & Execute'));
     expect(mockApproveMutateAsync).not.toHaveBeenCalled();
+  });
+
+  it('shows regional diagnostic enclave link and attaches signed brief by brief_id', async () => {
+    mockUseMissionDetail.mockReturnValue(makeDetail(MissionState.CLARIFYING, 'sha-v1-aaaa11112222'));
+    const { getByText, getByLabelText, queryByLabelText } = await render(<MissionWorkspaceScreen />);
+
+    await fireEvent.press(getByText('Sources'));
+    expect(getByText('Open Regional Diagnostic Enclave')).toBeTruthy();
+
+    await fireEvent.press(getByText('Diagnostic Brief'));
+    expect(queryByLabelText('Source inline content')).toBeNull();
+
+    await fireEvent.changeText(getByLabelText('Signed brief ID or URL'), 'diag-brief-01');
+    await fireEvent.press(getByText('Attach Signed Brief'));
+
+    await waitFor(() => {
+      expect(mockAttachMutateAsync).toHaveBeenCalledWith({
+        missionId: 'mission-1',
+        kind: 'diagnostic_brief',
+        url: 'https://diag-enclave.regional.example.internal/v1/briefs/diag-brief-01/export',
+        title: 'Diagnostic Brief diag-brief-01',
+        content: '',
+      });
+    });
+  });
+
+  it('hides diagnostic enclave link and Diagnostic Brief option when diagnosticEnclaveUrl is absent', async () => {
+    mockUseCallerIdentity.mockReturnValue({
+      data: {
+        id: 'user-1',
+        diagnosticEnclaveUrl: '',
+        capabilities: {
+          canApprovePlan: true,
+          canSteerTask: true,
+          canFleetRollout: true,
+          canMergeChange: true,
+          canProposeRule: true,
+          elevationHints: {},
+        },
+      },
+    });
+    mockUseMissionDetail.mockReturnValue(makeDetail(MissionState.CLARIFYING, 'sha-v1-aaaa11112222'));
+    const { getByText, queryByText } = await render(<MissionWorkspaceScreen />);
+
+    await fireEvent.press(getByText('Sources'));
+    expect(queryByText('Open Regional Diagnostic Enclave')).toBeNull();
+    expect(queryByText('Diagnostic Brief')).toBeNull();
   });
 });

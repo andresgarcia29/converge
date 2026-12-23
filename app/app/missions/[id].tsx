@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   ActivityIndicator,
+  Linking,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -38,6 +39,7 @@ import {
 } from '@/src/gen/converge/v1/mission_pb';
 import { useUIStore } from '@/src/stores/ui-store';
 import { useTheme } from '@/src/theme/tokens';
+import { resolveDiagnosticBriefInput } from '@/src/utils/diagnostic-brief';
 
 const WORKSPACE_TABS = [
   { id: 'chat', label: 'Spec Chat' },
@@ -55,6 +57,7 @@ const SOURCE_KINDS = [
   { value: 'vcs_change', label: 'VCS Change' },
   { value: 'incident_alert', label: 'Incident Alert' },
   { value: 'api_contract', label: 'API Contract' },
+  { value: 'diagnostic_brief', label: 'Diagnostic Brief' },
   { value: 'upload', label: 'Manual Upload' },
 ] as const;
 
@@ -148,6 +151,16 @@ export default function MissionWorkspaceScreen() {
   const defaultWfId = activeRun?.workflowId || summary?.workflowId || '';
   const defaultRepo = activeRun?.repoPath || summary?.targetRepos?.[0] || '';
   const defaultHeadSha = activeRun?.headSha || '';
+  const isDiag = sourceKind === 'diagnostic_brief';
+  const hasDiagnosticEnclave = Boolean(identity?.diagnosticEnclaveUrl);
+  const visibleSourceKinds = hasDiagnosticEnclave
+    ? SOURCE_KINDS
+    : SOURCE_KINDS.filter((k) => k.value !== 'diagnostic_brief');
+  const diagResolution = isDiag
+    ? resolveDiagnosticBriefInput(sourceUrl, identity?.diagnosticEnclaveUrl)
+    : null;
+  const attachDisabled =
+    attachSource.isPending || (isDiag ? !diagResolution?.ok : !sourceTitle.trim());
 
   return (
     <ScrollView contentContainerStyle={styles.container}>
@@ -351,11 +364,30 @@ export default function MissionWorkspaceScreen() {
 
       {activeTab === 'sources' ? (
         <View style={{ gap: 12 }}>
+          {identity?.diagnosticEnclaveUrl ? (
+            <View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+              <Text style={[styles.sectionTitle, { color: theme.text }]}>Regional Diagnostic Enclave</Text>
+              <Text style={[styles.meta, { color: theme.textMuted }]}>
+                Break-glass requests, template queries, and pre-sign-off review occur strictly inside the in-perimeter enclave. Off-prod Studio never displays pre-sign-off diagnostic data.
+              </Text>
+              <Pressable
+                accessibilityRole="link"
+                onPress={() => void Linking.openURL(identity.diagnosticEnclaveUrl)}
+                style={[styles.secondaryBtn, { borderColor: theme.primary, alignSelf: 'flex-start' }]}
+              >
+                <Text style={{ color: theme.primary, fontWeight: '700', fontSize: 13 }}>
+                  Open Regional Diagnostic Enclave
+                </Text>
+              </Pressable>
+            </View>
+          ) : null}
           <View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
-            <Text style={[styles.sectionTitle, { color: theme.text }]}>Attach External Context Source</Text>
+            <Text style={[styles.sectionTitle, { color: theme.text }]}>
+              {sourceKind === 'diagnostic_brief' ? 'Attach Signed Brief (brief_id)' : 'Attach External Context Source'}
+            </Text>
             <Text style={[styles.meta, { color: theme.text }]}>Source Kind</Text>
             <View style={styles.chipRow}>
-              {SOURCE_KINDS.map((k) => {
+              {visibleSourceKinds.map((k) => {
                 const active = sourceKind === k.value;
                 return (
                   <Pressable
@@ -381,51 +413,94 @@ export default function MissionWorkspaceScreen() {
             <TextInput
               value={sourceUrl}
               onChangeText={setSourceUrl}
-              placeholder="Source URI / URL (optional)"
+              editable={!attachSource.isPending}
+              placeholder={
+                isDiag
+                  ? 'brief_id or signed brief export URL'
+                  : 'Source URI / URL (optional)'
+              }
               placeholderTextColor={theme.textMuted}
               autoCapitalize="none"
-              accessibilityLabel="Source URL"
+              accessibilityLabel={isDiag ? 'Signed brief ID or URL' : 'Source URL'}
               style={[styles.input, { borderColor: theme.border, color: theme.text }]}
             />
             <TextInput
               value={sourceTitle}
               onChangeText={setSourceTitle}
-              placeholder="Source title"
+              editable={!attachSource.isPending}
+              placeholder={isDiag ? 'Source title (optional)' : 'Source title'}
               placeholderTextColor={theme.textMuted}
               accessibilityLabel="Source title"
               style={[styles.input, { borderColor: theme.border, color: theme.text }]}
             />
-            <TextInput
-              value={sourceContent}
-              onChangeText={setSourceContent}
-              placeholder="Sanitized specification notes (DLP enforced fail-closed)..."
-              placeholderTextColor={theme.textMuted}
-              multiline
-              accessibilityLabel="Source inline content"
-              style={[styles.textarea, { borderColor: theme.border, color: theme.text }]}
-            />
+            {isDiag ? (
+              <>
+                <Text style={[styles.meta, { color: theme.textMuted }]}>
+                  Only signed, DLP/NER-verified briefs pulled from the enclave export endpoint may be attached.
+                </Text>
+                {sourceUrl.trim() && diagResolution && !diagResolution.ok ? (
+                  <Text accessibilityRole="alert" style={[styles.meta, { color: theme.danger }]}>
+                    {diagResolution.error}
+                  </Text>
+                ) : null}
+              </>
+            ) : (
+              <TextInput
+                value={sourceContent}
+                onChangeText={setSourceContent}
+                editable={!attachSource.isPending}
+                placeholder="Sanitized specification notes (DLP enforced fail-closed)..."
+                placeholderTextColor={theme.textMuted}
+                multiline
+                accessibilityLabel="Source inline content"
+                style={[styles.textarea, { borderColor: theme.border, color: theme.text }]}
+              />
+            )}
             <Pressable
               accessibilityRole="button"
-              disabled={!sourceTitle.trim() || attachSource.isPending}
+              disabled={attachDisabled}
               onPress={async () => {
+                if (isDiag) {
+                  if (!diagResolution || !diagResolution.ok) {
+                    return;
+                  }
+                  const submittedUrl = sourceUrl;
+                  const submittedTitle = sourceTitle;
+                  await attachSource.mutateAsync({
+                    missionId,
+                    kind: sourceKind,
+                    url: diagResolution.url,
+                    title: sourceTitle.trim() || diagResolution.defaultTitle,
+                    content: '',
+                  });
+                  setSourceUrl((cur) => (cur === submittedUrl ? '' : cur));
+                  setSourceTitle((cur) => (cur === submittedTitle ? '' : cur));
+                  setStatusNote('Attached signed diagnostic brief.');
+                  return;
+                }
+                const submittedUrl = sourceUrl;
+                const submittedTitle = sourceTitle;
+                const submittedContent = sourceContent;
                 await attachSource.mutateAsync({
                   missionId,
                   kind: sourceKind,
-                  url: sourceUrl.trim(),
-                  title: sourceTitle.trim(),
-                  content: sourceContent.trim(),
+                  url: submittedUrl.trim(),
+                  title: submittedTitle.trim(),
+                  content: submittedContent.trim(),
                 });
-                setSourceUrl('');
-                setSourceTitle('');
-                setSourceContent('');
+                setSourceUrl((cur) => (cur === submittedUrl ? '' : cur));
+                setSourceTitle((cur) => (cur === submittedTitle ? '' : cur));
+                setSourceContent((cur) => (cur === submittedContent ? '' : cur));
                 setStatusNote('Attached external context source.');
               }}
               style={[
                 styles.primaryBtn,
-                { backgroundColor: !sourceTitle.trim() ? theme.border : theme.primary },
+                { backgroundColor: attachDisabled ? theme.border : theme.primary },
               ]}
             >
-              <Text style={{ color: theme.primaryText, fontWeight: '700' }}>Attach Source</Text>
+              <Text style={{ color: theme.primaryText, fontWeight: '700' }}>
+                {isDiag ? 'Attach Signed Brief' : 'Attach Source'}
+              </Text>
             </Pressable>
           </View>
 
