@@ -183,7 +183,9 @@ type Config struct {
 	ProgressNow         func() time.Time
 	PreflightChecks     []TaskPreflightCheck
 	ModelLister         ModelLister
-	DefaultModel        string
+	// DefaultModel advertises the preferred ModelEffortOption.model in GetWorkOrderOptions
+	// when matched in ModelLister; it is discovery metadata only and is not injected on submit.
+	DefaultModel string
 	// DefaultBudgetCentsUSD caps model-backed orders submitted without a budget.
 	// Fleet and factory orders apply it to each repository. Zero leaves them uncapped.
 	DefaultBudgetCentsUSD int
@@ -666,6 +668,9 @@ func (s *Server) SubmitWorkOrder(ctx context.Context, req *connect.Request[conve
 	switch spec := req.Msg.Spec.(type) {
 	case *convergev1.SubmitWorkOrderRequest_Task:
 		in := RepoTaskInputFromProto(spec.Task)
+		if in.Order.BudgetCentsUSD < 0 {
+			return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("budget_cents_usd must not be negative"))
+		}
 		s.applyDefaultBudget(&in.Order, in.CodemodOnly)
 		tier := in.EffectiveTier
 		if tier == converge.AutonomyTierUnspecified {
@@ -697,6 +702,9 @@ func (s *Server) SubmitWorkOrder(ctx context.Context, req *connect.Request[conve
 
 	case *convergev1.SubmitWorkOrderRequest_Fleet:
 		in := FleetRolloutInputFromProto(spec.Fleet)
+		if in.Order.BudgetCentsUSD < 0 {
+			return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("budget_cents_usd must not be negative"))
+		}
 		s.applyDefaultBudget(&in.Order, in.CodemodOnly)
 		if fail := s.authorize(ctx, auth.AuthzRequest{
 			Principal:      p,
@@ -721,6 +729,9 @@ func (s *Server) SubmitWorkOrder(ctx context.Context, req *connect.Request[conve
 
 	case *convergev1.SubmitWorkOrderRequest_Factory:
 		in := FactoryRunInputFromProto(spec.Factory)
+		if in.Order.BudgetCentsUSD < 0 {
+			return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("budget_cents_usd must not be negative"))
+		}
 		s.applyDefaultBudget(&in.Order, in.CodemodOnly)
 		tier := in.EffectiveTier
 		if tier == converge.AutonomyTierUnspecified {
@@ -987,6 +998,10 @@ func (s *Server) LegacyWorkOrderHandler() http.Handler {
 		order, err := extractWorkOrder(req)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		if order.BudgetCentsUSD < 0 {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "budgetCentsUsd must not be negative"})
 			return
 		}
 
