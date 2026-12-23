@@ -1,6 +1,7 @@
 package ingest
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const defaultMaxFetchBytes = 256 * 1024
@@ -20,7 +22,8 @@ var cgnatPrefix = netip.MustParsePrefix("100.64.0.0/10")
 
 // UploadConnector ingests operator-uploaded text, specs, or raster PNG/WebP mockups.
 type UploadConnector struct {
-	MaxBytes int
+	MaxBytes             int
+	DisallowBinaryImages bool
 }
 
 func (c *UploadConnector) ID() string        { return "builtin-upload" }
@@ -51,14 +54,30 @@ func (c *UploadConnector) FetchSnapshot(_ context.Context, req FetchRequest) (So
 			return SourceSnapshot{}, fmt.Errorf("ingest/upload: invalid content type %q", ct)
 		}
 		switch media {
-		case "image/png", "image/webp", "text/plain", "text/markdown", "application/json":
+		case "image/png", "image/webp":
+			if c.DisallowBinaryImages {
+				return SourceSnapshot{}, errors.New("ingest/upload: binary image uploads are disallowed")
+			}
+			ct = media
+		case "text/plain", "text/markdown", "application/json":
 			ct = media
 		default:
 			return SourceSnapshot{}, fmt.Errorf("ingest/upload: disallowed content type %q", media)
 		}
+		_, isImg, isMismatch := classifyArtifactBytes(ct, req.Data)
+		if isImg {
+			if c.DisallowBinaryImages {
+				return SourceSnapshot{}, errors.New("ingest/upload: binary image uploads are disallowed")
+			}
+			if isMismatch {
+				return SourceSnapshot{}, errors.New("ingest/upload: binary image bytes declared as text/json")
+			}
+		} else if isMismatch {
+			return SourceSnapshot{}, errors.New("ingest/upload: binary payload bytes do not match declared content type")
+		}
 	}
 	body := strings.TrimSpace(req.Content)
-	if body == "" && len(req.Data) > 0 && strings.HasPrefix(ct, "text/") {
+	if body == "" && len(req.Data) > 0 && (strings.HasPrefix(ct, "text/") || ct == "application/json") {
 		body = string(req.Data)
 	}
 	summary := body
@@ -83,6 +102,60 @@ func (c *UploadConnector) FetchSnapshot(_ context.Context, req FetchRequest) (So
 		ArtifactData:        req.Data,
 		ArtifactContentType: ct,
 	}, nil
+}
+
+// classifyArtifactBytes sniffs payload bytes against the declared media type so callers
+// cannot bypass binary-image rejection or OCR inspection by spoofing ContentType as text/JSON.
+func classifyArtifactBytes(declaredCT string, data []byte) (effectiveMedia string, isImage bool, isBinaryMismatch bool) {
+	declared := strings.ToLower(strings.TrimSpace(declaredCT))
+	if media, _, err := mime.ParseMediaType(declared); err == nil {
+		declared = media
+	}
+	declaredImage := strings.HasPrefix(declared, "image/")
+	declaredTextOrJSON := declared == "" || strings.HasPrefix(declared, "text/") || declared == "application/json"
+
+	if len(data) == 0 {
+		return declared, declaredImage, false
+	}
+
+	sniffed := ""
+	switch {
+	case bytes.HasPrefix(data, []byte{0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a}),
+		bytes.HasPrefix(data, []byte{0x89, 0x50, 0x4e, 0x47}):
+		sniffed = "image/png"
+	case len(data) >= 12 && bytes.HasPrefix(data, []byte("RIFF")) && bytes.Equal(data[8:12], []byte("WEBP")):
+		sniffed = "image/webp"
+	case bytes.HasPrefix(data, []byte{0xff, 0xd8, 0xff}):
+		sniffed = "image/jpeg"
+	case bytes.HasPrefix(data, []byte("GIF87a")), bytes.HasPrefix(data, []byte("GIF89a")):
+		sniffed = "image/gif"
+	case bytes.HasPrefix(data, []byte("%PDF-")):
+		sniffed = "application/pdf"
+	default:
+		if media, _, err := mime.ParseMediaType(http.DetectContentType(data)); err == nil {
+			sniffed = media
+		}
+	}
+
+	sniffedImage := strings.HasPrefix(sniffed, "image/")
+	if declaredImage || sniffedImage {
+		eff := declared
+		if sniffedImage {
+			eff = sniffed
+		}
+		return eff, true, declaredTextOrJSON
+	}
+
+	if declaredTextOrJSON {
+		if sniffed != "" && !strings.HasPrefix(sniffed, "text/") && sniffed != "application/json" {
+			return sniffed, false, true
+		}
+		if bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data) {
+			return "application/octet-stream", false, true
+		}
+	}
+
+	return declared, false, false
 }
 
 // VCSChangeConnector fetches read-only pull/merge request context from configured VCS hosts.

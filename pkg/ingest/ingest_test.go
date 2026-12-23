@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/divergedev/converge/pkg/auth"
+	"github.com/divergedev/converge/pkg/dlp"
 	"github.com/divergedev/converge/pkg/residency"
 )
 
@@ -664,4 +665,184 @@ func TestReadBroker_DiagnosticBriefGuardrails(t *testing.T) {
 	if _, err := crossBroker.Fetch(ctx, crossReq); !errors.Is(err, ErrAllowlistDenied) {
 		t.Fatalf("expected ErrAllowlistDenied for URL outside diagnostic_brief allowed_base_urls, got %v", err)
 	}
+}
+
+func TestUploadConnectorAndBrokerDLPHardening(t *testing.T) {
+	ctx := t.Context()
+	allowUpload := []AllowlistRule{{
+		ConnectorID:    "builtin-upload",
+		Kind:           SourceUpload,
+		AllowedRegions: []string{"us-central1"},
+	}}
+	baseReq := FetchRequest{
+		MissionID:      "m-upload-dlp",
+		Team:           "platform",
+		DataRegion:     "us-central1",
+		Classification: Tier1ZeroPHI,
+		Kind:           SourceUpload,
+		URL:            "upload://sample",
+		Title:          "Sample Upload",
+	}
+
+	t.Run("application/json Data with empty Content is scanned", func(t *testing.T) {
+		broker := NewReadBroker(allowUpload, &UploadConnector{})
+		req := baseReq
+		req.ContentType = "application/json"
+		req.Data = []byte(`{"resourceType":"Patient","id":"p-123"}`)
+		if _, err := broker.Fetch(ctx, req); !errors.Is(err, ErrDLPViolation) {
+			t.Fatalf("expected ErrDLPViolation for FHIR JSON in Data, got %v", err)
+		}
+	})
+
+	t.Run("application/json Data with clean Content is still scanned", func(t *testing.T) {
+		broker := NewReadBroker(allowUpload, &UploadConnector{})
+		req := baseReq
+		req.Content = "harmless description"
+		req.ContentType = "application/json"
+		req.Data = []byte(`{"ssn":"123-45-6789"}`)
+		if _, err := broker.Fetch(ctx, req); !errors.Is(err, ErrDLPViolation) {
+			t.Fatalf("expected ErrDLPViolation when Data has PHI despite clean Content, got %v", err)
+		}
+	})
+
+	t.Run("WithDisallowBinaryImages rejects image/png", func(t *testing.T) {
+		broker := NewReadBroker(allowUpload, &UploadConnector{}).WithDisallowBinaryImages(true)
+		req := baseReq
+		req.ContentType = "image/png"
+		req.Data = []byte{0x89, 0x50, 0x4e, 0x47}
+		if _, err := broker.Fetch(ctx, req); !errors.Is(err, ErrDLPViolation) {
+			t.Fatalf("expected ErrDLPViolation for disallowed binary image, got %v", err)
+		}
+	})
+
+	t.Run("UploadConnector DisallowBinaryImages rejects image/webp", func(t *testing.T) {
+		broker := NewReadBroker(allowUpload, &UploadConnector{DisallowBinaryImages: true})
+		req := baseReq
+		req.ContentType = "image/webp"
+		req.Data = []byte("RIFFxxxxWEBP")
+		if _, err := broker.Fetch(ctx, req); err == nil {
+			t.Fatal("expected error when UploadConnector DisallowBinaryImages=true")
+		}
+	})
+
+	t.Run("WithImageInspector fails closed on hit or error", func(t *testing.T) {
+		hitBroker := NewReadBroker(allowUpload, &UploadConnector{}).WithImageInspector(func(_ context.Context, _ string, _ []byte) ([]string, error) {
+			return []string{"ocr_phi_detected"}, nil
+		})
+		req := baseReq
+		req.ContentType = "image/png"
+		req.Data = []byte{0x89, 0x50, 0x4e, 0x47}
+		if _, err := hitBroker.Fetch(ctx, req); !errors.Is(err, ErrDLPViolation) {
+			t.Fatalf("expected ErrDLPViolation on image inspector hit, got %v", err)
+		}
+
+		errBroker := NewReadBroker(allowUpload, &UploadConnector{}).WithImageInspector(func(_ context.Context, _ string, _ []byte) ([]string, error) {
+			return nil, errors.New("ocr backend down")
+		})
+		if _, err := errBroker.Fetch(ctx, req); !errors.Is(err, ErrDLPViolation) {
+			t.Fatalf("expected ErrDLPViolation on image inspector error, got %v", err)
+		}
+
+		cleanBroker := NewReadBroker(allowUpload, &UploadConnector{}).WithImageInspector(func(_ context.Context, _ string, _ []byte) ([]string, error) {
+			return nil, nil
+		})
+		if _, err := cleanBroker.Fetch(ctx, req); err != nil {
+			t.Fatalf("expected clean image to pass, got %v", err)
+		}
+	})
+
+	t.Run("WithDLPInspector fails closed on hit or error", func(t *testing.T) {
+		hitBroker := NewReadBroker(allowUpload, &UploadConnector{}).WithDLPInspector(dlp.InspectorFunc(func(_ context.Context, text string) ([]string, error) {
+			if strings.Contains(text, "NER_HIT") {
+				return []string{"custom_ner_hit"}, nil
+			}
+			return nil, nil
+		}))
+		req := baseReq
+		req.Content = "note containing NER_HIT"
+		if _, err := hitBroker.Fetch(ctx, req); !errors.Is(err, ErrDLPViolation) {
+			t.Fatalf("expected ErrDLPViolation on custom inspector hit, got %v", err)
+		}
+
+		errBroker := NewReadBroker(allowUpload, &UploadConnector{}).WithDLPInspector(dlp.InspectorFunc(func(_ context.Context, _ string) ([]string, error) {
+			return nil, errors.New("dlp api timeout")
+		}))
+		req.Content = "ordinary text"
+		if _, err := errBroker.Fetch(ctx, req); !errors.Is(err, ErrDLPViolation) {
+			t.Fatalf("expected ErrDLPViolation on custom inspector error, got %v", err)
+		}
+	})
+
+	t.Run("spoofed text/plain PNG bytes cannot bypass image rejection or inspector", func(t *testing.T) {
+		pngBytes := []byte{0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d}
+		req := baseReq
+		req.Content = "harmless label"
+		req.ContentType = "text/plain"
+		req.Data = pngBytes
+
+		// Connector-level rejection.
+		connBroker := NewReadBroker(allowUpload, &UploadConnector{DisallowBinaryImages: true})
+		if _, err := connBroker.Fetch(ctx, req); err == nil {
+			t.Fatal("expected UploadConnector DisallowBinaryImages to reject spoofed PNG bytes")
+		}
+
+		// Broker-level rejection even when connector allows images.
+		broker := NewReadBroker(allowUpload, &UploadConnector{}).WithDisallowBinaryImages(true)
+		if _, err := broker.Fetch(ctx, req); err == nil {
+			t.Fatal("expected ReadBroker WithDisallowBinaryImages to reject spoofed PNG bytes")
+		}
+
+		// Broker with raw passthrough connector must still route spoofed PNG bytes to imageInspector.
+		rawConn := &rawArtifactConnector{data: pngBytes, ct: "text/plain"}
+		inspected := false
+		imgBroker := NewReadBroker(allowUpload, rawConn).WithImageInspector(func(_ context.Context, ct string, _ []byte) ([]string, error) {
+			inspected = true
+			if ct != "image/png" {
+				t.Fatalf("expected sniffed image/png, got %q", ct)
+			}
+			return []string{"ocr_phi_detected"}, nil
+		})
+		if _, err := imgBroker.Fetch(ctx, req); !errors.Is(err, ErrDLPViolation) || !inspected {
+			t.Fatalf("expected imageInspector to run and reject spoofed PNG, inspected=%v err=%v", inspected, err)
+		}
+
+		// WebP bytes declared as application/json must be rejected.
+		webpReq := baseReq
+		webpReq.Content = "clean json label"
+		webpReq.ContentType = "application/json"
+		webpReq.Data = []byte("RIFF\x10\x00\x00\x00WEBPVP8 ")
+		if _, err := NewReadBroker(allowUpload, &UploadConnector{}).Fetch(ctx, webpReq); err == nil {
+			t.Fatal("expected spoofed WebP declared as application/json to be rejected")
+		}
+
+		// Binary NUL bytes declared as text/plain must be rejected.
+		nulReq := baseReq
+		nulReq.Content = "clean label"
+		nulReq.ContentType = "text/plain"
+		nulReq.Data = []byte("hello\x00world")
+		if _, err := NewReadBroker(allowUpload, &UploadConnector{}).Fetch(ctx, nulReq); err == nil {
+			t.Fatal("expected binary/NUL bytes declared as text/plain to be rejected")
+		}
+	})
+}
+
+type rawArtifactConnector struct {
+	data []byte
+	ct   string
+}
+
+func (c *rawArtifactConnector) ID() string              { return "builtin-upload" }
+func (c *rawArtifactConnector) Kind() SourceKind        { return SourceUpload }
+func (c *rawArtifactConnector) CanHandle(_ string) bool { return true }
+func (c *rawArtifactConnector) FetchSnapshot(_ context.Context, _ FetchRequest) (SourceSnapshot, error) {
+	return SourceSnapshot{
+		Kind:                SourceUpload,
+		CanonicalURI:        "upload://raw",
+		ExternalRevision:    "v1",
+		Title:               "Raw Artifact",
+		SanitizedSummary:    "clean summary",
+		RawFramedText:       "clean body",
+		ArtifactData:        c.data,
+		ArtifactContentType: c.ct,
+	}, nil
 }
