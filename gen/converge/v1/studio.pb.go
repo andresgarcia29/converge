@@ -1971,6 +1971,7 @@ type ModelOption struct {
 	Label         string                 `protobuf:"bytes,2,opt,name=label,proto3" json:"label,omitempty"`       // Display name, e.g. "Gemini 3.8 Flash"
 	Provider      string                 `protobuf:"bytes,3,opt,name=provider,proto3" json:"provider,omitempty"` // e.g. "google"
 	Efforts       []*ModelEffortOption   `protobuf:"bytes,4,rep,name=efforts,proto3" json:"efforts,omitempty"`   // At least one
+	Driver        string                 `protobuf:"bytes,5,opt,name=driver,proto3" json:"driver,omitempty"`     // Value to send as WorkOrder.driver
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2031,6 +2032,13 @@ func (x *ModelOption) GetEfforts() []*ModelEffortOption {
 		return x.Efforts
 	}
 	return nil
+}
+
+func (x *ModelOption) GetDriver() string {
+	if x != nil {
+		return x.Driver
+	}
+	return ""
 }
 
 type ModelEffortOption struct {
@@ -3540,12 +3548,13 @@ const file_converge_v1_studio_proto_rawDesc = "" +
 	"\x1bGetWorkOrderOptionsResponse\x120\n" +
 	"\x06models\x18\x01 \x03(\v2\x18.converge.v1.ModelOptionR\x06models\x12#\n" +
 	"\rdefault_model\x18\x02 \x01(\tR\fdefaultModel\x127\n" +
-	"\x18default_budget_cents_usd\x18\x03 \x01(\x05R\x15defaultBudgetCentsUsd\"\x89\x01\n" +
+	"\x18default_budget_cents_usd\x18\x03 \x01(\x05R\x15defaultBudgetCentsUsd\"\xa1\x01\n" +
 	"\vModelOption\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x14\n" +
 	"\x05label\x18\x02 \x01(\tR\x05label\x12\x1a\n" +
 	"\bprovider\x18\x03 \x01(\tR\bprovider\x128\n" +
-	"\aefforts\x18\x04 \x03(\v2\x1e.converge.v1.ModelEffortOptionR\aefforts\"?\n" +
+	"\aefforts\x18\x04 \x03(\v2\x1e.converge.v1.ModelEffortOptionR\aefforts\x12\x16\n" +
+	"\x06driver\x18\x05 \x01(\tR\x06driver\"?\n" +
 	"\x11ModelEffortOption\x12\x14\n" +
 	"\x05label\x18\x01 \x01(\tR\x05label\x12\x14\n" +
 	"\x05model\x18\x02 \x01(\tR\x05model\"M\n" +

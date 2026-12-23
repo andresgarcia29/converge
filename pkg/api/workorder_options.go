@@ -22,6 +22,7 @@ type ModelOption struct {
 	ID       string
 	Label    string
 	Provider string
+	Driver   string
 	Efforts  []ModelEffort
 }
 
@@ -55,7 +56,7 @@ func (s *Server) GetWorkOrderOptions(ctx context.Context, req *connect.Request[c
 		if len(m.Efforts) == 0 {
 			continue
 		}
-		opt := &convergev1.ModelOption{Id: m.ID, Label: m.Label, Provider: m.Provider}
+		opt := &convergev1.ModelOption{Id: m.ID, Label: m.Label, Provider: m.Provider, Driver: m.Driver}
 		for _, e := range m.Efforts {
 			opt.Efforts = append(opt.Efforts, &convergev1.ModelEffortOption{Label: e.Label, Model: e.Model})
 		}

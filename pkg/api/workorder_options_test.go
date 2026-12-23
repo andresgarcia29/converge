@@ -33,7 +33,7 @@ func TestGetWorkOrderOptions(t *testing.T) {
 		DefaultModel:          "Flash (Low)",
 		DefaultBudgetCentsUSD: 1500,
 		ModelLister: stubModelLister{models: []ModelOption{
-			{ID: "flash", Label: "Flash", Provider: "google", Efforts: []ModelEffort{{"Low", "Flash (Low)"}, {"High", "Flash (High)"}}},
+			{ID: "flash", Label: "Flash", Provider: "google", Driver: "agy", Efforts: []ModelEffort{{"Low", "Flash (Low)"}, {"High", "Flash (High)"}}},
 			{ID: "unusable", Label: "No effort the driver accepts"},
 		}},
 	})
@@ -46,7 +46,7 @@ func TestGetWorkOrderOptions(t *testing.T) {
 	if got.GetDefaultModel() != "Flash (Low)" || got.GetDefaultBudgetCentsUsd() != 1500 {
 		t.Errorf("defaults = %q, %d", got.GetDefaultModel(), got.GetDefaultBudgetCentsUsd())
 	}
-	if len(got.GetModels()) != 1 || got.GetModels()[0].GetId() != "flash" || got.GetModels()[0].GetEfforts()[1].GetModel() != "Flash (High)" {
+	if len(got.GetModels()) != 1 || got.GetModels()[0].GetId() != "flash" || got.GetModels()[0].GetDriver() != "agy" || got.GetModels()[0].GetEfforts()[1].GetModel() != "Flash (High)" {
 		t.Errorf("models = %v", got.GetModels())
 	}
 
